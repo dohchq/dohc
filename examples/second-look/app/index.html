@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Second Look</title>
+    <link rel="stylesheet" href="./press.css">
+    <script type="module" src="./press.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg width="32" height="30" viewBox="0 0 32 30" aria-hidden="true">
+          <path fill="currentColor" d="M1 5l13 5v19L1 24Zm30 0-13 5v19l13-5Z"/>
+          <path fill="var(--accent)" d="m6 0 10 4 10-4v4L16 8 6 4Z"/>
+        </svg>
+        Second Look
+      </div>
+      <button id="resume" hidden>Back to book</button>
+      <div id="actions" hidden>
+        <button id="new">New book</button>
+        <button id="undo" disabled>Undo</button>
+        <button id="finish" class="primary">Keep &amp; print</button>
+      </div>
+      <button id="edit" hidden>Back to editing</button>
+    </header>
+    <main>
+      <section id="start" aria-labelledby="welcome">
+        <div>
+          <div id="welcome" tabindex="-1">
+            <h1>Turn old notes into a <em>pocket book.</em></h1>
+            <p class="intro">Find a word you kept coming back to. Follow it through six passages and fold the story from one sheet of paper.</p>
+          </div>
+          <div id="reply" tabindex="-1" hidden>
+            <h1>Add <em>your side</em> of the story.</h1>
+            <p class="intro">Choose notes to browse alongside this edition. The book stays as it is until you pick a passage.</p>
+          </div>
+          <div class="row">
+            <input type="file" id="files" multiple accept=".md,.markdown,.txt" hidden>
+            <button id="choose" class="primary">Choose notes</button>
+            <button id="pasteButton" aria-expanded="false" aria-controls="pasteArea">Paste text</button>
+          </div>
+          <p class="hint" id="dropHint">Or drop Markdown or text files here. Only the notes you choose are read, in this window.</p>
+          <div id="pasteArea" hidden>
+            <label for="paste">Notes or a Second Look edition</label>
+            <textarea id="paste" rows="5" placeholder="Paste a journal, a draft or a book someone sent you." spellcheck="false"></textarea>
+            <button id="make" class="primary">Open text</button>
+          </div>
+          <p id="importStatus" role="status"></p>
+          <p id="warning" class="problem" role="alert"></p>
+        </div>
+        <button id="example">
+          <span class="stack" aria-hidden="true"></span>
+          <span class="sampleLink">Try the example <span aria-hidden="true">↗</span></span>
+        </button>
+      </section>
+
+      <section id="studio" hidden aria-label="Book editor">
+        <div id="sources">
+          <p id="origin"></p>
+          <button id="add" hidden>Add my notes</button>
+          <div id="cuts" class="row" aria-label="Choose a new set of passages" role="group"></div>
+        </div>
+        <div class="bench">
+          <div>
+            <div id="pages" aria-label="Book in reading order" role="group"></div>
+            <div id="pager" class="row">
+              <button id="previous" aria-label="Previous page">←</button>
+              <span id="position"></span>
+              <button id="next" aria-label="Next page">→</button>
+            </div>
+            <p class="hint" id="selectHint">Choose a page to edit it. Keep a copy before closing.</p>
+          </div>
+
+          <aside>
+            <div id="inspector">
+              <h2 id="pageHeading" tabindex="-1"></h2>
+              <label for="writing" id="caption"></label>
+              <textarea id="writing" dir="auto" aria-describedby="count"></textarea>
+              <div id="count"></div>
+              <div id="cover">
+                <fieldset>
+                  <legend>Printing ink</legend>
+                  <div id="ink" class="row"></div>
+                </fieldset>
+                <label class="row"><input type="checkbox" id="dates">Show dates in the book</label>
+                <button id="inscribe">Add a dedication</button>
+              </div>
+              <div id="inside">
+                <p id="source" class="hint"></p>
+                <details id="original">
+                  <summary>Original passage</summary>
+                  <p dir="auto"></p>
+                  <button id="restore">Restore original</button>
+                </details>
+                <div class="row">
+                  <button id="swap">Pick a passage</button>
+                  <button id="clear">Clear page</button>
+                </div>
+                <div class="row">
+                  <button id="earlier">← Earlier</button>
+                  <button id="later">Later →</button>
+                </div>
+              </div>
+            </div>
+            <div id="picker" hidden>
+              <div class="row apart">
+                <label id="searchLabel" for="search">Find a passage</label>
+                <button id="cancel">Cancel</button>
+              </div>
+              <input type="search" id="search" placeholder="Word, phrase or date">
+              <p id="matches" role="status" class="hint"></p>
+              <button id="remix" hidden>Fill book from matches</button>
+              <div id="results"></div>
+              <button id="more">Show more</button>
+            </div>
+          </aside>
+        </div>
+        <p id="announcement" class="sr" role="status"></p>
+      </section>
+
+      <section id="handoff" hidden aria-labelledby="keepTitle">
+        <div>
+          <h2 id="keepTitle" tabindex="-1">Keep your book</h2>
+          <p>Only the book goes with you. Review the text below before passing it on.</p>
+          <button class="primary" id="copy">Copy Markdown</button>
+          <p id="copyStatus" class="hint" role="status">Save it in a page or send it to a friend. Paste it into Second Look to edit it again.</p>
+          <label for="output">Your edition</label>
+          <textarea id="output" readonly spellcheck="false" rows="10"></textarea>
+        </div>
+        <div>
+          <h2>Fold a paper copy</h2>
+          <div id="proof" aria-hidden="true"></div>
+          <div class="row">
+            <label for="stock">Paper</label>
+            <select id="stock">
+              <option value="793">A4</option>
+              <option value="816">US Letter</option>
+            </select>
+            <button class="primary" id="print">Print sheet</button>
+          </div>
+          <p id="printStatus" class="hint" role="status">Choose landscape, one-sided, with no margins or headers. Check that all eight panels fit on one sheet.</p>
+          <details>
+            <summary>How to fold it</summary>
+            <ol>
+              <li>Fold in half lengthwise, then in quarters across the width. Open it flat.</li>
+              <li>Cut along the dotted line in the middle, from the first vertical crease to the third.</li>
+              <li>Fold lengthwise again, print facing out. Push the short ends together until the cut opens into a diamond, then a cross.</li>
+              <li>Wrap the front and back covers around the pages. The first page should face you when you open it.</li>
+            </ol>
+          </details>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,5 @@
+{
+  "version": 8,
+  "entryPath": "index.html",
+  "inputs": ["index.html", "press.css", "press.js", "notes.js", "book.js"]
+}
