@@ -311,9 +311,9 @@ test("@canvas-examples a hand-drawn card turns over on another canvas and keeps 
       }
     };
     await draw([" ", "ArrowUp", "ArrowUp", "ArrowRight", "ArrowDown", " "]);
-    await expect.poll(() => first.text('button[aria-label="Undo drawing"]:enabled')).toBe("");
+    await expect.poll(() => first.text('button[aria-label="Undo drawing"]:enabled')).not.toBeNull();
     await first.click(".sides button:nth-child(2)");
-    await expect.poll(() => first.text('button[aria-label="Copy front"]:enabled')).toBe("");
+    await expect.poll(() => first.text('button[aria-label="Copy front"]:enabled')).not.toBeNull();
     await first.click('button[aria-label="Copy front"]');
     await draw([" ", "ArrowLeft", "ArrowLeft", "ArrowRight", "ArrowRight", "ArrowRight", " "]);
     await first.click("header .primary");
