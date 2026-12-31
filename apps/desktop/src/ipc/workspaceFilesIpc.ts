@@ -5,6 +5,8 @@ import { ListWorkspaceHeadingsPayload, ListWorkspaceHeadingsResult } from "./con
 import { extractWorkspaceHeadings, workspaceHeadingRecords } from "../workspaces/workspaceHeadings";
 import { contentToken, createFileTokens } from "../workspaces/fileTokens";
 import { documentPreviews } from "../workspaces/documentPreviews";
+import { checkOfficePackage, checkOfficeSize, officeDestination } from "../workspaces/officeCopy";
+import { stat } from "node:fs/promises";
 import { canvasSizeSkip, isLargeFile } from "../workspaces/largeFiles";
 import { basename, isAbsolute } from "node:path";
 import { validateUserReadPath } from "@dohc/workspace-core";
@@ -771,6 +773,25 @@ export function createWorkspaceFilesIpc<
         return read.bytes;
       }),
 
+    readOfficeFile: async ({ relativePath }, { operation }) => {
+      const { workspace } = operation;
+      assertWritableWorkspace(workspace);
+      if ("readOnly" in workspace && workspace.readOnly) throw new Error("This home is read-only.");
+      if (!withVersionLock) throw new Error("History is unavailable.");
+      return withVersionLock(workspace, async (versionId) => {
+        if (!versionId) throw new Error("Wait for History to open before editing.");
+        await officeDestination(workspace.rootPath, relativePath);
+        await ensureOwnedProjectionCurrent(workspace, relativePath);
+        const source = await externalOpen(workspace, relativePath);
+        if (source.readOnlyCopy) throw new Error("This file is read-only.");
+        checkOfficeSize((await stat(source.realTarget)).size);
+        const { bytes } = await dependencies.readOwnedWorkspaceAssetFor(workspace, relativePath);
+        await checkOfficePackage(relativePath, bytes);
+        operation.assertCurrent();
+        return { bytes: new Uint8Array(bytes), versionId };
+      });
+    },
+    saveOfficeCopy: (input, { event }) => workspaceFileMutations.saveOfficeCopy(event, input),
     writeWorkspaceText: (input, { event }) => workspaceFileMutations.writeText(event, input),
     writeWorkspaceAsset: (input, { event }) => workspaceFileMutations.writeAsset(event, input),
 

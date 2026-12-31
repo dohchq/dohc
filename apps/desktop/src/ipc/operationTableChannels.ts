@@ -198,6 +198,8 @@ export const OPERATION_TABLE_CHANNELS = {
   readDiagnostics: "desktop:read-diagnostics",
   fileTokens: "desktop:file-tokens",
   readDocumentPreview: "desktop:read-document-preview",
+  readOfficeFile: "desktop:read-office-file",
+  saveOfficeCopy: "desktop:save-office-copy",
   readExplorerMenu: "desktop:read-explorer-menu",
   readExternalOpen: "desktop:read-external-open",
   readHeldChange: "desktop:read-held-change",

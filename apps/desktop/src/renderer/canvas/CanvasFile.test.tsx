@@ -11,6 +11,85 @@ import { CanvasReadable, useOpenNear } from "./openNear";
 import { WidgetFrame } from "./WidgetSettings";
 import { canvasContext } from "./canvasContext.testSupport";
 import type { LargeFileSync } from "../../ipc/bridgeContract";
+import { canSwitchToWorkspace, saveDraftsBeforeVersionChange } from "../pendingEditorDrafts";
+import { OfficeHost } from "./OfficeEditor";
+
+it("keeps the Office draft through unrelated refreshes and only writes an explicitly requested export", async () => {
+  const ctx = context();
+  const saveOfficeCopy = vi.fn(async () => ({ path: "Plan (edited).pptx" }));
+  vi.stubGlobal("dohcDesktop", {
+    readOfficeFile: async () => ({ bytes: Uint8Array.of(1), versionId: "main" }),
+    saveOfficeCopy,
+  });
+  const postMessage = vi.fn();
+  const port = { postMessage, close: vi.fn(), onmessage: (_: unknown) => {} };
+  vi.stubGlobal(
+    "MessageChannel",
+    class {
+      port1 = port;
+      port2 = {};
+    },
+  );
+  const widget = (mountContentEpoch: number, removed = false) => (
+    <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
+      <OfficeHost workspaceId={ctx.workspaceId}>
+        {!removed && (
+          <FileWidget
+            key={mountContentEpoch}
+            ctx={{ ...ctx, mountContentEpoch, versionEpoch: mountContentEpoch }}
+            path="Plan.pptx"
+            revision={1}
+            inUse
+            showing
+          />
+        )}
+      </OfficeHost>
+    </WorkspaceSessionProvider>
+  );
+  const view = render(widget(0));
+  fireEvent.click(screen.getByText("Edit a copy"));
+  const frame = await screen.findByTitle("Edit Plan.pptx");
+  fireEvent.load(frame);
+  const reply = (data: unknown) => act(() => port.onmessage({ data }));
+  reply({ kind: "ready" });
+  view.rerender(widget(1));
+  expect(screen.getByTitle("Edit Plan.pptx")).toBe(frame);
+  view.rerender(widget(2, true));
+  expect(screen.getByTitle("Edit Plan.pptx")).toBe(frame);
+  expect(await saveDraftsBeforeVersionChange(ctx.workspaceId)).toContain("Plan.pptx");
+  act(() => {
+    expect(canSwitchToWorkspace("another")).toBe(false);
+  });
+  expect(screen.getByRole("alert").textContent).toContain("another home");
+  fireEvent.click(screen.getByText("Close"));
+  fireEvent.click(screen.getByText("Keep editing"));
+  const bytes = Uint8Array.of(2);
+  reply({ kind: "export", bytes, id: 1 });
+  expect(saveOfficeCopy).not.toHaveBeenCalled();
+  vi.useFakeTimers();
+  fireEvent.click(screen.getByText("Save a copy"));
+  act(() => vi.advanceTimersByTime(30000));
+  vi.useRealTimers();
+  fireEvent.click(screen.getByText("Save a copy"));
+  reply({ kind: "export", bytes, id: postMessage.mock.calls[0]![0].id });
+  expect(saveOfficeCopy).not.toHaveBeenCalled();
+  reply({ kind: "export", bytes, id: postMessage.mock.calls[1]![0].id, warning: "formatting" });
+  expect(saveOfficeCopy).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Keep editing"));
+  fireEvent.click(screen.getByText("Save a copy"));
+  reply({ kind: "export", bytes, id: postMessage.mock.calls[2]![0].id, warning: "formula" });
+  expect(screen.getByRole("alert").textContent).toContain("formula");
+  fireEvent.click(screen.getByText("Save anyway"));
+  expect(await screen.findByText("Saved Plan (edited).pptx")).toBeTruthy();
+  expect(saveOfficeCopy).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: ctx.workspaceId,
+    relativePath: "Plan.pptx",
+    versionId: "main",
+    bytes,
+  });
+  expect(await saveDraftsBeforeVersionChange(ctx.workspaceId)).toBeNull();
+  expect(canSwitchToWorkspace("another")).toBe(true);
+});
 
 vi.mock("../FileInspector", () => ({
   FileInspector: ({

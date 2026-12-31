@@ -14,6 +14,7 @@ import {
   type WorkspaceSummary as Workspace,
 } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
+import { canSwitchToWorkspace } from "./pendingEditorDrafts";
 import { applyLookSettings, differsOnlyInLook } from "./theme";
 import { ServerLinkDialog } from "./CloudLogin";
 import { JoinSyncedWorkspace } from "./JoinSyncedWorkspace";
@@ -690,6 +691,7 @@ export function DesktopRoot() {
     );
   }
   function openWorkspace(next: Workspace, target?: NoticeTarget | "first-canvas") {
+    if (!canSwitchToWorkspace(next.workspaceId)) return;
     setWorkspaces((known) =>
       known.some((entry) => entry.workspaceId === next.workspaceId) ? known : [...known, next],
     );

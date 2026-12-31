@@ -1,0 +1,18 @@
+export const officeOutputs = [
+  "dist/office/index.html",
+  "dist/office/dist/editor.js",
+  "dist/office/dist/editor.css",
+  "dist/office/dist/docxWorker.mjs",
+  "dist/office/dist/xlsxSessionWorker.mjs",
+  "dist/office/dist/pptxSessionWorker.mjs",
+  "dist/office/dist/generated/edit/docx_edit_bg.wasm",
+  "dist/office/dist/generated/parse/docx_parse_bg.wasm",
+  "dist/office/dist/generated/xlsx_wasm_bg.wasm",
+  "dist/office/dist/generated/pptx_wasm_bg.wasm",
+  "dist/office/dist/decoder/fontpack.wasm",
+  "dist/office/assets/base-latin.json",
+  "dist/office/assets/BetterOfficeBaseLatin-Regular.ttf.zst",
+  "dist/office/assets/Carlito-Regular.ttf.zst",
+  "dist/office/notices/NOTICE",
+  "dist/office/notices/bundled-licenses.txt",
+];

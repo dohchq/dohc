@@ -8,6 +8,7 @@ import type {
 import type { NoticeTarget } from "../notices/noticeTarget";
 import { DEFAULT_USER_SETTINGS } from "../settings/userSettings";
 import { DesktopRoot } from "./DesktopRoot";
+import { registerPendingEditorDraft } from "./pendingEditorDrafts";
 import { deferred } from "../testing/deferred";
 
 vi.mock("./canvas/CanvasFirstRun", async () => {
@@ -118,6 +119,36 @@ afterEach(() => {
 });
 
 describe("DesktopRoot routing and links", () => {
+  it("keeps a draft that needs an explicit save when another home activates", async () => {
+    const h = setup();
+    render(<DesktopRoot />);
+    const active = () => screen.getByTestId("active-workspace").textContent;
+    await screen.findByTestId("active-workspace");
+    const explain = vi.fn();
+    let pending = true;
+    const remove = registerPendingEditorDraft(
+      () => pending,
+      async () => {},
+      () => {},
+      () => ({ workspaceId: "a", path: "Plan.xlsx" }),
+      undefined,
+      explain,
+    );
+    try {
+      act(() => h.activate(workspace("a"), "Notes/plan.md"));
+      expect(explain).not.toHaveBeenCalled();
+      act(() => h.activate(workspace("b")));
+      expect(active()).toBe("a");
+      expect(explain).toHaveBeenCalledOnce();
+      pending = false;
+      act(() => h.activate(workspace("b"), "Notes/plan.md"));
+      expect(active()).toBe("b");
+    } finally {
+      pending = false;
+      remove();
+    }
+  });
+
   it.each([
     ["darwin", "/", "/Personal", "/Personal"],
     ["win32", "D:\\", "D:\\Personal", "D:/Personal"],

@@ -8,6 +8,7 @@ import { requireAppBackendRuntime } from "./stage-app-backend-runtime.mjs";
 import { requireAgentProbe } from "./stage-agent-probe.mjs";
 
 import { requireEngineReader } from "./stage-engine-reader.mjs";
+import { officeOutputs } from "./office-outputs.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
 const desktopDir = resolve(dirname(scriptPath), "..");
@@ -55,6 +56,9 @@ export default async function requireWorkspaceEngineBeforePack(context) {
   tightenPackagingUmask();
   requireWorkspaceEngine();
   requireWorkshopIsland();
+  for (const file of officeOutputs) {
+    if (!isFile(join(desktopDir, file))) throw new Error("Missing Office asset: " + file);
+  }
   await requireAppBackendRuntime();
   // electron-builder's architecture enum: x64=1, arm64=3. Reject mismatched
   // cross-packaging instead of shipping a compiler or probe owner that cannot start.

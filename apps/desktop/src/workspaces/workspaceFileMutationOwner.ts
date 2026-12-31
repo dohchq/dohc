@@ -1,4 +1,6 @@
 import type { RecordShareMove } from "./workspaceShareMoves";
+import { SaveOfficeCopyPayload } from "../ipc/contracts/files";
+import { checkOfficePackage, officeDestination } from "./officeCopy";
 import { duplicateWorkspaceFile } from "./workspaceDuplicate";
 import { DuplicateWorkspaceFilePayload, DuplicateWorkspaceFileResult } from "../ipc/bridgeContract";
 import { createHash, randomUUID } from "node:crypto";
@@ -116,9 +118,11 @@ export interface WorkspaceFileMutationOwner<
   >;
   writeText: WorkspaceFileMutationIpcHandler<Event, WriteWorkspaceTextResult>;
   writeAsset: WorkspaceFileMutationIpcHandler<Event>;
+  saveOfficeCopy: WorkspaceFileMutationIpcHandler<Event, CreateWorkspaceFileResult>;
 }
 
 export interface WorkspaceFileMutationWorkspace {
+  readOnly?: boolean;
   workspaceId: string;
   rootPath: string;
   shareView?: unknown;
@@ -692,6 +696,65 @@ export function createWorkspaceFileMutationOwner<
             },
           );
           return WriteWorkspaceTextResult.parse(result);
+        },
+      );
+    },
+
+    saveOfficeCopy: async (event, payload) => {
+      const request = admitMutation(event, payload, SaveOfficeCopyPayload.parse);
+      const person = await dependencies.localPerson();
+      return runAdmittedMutation(
+        event,
+        request,
+        async ({ workspace, input, signal, capture, assertCurrent }) => {
+          assertWritableWorkspace(workspace);
+          if (workspace.readOnly) throw new Error("This home is read-only.");
+          if (!capture) throw historyUnavailable();
+          await checkOfficePackage(input.relativePath, input.bytes);
+          const { rootPath } = workspace;
+          return withStaleSensitiveWorkspaceOperation(rootPath, async (lease) => {
+            let start = 1;
+            for (;;) {
+              const { path, target, next } = await officeDestination(
+                rootPath,
+                input.relativePath,
+                start,
+              );
+              await refuseMoveAcrossShareMount(
+                rootPath,
+                input.relativePath,
+                path,
+                storedShareMounts(workspace),
+                shareMountRegistryIsPresent(workspace),
+              );
+              const checked = await prepareNewFile(rootPath, path, input.bytes);
+              if (checked.target !== target) throw pathChanged();
+              assertCurrent();
+              try {
+                const written = await withOrderedWorkspaceTargetPathInLease(
+                  rootPath,
+                  lease,
+                  target,
+                  () =>
+                    writeAsPerson(capture, rootPath, target, input.bytes, person, {
+                      createOnly: true,
+                      expectedVersionId: input.versionId,
+                      typedNotReady: false,
+                      signal,
+                    }),
+                );
+                if (!written) throw historyUnavailable();
+              } catch (error) {
+                if (targetExists(error)) {
+                  start = next;
+                  continue;
+                }
+                throw error;
+              }
+              dependencies.onPathSetChanged?.(workspace.workspaceId);
+              return { path };
+            }
+          });
         },
       );
     },

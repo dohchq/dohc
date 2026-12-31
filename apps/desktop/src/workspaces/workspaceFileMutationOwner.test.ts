@@ -40,6 +40,7 @@ import { writeWorkspaceFilesAs } from "./workspaceFileWrites";
 import { waitForRecoveryPrune } from "./workspaceDeleteRecovery";
 import { mockDaemonSessions } from "../testing/liveEngineSessions";
 import { openedLocalState } from "../testing/preparedLocalState";
+import { buildStoreZip } from "./zipWriter";
 
 interface TestEvent {
   trusted: boolean;
@@ -568,6 +569,53 @@ describe("a person's own file writes", () => {
     );
     return { writes, writeAuthoredFile };
   }
+
+  it("keeps Office edits beside the original and retries a collision without replacing either file", async () => {
+    const t = await harness();
+    const source = join(t.rootPath, "Pitch.pptx");
+    const other = join(t.rootPath, "Pitch (edited).pptx");
+    await writeFile(source, "original");
+    await writeFile(other, "earlier copy");
+    const bytes = buildStoreZip([
+      { path: "[Content_Types].xml", data: Buffer.from("<Types/>") },
+      { path: "ppt/presentation.xml", data: Buffer.from("<presentation/>") },
+    ]);
+    const input = {
+      workspaceId: t.workspace.workspaceId,
+      relativePath: "Pitch.pptx",
+      versionId: "main",
+      bytes,
+    };
+    await expect(t.owner.saveOfficeCopy(trustedEvent, input)).rejects.toThrow("History");
+    const capture = recordingCapture(t.rootPath);
+    capture.writeAuthoredFile.mockRejectedValueOnce(
+      new VersionedTextStoreError("target-path-exists", "Already exists"),
+    );
+    t.setCapture(capture);
+    const copy = await t.owner.saveOfficeCopy(trustedEvent, input);
+    // Slot one is occupied on disk and slot two was claimed concurrently in History.
+    expect(copy.path).toBe("Pitch (edited 3).pptx");
+    expect(await readFile(join(t.rootPath, copy.path))).toEqual(bytes);
+    expect(await readFile(source, "utf8")).toBe("original");
+    expect(await readFile(other, "utf8")).toBe("earlier copy");
+    for (const call of capture.writeAuthoredFile.mock.calls) {
+      expect(call[2]).toEqual({ kind: "human", humanId: "account-alice" });
+      expect(call[3]).toMatchObject({ createOnly: true, expectedVersionId: "main" });
+    }
+    await expect(
+      t.owner.saveOfficeCopy(trustedEvent, { ...input, relativePath: "Report.docx" }),
+    ).rejects.toThrow("Office file");
+    await rm(source);
+    await rm(other);
+    expect(await t.owner.saveOfficeCopy(trustedEvent, input)).toEqual({
+      path: "Pitch (edited).pptx",
+    });
+    expect(await readFile(other)).toEqual(bytes);
+    await expect(access(source)).rejects.toThrow();
+    t.workspace.shareView = {};
+    await expect(t.owner.saveOfficeCopy(trustedEvent, input)).rejects.toThrow();
+    expect(capture.writeAuthoredFile).toHaveBeenCalledTimes(3);
+  });
 
   it("pins a local Main edit to History and never falls back to a different version or the disk", async () => {
     const test = await harness();

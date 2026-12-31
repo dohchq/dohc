@@ -20,6 +20,18 @@ function preview(workspaceId: string, path: string, revision = 0) {
   );
 }
 
+it("pages through slide text and explains a slide without text", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal("dohcDesktop", {
+    readDocumentPreview: async () => ({ kind: "slides", slides: ["Welcome\nRevenue", ""] }),
+  });
+  render(preview("A", "Plan.pptx"));
+  expect(await screen.findByRole("heading", { name: "Welcome" })).toBeTruthy();
+  expect(screen.getByText("Revenue")).toBeTruthy();
+  await user.click(screen.getByLabelText("Next page"));
+  expect(screen.getByText("No text on this slide.")).toBeTruthy();
+});
+
 it("shows sheet values, preserves literal text and distinguishes missing results from zero", async () => {
   const user = userEvent.setup();
   vi.stubGlobal("dohcDesktop", {

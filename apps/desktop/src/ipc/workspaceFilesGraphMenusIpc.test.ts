@@ -34,6 +34,7 @@ import { createTestScratch } from "../workspaces/testTemp";
 import { testRoomHome } from "../workspaces/testRoomHome";
 import { systemMarkedCopies, type MarkedCopies } from "../workspaces/markedCopies";
 import { isInside } from "../security/pathContainment";
+import { buildStoreZip } from "../workspaces/zipWriter";
 
 type Sender = { id: number };
 type Event = { sender: Sender; trusted: boolean };
@@ -170,6 +171,7 @@ async function harness(versionId = "main") {
       readHistoryOperation: unexpectedMutation,
       writeText: unexpectedMutation,
       writeAsset: unexpectedMutation,
+      saveOfficeCopy: unexpectedMutation,
     },
     listOwnedWorkspaceFilesFor: listing,
     readOwnedWorkspaceTextFor: readText,
@@ -308,6 +310,76 @@ describe("registered workspace file handlers", () => {
       expect(await readFile(destination, "utf8")).toBe(success ? "Reviewed" : "Existing file");
     },
   );
+  it("opens an owned workbook at the current version and refuses received or macro-bearing files", async () => {
+    const h = await harness();
+    const parts = [
+      { path: "[Content_Types].xml", data: Buffer.from("<Types/>") },
+      { path: "xl/workbook.xml", data: Buffer.from("<workbook/>") },
+    ];
+    const bytes = buildStoreZip(parts);
+    const input = { workspaceId: h.workspace.workspaceId, relativePath: "Costs.xlsx" };
+    const path = join(h.workspace.rootPath, input.relativePath);
+    await writeFile(path, bytes);
+    const read = (trusted = true) =>
+      h.invoke(workspaceFileOperations.readOfficeFile.channel, input, trusted);
+    await expect(read(false)).rejects.toThrow("untrusted");
+    await expect(read()).resolves.toEqual({ bytes: new Uint8Array(bytes), versionId: "main" });
+    await writeFile(
+      path,
+      buildStoreZip([...parts, { path: "xl/vbaProject.bin", data: Buffer.of(1) }]),
+    );
+    await expect(read()).rejects.toThrow("Office file");
+    await writeFile(path, bytes);
+    h.workspace.shareView = {} as Workspace["shareView"];
+    await expect(read()).rejects.toThrow();
+  });
+
+  it("refuses to open an Office draft if History excludes the source or the copy", async () => {
+    const h = await harness();
+    const bytes = buildStoreZip([
+      { path: "[Content_Types].xml", data: Buffer.from("<Types/>") },
+      { path: "xl/workbook.xml", data: Buffer.from("<workbook/>") },
+    ]);
+    const input = { workspaceId: h.workspace.workspaceId, relativePath: "Costs.xlsx" };
+    await writeFile(join(h.workspace.rootPath, input.relativePath), bytes);
+    const folder = join(h.workspace.rootPath, ".dohc");
+    await mkdir(folder, { recursive: true });
+    for (const path of ["Costs.xlsx", "Costs (edited).xlsx"]) {
+      await writeFile(join(folder, "files.toml"), `[[rule]]\npath = "${path}"\ntracked = false\n`);
+      await expect(h.invoke(workspaceFileOperations.readOfficeFile.channel, input)).rejects.toThrow(
+        "History",
+      );
+    }
+  });
+
+  it("checks History for the first free name even when reopening an edited workbook", async () => {
+    const h = await harness();
+    const bytes = buildStoreZip([
+      { path: "[Content_Types].xml", data: Buffer.from("<Types/>") },
+      { path: "xl/workbook.xml", data: Buffer.from("<workbook/>") },
+    ]);
+    const root = h.workspace.rootPath;
+    const read = (relativePath: string) =>
+      h.invoke(workspaceFileOperations.readOfficeFile.channel, {
+        workspaceId: h.workspace.workspaceId,
+        relativePath,
+      });
+    await writeFile(join(root, "Costs.xlsx"), bytes);
+    await writeFile(join(root, "Costs (edited).XLSX"), bytes);
+    await expect(read("Costs (edited).XLSX")).resolves.toMatchObject({ versionId: "main" });
+    await expect(read("Costs.xlsx")).resolves.toMatchObject({ versionId: "main" });
+    await rename(join(root, "Costs (edited).XLSX"), join(root, "Costs (edited).xlsx"));
+    await mkdir(join(root, ".dohc"), { recursive: true });
+    await writeFile(
+      join(root, ".dohc/files.toml"),
+      '[[rule]]\npath = "Costs (edited 2).xlsx"\ntracked = false\n',
+    );
+    await expect(read("Costs (edited).xlsx")).rejects.toThrow("History");
+    await expect(read("Costs.xlsx")).rejects.toThrow("History");
+    await truncate(join(root, "Costs.xlsx"), 70 * 1024 * 1024);
+    await unlink(join(root, ".dohc/files.toml"));
+    await expect(read("Costs.xlsx")).rejects.toThrow("73,400,320 bytes");
+  });
 
   it("rechecks both tracked objects before a comparison can use their file tokens", async () => {
     const h = await harness();

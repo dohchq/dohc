@@ -17,12 +17,14 @@ const invalid = "This document could not be read. Check the original file.";
 
 // Read only parts that supply text. No relationship can cause a disk or
 // network read. yauzl also checks the inflated length against the directory.
-async function xmlParts(bytes: Buffer, word: boolean) {
+async function xmlParts(bytes: Buffer, format: "docx" | "xlsx" | "pptx") {
   const zip = await fromBufferPromise(bytes, { lazyEntries: true });
   const parts = new Map<string, string>();
-  const wanted = word
-    ? /^word\/(document|styles)\.xml$/
-    : /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|styles\.xml|sharedStrings\.xml|worksheets\/[^/]+\.xml)$/;
+  const wanted = {
+    pptx: /^ppt\/(presentation\.xml|_rels\/presentation\.xml\.rels|slides\/[^/]+\.xml)$/,
+    docx: /^word\/(document|styles)\.xml$/,
+    xlsx: /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|styles\.xml|sharedStrings\.xml|worksheets\/[^/]+\.xml)$/,
+  }[format];
   let total = 0;
   try {
     limit(zip.entryCount, 4096, "archive entries");
@@ -48,7 +50,7 @@ async function xmlParts(bytes: Buffer, word: boolean) {
 type Attributes = Record<string, string>;
 function xml(
   part: string | undefined,
-  open: (name: string, attributes: Attributes) => void,
+  open: (name: string, attributes: Attributes, depth: number) => void,
   text?: (value: string) => void,
   close?: (name: string) => void,
 ) {
@@ -72,7 +74,7 @@ function xml(
       return;
     }
     if (branch) alternatives[alternatives.length - 1] = true;
-    open(name, tag.attributes);
+    open(name, tag.attributes, depth);
   });
   parser.on("closetag", (tag) => {
     if (skip) {
@@ -92,6 +94,50 @@ function xml(
     parser.on("cdata", readText);
   }
   parser.write(part).close();
+}
+
+// Keep the canvas preview lightweight. Use presentation order, not ZIP order.
+// Only slide text is visible here. Speaker notes remain in the editor.
+function presentation(parts: Map<string, string>): OfficePreview {
+  const paths = new Map<string, string>();
+  xml(parts.get("ppt/_rels/presentation.xml.rels"), (name, a) => {
+    if (name === "Relationship" && a.TargetMode !== "External" && a.Type?.endsWith("/slide")) {
+      paths.set(a.Id, posix.resolve("/ppt", a.Target).slice(1));
+    }
+  });
+  const slides: string[] = [];
+  const seen = new Set<string>();
+  let length = 0;
+  // Section lists also have sldId nodes. Only the presentation's own list
+  // defines slide order and carries relationships to the slide parts.
+  let inSlideList = false;
+  xml(parts.get("ppt/presentation.xml"), (name, a, depth) => {
+    if (depth === 2) inSlideList = name === "sldIdLst";
+    if (!inSlideList || depth !== 3 || name !== "sldId") return;
+    const path = paths.get(a["r:id"]);
+    if (!path?.startsWith("ppt/slides/") || seen.has(path)) throw new PreviewError(invalid);
+    seen.add(path);
+    let body = "";
+    let reading = false;
+    xml(
+      parts.get(path),
+      (tag) => {
+        if (tag === "t") reading = true;
+      },
+      (value) => {
+        if (reading) body += value;
+      },
+      (tag) => {
+        if (tag === "t") reading = false;
+        if (tag === "p" || tag === "br") body += "\n";
+      },
+    );
+    length += body.length;
+    limit(length, 4000000, "characters");
+    slides.push(body.trim());
+  });
+  if (!slides.length) throw new PreviewError("This presentation has no slides.");
+  return { kind: "slides", slides };
 }
 
 function headingLevel(name: string) {
@@ -349,8 +395,9 @@ export async function readOffice(format: string, bytes: Buffer): Promise<OfficeP
       return { kind: "word", legacy: true, blocks: [{ text, heading: 0 }] };
     }
     if (format === "xls" && ole) return binaryWorkbook(bytes);
-    if (format === "docx") return wordDocument(await xmlParts(bytes, true));
-    if (format === "xlsx") return xmlWorkbook(await xmlParts(bytes, false));
+    if (format === "docx") return wordDocument(await xmlParts(bytes, format));
+    if (format === "xlsx") return xmlWorkbook(await xmlParts(bytes, format));
+    if (format === "pptx") return presentation(await xmlParts(bytes, format));
     throw new PreviewError(invalid);
   } catch (error) {
     const message =

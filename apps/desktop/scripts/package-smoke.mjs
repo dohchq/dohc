@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { dirname, join, isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { agentRuntimeTarget, BUNDLED_NODE_MISSING_MESSAGE } from "./mcp-launchers.mjs";
+import { officeOutputs } from "./office-outputs.mjs";
 
 const launchers = ["dohc", "dohc.cmd", "dohc.mjs", "dohc-mcp", "dohc-mcp.cmd", "dohc-mcp.mjs"];
 export function agentResourceFailures(resources) {
@@ -256,6 +257,7 @@ export function staticPackageSmoke() {
     "dist/preload/preload.cjs",
     "dist/preload/browser-view-preload.cjs",
     "dist/renderer/index.html",
+    ...officeOutputs,
   ]) {
     check(existsSync(join(desktopDir, output)), `build output exists: ${output}`);
   }
