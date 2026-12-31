@@ -42,6 +42,7 @@ import type * as Y from "yjs";
 import {
   changeChildList,
   editOutline,
+  insertBeforeCheckedTask,
   outlineState,
   parseMarkdownListClipboard,
   type OutlineAction,
@@ -698,6 +699,7 @@ export function mountLiveBodyEditor(
     Enter: gated(
       chainCommands(
         enterShortcutCommand(schema),
+        insertBeforeCheckedTask,
         splitListItem(taskItem, { checked: false }),
         splitListItem(listItem),
       ),

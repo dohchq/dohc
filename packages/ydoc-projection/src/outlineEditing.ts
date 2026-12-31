@@ -57,6 +57,33 @@ export function outlineState(state: EditorState) {
   };
 }
 
+// A normal split at the start of a checked task can leave the check on a blank
+// line. Insert a sibling instead so the text, children and check stay together.
+export const insertBeforeCheckedTask: Command = (state, dispatch) => {
+  const { empty, $from } = state.selection;
+  const item = $from.depth >= 2 ? $from.node(-1) : null;
+  if (
+    !empty ||
+    $from.parentOffset !== 0 ||
+    item?.type.name !== "taskItem" ||
+    !item.attrs.checked ||
+    $from.index(-1) !== 0 ||
+    ($from.parent.content.size === 0 && item.childCount === 1)
+  )
+    return false;
+
+  const blank = item.type.createAndFill();
+  if (!blank) return false;
+  if (dispatch) {
+    const tr = state.tr.insert($from.before(-1), blank);
+    if (state.storedMarks) tr.setStoredMarks(state.storedMarks);
+    // The diff ends before the original task. Undo should follow its text.
+    tr.setMeta(RESTORE_MOVE_SELECTION, true);
+    dispatch(tr.scrollIntoView());
+  }
+  return true;
+};
+
 export const editOutline =
   (action: OutlineAction): Command =>
   (state, dispatch) => {

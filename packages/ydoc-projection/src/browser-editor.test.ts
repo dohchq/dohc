@@ -324,6 +324,23 @@ describe("mountLiveBodyEditor", () => {
     }
   });
 
+  it("inserts an open task before a checked task and keeps its children with it", () => {
+    const original = "- [x] Done\n  - [ ] Still open\n";
+    const ctx = setup(original);
+    try {
+      ctx.setCaretAt(ctx.textbox.querySelector("li p")!.firstChild!, 0);
+      ctx.dispatchKey("Enter");
+      expect(
+        Array.from(ctx.textbox.querySelectorAll("li"), (item) => item.dataset.checked),
+      ).toEqual(["false", "true", "false"]);
+      expect(ctx.textbox.querySelector("li + li li")?.textContent).toContain("Still open");
+      ctx.editor.undo();
+      expect(yDocToMarkdown(ctx.doc)).toBe(original);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it("splits, sinks, and lifts bullet and task list items via Enter, Tab, and Shift-Tab", () => {
     const ctx = setup("- First\n- Second\n");
     try {
