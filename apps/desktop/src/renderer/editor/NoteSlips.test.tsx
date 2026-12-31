@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { TiptapEditorHTMLElement } from "@tiptap/core";
 import { EditorState } from "@tiptap/pm/state";
 import { yDocToMarkdown } from "@dohc/ydoc-projection";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WidgetFrame } from "../canvas/WidgetSettings";
+import { PortalOverlays } from "../Overlay";
+import { CanvasVisible } from "../ui/CanvasTopLayer";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { stubEditorLayout } from "./editorLayout.testSupport";
 import { liveNote } from "./liveNote.testSupport";
@@ -16,25 +19,38 @@ const notes: ReturnType<typeof liveNote>[] = [];
 afterEach(() => {
   cleanup();
   for (const note of notes.splice(0)) note.destroy();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 async function openNote(markdown: string) {
   const ydoc = liveNote(markdown);
   notes.push(ydoc);
-  render(
-    <WidgetFrame title="Plan" actions={[]}>
-      <MarkdownEditor
-        pullApart
-        value={markdown}
-        onDirty={vi.fn()}
-        workspaceId="workspace-1"
-        path="Plan.md"
-        knownFiles={[]}
-        collab={{ ydoc, status: "disabled", peerCount: 0, synced: true }}
-      />
-    </WidgetFrame>,
+  const widget = ({
+    visible = true,
+    readOnly = false,
+    doc = ydoc,
+    workspaceId = "workspace-1",
+    path = "Plan.md",
+  } = {}) => (
+    <PortalOverlays.Provider value>
+      <CanvasVisible.Provider value={visible}>
+        <WidgetFrame title="Plan" actions={[]}>
+          <MarkdownEditor
+            pullApart
+            readOnly={readOnly}
+            value={markdown}
+            onDirty={vi.fn()}
+            workspaceId={workspaceId}
+            path={path}
+            knownFiles={[]}
+            collab={{ ydoc: doc, status: "disabled", peerCount: 0, synced: true }}
+          />
+        </WidgetFrame>
+      </CanvasVisible.Provider>
+    </PortalOverlays.Provider>
   );
+  const view = render(widget());
   const element = (await screen.findByTestId("markdown-editor")) as TiptapEditorHTMLElement;
   const editor = element.editor!;
   const open = async () => {
@@ -42,7 +58,8 @@ async function openNote(markdown: string) {
     // jsdom still considers an open manual popover hidden.
     fireEvent.click(await screen.findByText("Pull apart"));
   };
-  return { ydoc, editor, open };
+  const show = (options: Parameters<typeof widget>[0]) => view.rerender(widget(options));
+  return { ydoc, editor, open, show };
 }
 
 it("keeps a moved and split draft private and undoes the gather separately from earlier typing", async () => {
@@ -85,8 +102,66 @@ it("keeps the draft for copying when the canonical note changed, even back to id
   fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
   expect(screen.getByDisplayValue("Different")).toBe(field);
   fireEvent.keyDown(field, { key: "Escape" });
+  const keep = screen.getByRole("button", { name: "Keep editing" });
+  expect(document.activeElement).toBe(keep);
+  fireEvent.keyDown(keep, { key: "Escape" });
+  expect(screen.getByDisplayValue("Different")).toBe(field);
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  fireEvent.click(screen.getByRole("button", { name: "Discard" }));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(yDocToMarkdown(ydoc)).toBe("One\n\nTwo\n");
+});
+
+it("keeps a copyable draft through a read-only pause and takes its action out of the menu", async () => {
+  userEvent.setup();
+  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  const { ydoc, open, show } = await openNote("One\n\nTwo");
+  await open();
+  fireEvent.change(screen.getByDisplayValue("Two"), { target: { value: "Two revised" } });
+  show({ readOnly: true });
+  expect(screen.queryByRole("button", { name: "Widget settings" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Gather" })).toBeNull();
+  const field = screen.getByDisplayValue("Two revised");
+  fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Copy draft" }));
+  });
+  expect(copy).toHaveBeenCalledWith("One\n\nTwo revised");
+  expect(yDocToMarkdown(ydoc)).toBe("One\n\nTwo\n");
+});
+
+it("keeps the rewrite for copying across editor replacement without writing into either note", async () => {
+  const { ydoc, open, show } = await openNote("One\n\nTwo");
+  const replacement = liveNote("One\n\nTwo");
+  notes.push(replacement);
+  await open();
+  fireEvent.change(screen.getByDisplayValue("One"), { target: { value: "My revision" } });
+  show({ doc: replacement });
+  const field = screen.getByDisplayValue("My revision");
+  expect(screen.getByRole("button", { name: "Copy draft" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Gather" })).toBeNull();
+  fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+  expect(yDocToMarkdown(ydoc)).toBe("One\n\nTwo\n");
+  expect(yDocToMarkdown(replacement)).toBe("One\n\nTwo\n");
+});
+
+it("hides a warm canvas's draft and never carries it into another path or home", async () => {
+  const { open, show } = await openNote("One\n\nTwo");
+  await open();
+  fireEvent.change(screen.getByDisplayValue("One"), { target: { value: "For here only" } });
+  show({ visible: false });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByDisplayValue("For here only")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Widget settings" })).toBeNull();
+  show({});
+  expect(screen.getByDisplayValue("For here only")).toBeTruthy();
+  show({ path: "Other.md" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await open();
+  fireEvent.change(screen.getByDisplayValue("One"), { target: { value: "Private" } });
+  show({ path: "Other.md", workspaceId: "workspace-2" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByDisplayValue("Private")).toBeNull();
 });
 
 it("moves past a list without replacing it and keeps the marks around a changed emoji", () => {

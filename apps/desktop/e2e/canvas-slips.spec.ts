@@ -36,10 +36,24 @@ test("@canvas-slips pull a note apart, preview a drag, gather to Markdown and un
     const preview = desk.getByRole("region", { name: "Live preview" });
 
     await widgetMenu(note, "Pull apart");
+    await expect(grip(1)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(desk).toBeHidden();
+
+    await widgetMenu(note, "Pull apart");
     await slip(2).fill("Not this one.");
     await slip(2).press("Alt+ArrowUp");
     await expect(slip(1)).toHaveValue("Not this one.");
     await page.keyboard.press("Escape");
+    const keep = desk.getByRole("button", { name: "Keep editing" });
+    await expect(keep).toBeFocused();
+    await expect(desk.getByRole("button", { name: "Copy draft" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Pull apart" })).toHaveCount(1);
+    await keep.click();
+    await expect(slip(1)).toBeFocused();
+    await expect(slip(1)).toHaveValue("Not this one.");
+    await desk.getByRole("button", { name: "Cancel" }).click();
+    await desk.getByRole("button", { name: "Discard", exact: true }).click();
     await expect(desk).toBeHidden();
     await expect(editor).not.toContainText("Not this one.");
 
