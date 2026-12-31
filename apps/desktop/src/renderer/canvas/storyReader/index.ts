@@ -75,6 +75,7 @@ export function renderStory(story: PortableStory): string {
     <button class="primary" id="write"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="m3 6 9 7 9-7"/></svg>Write back</button>
   </nav>
 </header>
+<noscript><p>To compare or reply, open this file in a browser with JavaScript enabled.</p></noscript>
 <main data-start="${start}">
   ${stops.map((_, i) => page(story, i, routed)).join("\n")}
   <section id="pair" hidden tabindex="-1" aria-label="Compare">
@@ -112,7 +113,10 @@ export function renderStory(story: PortableStory): string {
       </div>
       <button id="save" class="primary" disabled>Save reply (.md)</button>
     </div>
-    <p role="status"></p>
+    <div class="tools" id="receipt">
+      <p role="status"></p>
+      <button id="confirm" hidden>I have the file</button>
+    </div>
   </section>
 </main>
 <footer hidden>

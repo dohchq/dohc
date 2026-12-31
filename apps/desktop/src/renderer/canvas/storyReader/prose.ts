@@ -4,9 +4,13 @@ import { escapeHtml } from "@dohc/workspace-core/html";
 // other notation as text. The untouched source is available to a reply.
 function inline(text: string): string {
   return escapeHtml(text).replace(
-    /`([^`\n]+)`|!?\[([^[\]\n]*)\]\([^()\n]*\)|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*/g,
-    (_, code, label, strong, emphasis) => {
+    /`([^`\n]+)`|(!?)\[([^[\]\n]*)\]\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*/g,
+    (_, code, image, label, strong, emphasis) => {
       if (code) return `<code>${code}</code>`;
+      if (image) {
+        const alt = label.trim();
+        return `<span class="missing">[Image not included${alt ? ` · ${alt}` : ""}]</span>`;
+      }
       if (label !== undefined) return label;
       if (strong) return `<strong>${strong}</strong>`;
       return `<em>${emphasis}</em>`;

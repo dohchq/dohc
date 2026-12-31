@@ -60,6 +60,7 @@ header h1::before {
   clip-path: polygon(0 13%, 45% 0, 45% 86%, 0 100%, 0 13%, 55% 13%, 100% 0, 100% 86%, 55% 100%, 55% 13%);
 }
 header nav { flex-wrap: wrap; }
+noscript p { text-align: center; color: var(--soft); line-height: 1.5; }
 footer { border-top: 1px solid var(--rule); padding: .85rem 0 1.75rem; }
 footer button, .tools button:not(.primary) { color: var(--soft); font-weight: 500; }
 main { padding: clamp(1.85rem, 5vw, 5rem) 0; }
@@ -91,12 +92,14 @@ article:has(#pair:not([hidden])) {
 }
 .prose p, .prose ul { margin: 1em 0; }
 .prose p { white-space: pre-line; }
+.missing { font-style: italic; color: var(--soft); }
 .prose :last-child { margin-bottom: 0; }
 .prose blockquote { margin: 1em 0; padding-left: 1em; border-left: 2px solid var(--wine); font-style: italic; }
 .prose hr { border: 0; border-top: 1px solid var(--rule); margin: 1.5em 0; }
 code { font: .85em/1.45 ui-monospace, monospace; }
 pre { background-color: #26110308; padding: 1em; white-space: pre-wrap; }
 .image { max-width: 58rem; }
+.image img, dialog img, #frame, #frame img { background: #efe9de; }
 .image img { display: block; margin: 1.5rem auto; object-fit: contain; max-width: 100%; max-height: 68vh; }
 .image h2 { font-size: clamp(1.7rem, 3.5vw, 2.5rem); }
 article nav {
@@ -133,7 +136,6 @@ select {
   position: relative;
   isolation: isolate;
   user-select: none;
-  background: #efe9de;
 }
 #frame img {
   grid-area: 1 / 1;
@@ -142,7 +144,6 @@ select {
   height: 100%;
   max-height: 64vh;
   object-fit: contain;
-  background: #efe9de;
 }
 #over { clip-path: inset(0 calc(100% - var(--split)) 0 0); }
 #frame.difference #over { clip-path: none; mix-blend-mode: difference; }
@@ -216,6 +217,9 @@ textarea {
 #original { max-width: 100%; flex-wrap: wrap; }
 #source { flex: 1 0 8rem; max-width: 13rem; text-align: left; border: 1px solid var(--rule); }
 #save { margin-left: auto; }
+#receipt p { flex: 1 1 20rem; margin-bottom: 0; }
+#receipt p:empty { margin: 0; }
+#receipt #confirm { margin-top: .75rem; border: 1px solid var(--rule); color: var(--ink); }
 dialog {
   width: min(30rem, 92vw);
   border: none;
@@ -279,7 +283,7 @@ dialog [aria-current] { background: #9c372513; color: var(--wine); }
   :root { color-scheme: light; --paper: white; --ink: black; --soft: black; --wine: black; }
   body, main, .full main { padding: 0; }
   header { margin-bottom: 2rem; padding: 0 0 .8rem; }
-  header nav, footer, dialog, #answer, #take, #excerpt-hint, .tools, #seam, #handle, #swap, article nav button,
+  header nav, footer, dialog, noscript, #answer, #take, #excerpt-hint, .tools, #seam, #handle, #swap, article nav button,
   body:not(.full) #pair, .full article { display: none !important; }
   body:not(.full) article[hidden], body:not(.full) article { display: block !important; max-width: none; }
   article + article { break-before: page; }

@@ -224,16 +224,20 @@
   }
 
   const status = get("answer").querySelector('[role="status"]');
-  let downloaded = "";
+  const confirm = get("confirm");
+  let confirmed = "";
+  let offered = "";
   // The recipient may be offline and on someone else's computer. Keep the
   // reply in this tab, and ask the browser to warn before losing changes.
   window.addEventListener("beforeunload", (event) => {
-    if (draft.value && draft.value !== downloaded) {
+    if (draft.value && draft.value !== confirmed) {
       event.preventDefault();
       event.returnValue = true;
     }
   });
   function changed() {
+    offered = "";
+    confirm.hidden = true;
     status.textContent = "";
     get("original").hidden = !notes.length || !!draft.value;
     get("save").disabled = !draft.value.trim();
@@ -265,14 +269,29 @@
   };
   draft.oninput = changed;
   get("save").onclick = () => {
-    const file = new Blob([draft.value], { type: "text/markdown;charset=utf-8" });
+    const text = draft.value;
+    const file = new Blob([text], { type: "text/markdown;charset=utf-8" });
     const link = document.createElement("a");
     link.download = "Reply.md";
-    link.href = URL.createObjectURL(file);
-    link.click();
-    downloaded = draft.value;
-    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    try {
+      link.href = URL.createObjectURL(file);
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      link.click();
+    } catch {
+      status.textContent = "Couldn’t start a download. Copy your reply into a text file instead.";
+      return;
+    }
+    // Browsers don't report whether the recipient canceled the save sheet.
+    offered = text;
+    confirm.hidden = false;
+    status.textContent = "Check for the file before closing this tab. If it’s missing, save again.";
+  };
+  confirm.onclick = () => {
+    if (!offered || offered !== draft.value) return;
+    confirmed = offered;
+    confirm.hidden = true;
     status.textContent = "Send the downloaded file back to the person who shared this story.";
+    get("save").focus({ preventScroll: true });
   };
 
   changed();
