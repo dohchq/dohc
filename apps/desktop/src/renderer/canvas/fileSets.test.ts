@@ -1,7 +1,17 @@
+import { widgetSize } from "@dohc/workspace-contracts/canvas";
 import assert from "node:assert/strict";
 import { it } from "vitest";
 import type { Layout } from "../../canvasLayout";
-import { applyLineUp, fileSets, gapCandidate, lineUp, rowFrame, toggleFiles } from "./fileSets";
+import {
+  applyLineUp,
+  fileSets,
+  gapCandidate,
+  lineUp,
+  pickedSets,
+  rowFrame,
+  toggleFiles,
+} from "./fileSets";
+import { freeSpace } from "./stageGeometry";
 
 const widget = (path: string, i: number) => ({
   path,
@@ -11,6 +21,7 @@ const widget = (path: string, i: number) => ({
 
 it("has no offer for one file, and keeps unrelated items out of a tiny pair", () => {
   assert.equal(fileSets(["Notes/Jetty.md"]), null);
+  assert.equal(fileSets(["Notes/Jetty.md", "pictures/Beach.jpg"]), null);
   const pair = ["Notes/Jetty.md", "Proofs/JETTY_v2.pdf"];
   const loose = "harbour/Jetty 2.jpg";
   const plan = fileSets([pair[1]!, loose, pair[0]!])!;
@@ -20,6 +31,58 @@ it("has no offer for one file, and keeps unrelated items out of a tiny pair", ()
   assert.deepEqual(plan.rows[1]!.paths, [loose]);
   assert.deepEqual(toggleFiles([loose, pair[0]!], pair), [loose, ...pair]);
   assert.deepEqual(toggleFiles([loose, ...pair], pair), [loose]);
+});
+
+it("fills first, middle and panel-edge gaps through normal placement without moving any rows", () => {
+  function fill(count: number, index: number, compact = false, missingNote = false) {
+    const all = Array.from({ length: count }, (_, i) => [
+      "Notes/Stop " + i + ".md",
+      "Prints/Stop " + i + ".pdf",
+    ]).flat();
+    const path = all[index * 2 + (missingNote ? 0 : 1)]!;
+    const files = all
+      .filter((name) => name !== path)
+      .map((path) => ({
+        id: path,
+        path,
+        bounds: {
+          x: 0,
+          y: 0,
+          ...(compact ? { width: 280, height: 360 } : widgetSize({ kind: "file", path })),
+        },
+      }));
+    const plan = lineUp(files)!;
+    const { at } = gapCandidate(plan, index, all)!;
+    const size = widgetSize({ kind: "file", path });
+    const placed = [...plan.places.values()].map((bounds) => ({ bounds }));
+    const bounds = freeSpace(placed, { ...at, ...size }, at, size, at);
+    assert.deepEqual(bounds, { ...at, ...size });
+    const full = lineUp([...files, { id: path, path, bounds }])!;
+    assert.deepEqual(full.places, new Map([...plan.places, [path, bounds]]));
+    assert.deepEqual(rowFrame(plan, index, ""), rowFrame(full, index, ""));
+  }
+  fill(3, 0);
+  fill(3, 1);
+  fill(3, 1, true);
+  fill(3, 1, true, true);
+  // The last card changes the panel break from five rows to six if its area wasn't reserved.
+  fill(11, 10);
+});
+
+it("keeps a gap picked alone even when the other sets stay in the folder", () => {
+  const offered = fileSets(["A.md", "B.md", "B.pdf", "C.md", "C.pdf"])!;
+  const picked = pickedSets(offered, ["A.md"])!;
+  const only = [widget("A.md", 0)];
+  const plan = lineUp(only, picked);
+  assert.ok(plan);
+  assert.equal(plan.rows.length, 1);
+  assert.deepEqual(plan.rows[0]!.missing, ["PDF"]);
+  assert.equal(gapCandidate(plan, 0, ["A.pdf"])?.path, "A.pdf");
+  const filled = lineUp([...only, widget("A.pdf", 1)], picked)!;
+  assert.equal(filled.gaps, 0);
+  assert.deepEqual(filled.byPath.get("A.md"), plan.byPath.get("A.md"));
+  assert.equal(lineUp(only, picked)!.gaps, 1);
+  assert.equal(lineUp([widget("Different.md", 0)], picked), null);
 });
 
 it("spots a missing partner in a two-format series without recruiting unrelated folders", () => {
@@ -35,6 +98,23 @@ it("spots a missing partner in a two-format series without recruiting unrelated 
     plan.rows.filter((row) => row.missing.length),
     [{ label: "Market", paths: ["Notes/Market.md"], missing: ["PDF"] }],
   );
+});
+
+it("recognises a restored arrangement when Undo appends versions and loose files", () => {
+  const files = [
+    "Notes/Café.md",
+    "Notes/Café (1).md",
+    "Prints/CAFÉ.pdf",
+    "misc/frame-01.png",
+    "misc/frame-1.png",
+    "misc/receipt.txt",
+  ].map(widget);
+  const before = lineUp(files)!;
+  for (const removed of files) {
+    const after = lineUp([...files.filter((file) => file !== removed), removed])!;
+    assert.deepEqual(after.rows, before.rows);
+    assert.deepEqual(after.places, before.places);
+  }
 });
 
 it("keeps identical leaf folders distinct below the common drop folder", () => {
@@ -68,6 +148,11 @@ it("offers a single counterpart in the vacant column but never picks between two
   });
   assert.equal(gapCandidate(plan, 1, [candidate, "old/Jetty.pdf"]), undefined);
   assert.equal(gapCandidate(plan, 0, [candidate]), undefined);
+
+  const more = [...files, "Beach.csv", "Market.csv"];
+  const two = lineUp(more.map(widget))!;
+  assert.equal(gapCandidate(two, 1, [candidate, "Jetty.csv"], "PDF")?.path, candidate);
+  assert.equal(gapCandidate(two, 1, [candidate, "Jetty.csv", "old/Jetty.pdf"])?.path, "Jetty.csv");
 });
 
 it("keeps both versions, shows the whole row for a gap and won't overwrite a newer move", () => {

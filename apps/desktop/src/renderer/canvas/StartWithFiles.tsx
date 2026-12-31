@@ -7,7 +7,7 @@ import { dirnameOf } from "../path";
 import { foldCase } from "../workbench/quick-open-rank";
 import { CanvasFileIcon } from "./CanvasArtwork";
 import { FileSetPicker, setCount } from "./FileSetPicker";
-import { fileSets, toggleFiles } from "./fileSets";
+import { fileSets, pickedSets, toggleFiles, type FileSets } from "./fileSets";
 import type { CanvasContext } from "./types";
 import "./startWithFiles.css";
 
@@ -47,7 +47,7 @@ export function StartWithFiles({
   files: CanvasContext["files"];
   titles: CanvasContext["canvasTitles"];
   offerSets: boolean;
-  start(paths: string[]): void;
+  start(paths: string[], sets?: FileSets): void;
 }) {
   const [filter, setFilter] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
@@ -97,7 +97,7 @@ export function StartWithFiles({
           }}
         />
       </label>
-      {!!sets?.sets && (
+      {sets && (
         <div className="cv-set-modes">
           <button className="cv-btn" aria-pressed={!grouped} onClick={() => setGrouped(false)}>
             Files
@@ -107,7 +107,7 @@ export function StartWithFiles({
           </button>
         </div>
       )}
-      {grouped && sets?.sets ? (
+      {grouped && sets ? (
         <FileSetPicker
           key={needle}
           sets={sets}
@@ -178,7 +178,10 @@ export function StartWithFiles({
       <button
         className="cv-primary"
         disabled={!picked.length || missing}
-        onClick={() => start(picked)}
+        onClick={() => {
+          const selection = grouped && sets?.gaps ? pickedSets(sets, picked) : undefined;
+          start(picked, selection?.gaps ? selection : undefined);
+        }}
       >
         {picked.length
           ? `Start with ${picked.length} ${picked.length === 1 ? "file" : "files"}`

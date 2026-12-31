@@ -1,7 +1,8 @@
+import { widgetSize } from "@dohc/workspace-contracts/canvas";
 import { fileKindForPath, type FileDisplayKind } from "@dohc/workspace-contracts/kinds";
 import { basenameOf, dirnameOf } from "../path";
 import { enclosingBounds } from "./stageGeometry";
-import type { Bounds, Point } from "./types";
+import type { Bounds } from "./types";
 import type { Layout } from "../../canvasLayout";
 
 // Only display names are matched. Keep every spelling, version and full path as a separate file.
@@ -29,20 +30,29 @@ export function column(path: string) {
 
 type Row = { label: string; paths: string[]; missing: string[] };
 export type FileSets = {
-  by: "name" | "folder" | "type";
+  by: "name" | "folder";
   columns: string[];
+  sizes: Map<string, ReturnType<typeof widgetSize>>;
   rows: Row[];
   sets: number;
   gaps: number;
 };
 
 const order = new Intl.Collator("en", { numeric: true });
+// The collator treats some distinct paths (e.g. 01 and 1) as equal.
+const compare = (a: string, b: string) => order.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
+const kindsInOrder = [...types.values(), "Other"];
 
 // Score independent matches, so a hundred shots in one folder don't outweigh three pairs.
 // A single mixed folder tells us nothing about which files go together.
 export function fileSets(paths: readonly string[]): FileSets | null {
   const files = paths.map((path) => ({ path, type: column(path), name: subject(path) }));
   if (new Set(files.map((f) => f.type)).size < 2) return null;
+  // Undo appends a card. Keep labels, versions and loose groups independent of insertion order.
+  files.sort(
+    (a, b) =>
+      kindsInOrder.indexOf(a.type) - kindsInOrder.indexOf(b.type) || compare(a.path, b.path),
+  );
   const groups = (by: "name" | "folder") => {
     const matched = [];
     const singles = [];
@@ -68,6 +78,7 @@ export function fileSets(paths: readonly string[]): FileSets | null {
   const folders = groups("folder");
   const { by, matched, singles } =
     folders.matched.length > 1 && folders.score > names.score ? folders : names;
+  if (!matched.length) return null;
   // A dropped folder can sit under canvas-<id>/. Show only the part that distinguishes rows.
   if (by === "folder") {
     let root = dirnameOf(matched[0]!.label);
@@ -76,9 +87,13 @@ export function fileSets(paths: readonly string[]): FileSets | null {
     }
     if (root) for (const row of matched) row.label = row.label.slice(root.length + 1);
   }
-  const columns = [...types.values()].filter((type) =>
-    matched.some(({ kinds }) => kinds.has(type)),
-  );
+  const sizes = new Map<string, ReturnType<typeof widgetSize>>();
+  for (const { group } of matched) {
+    for (const { type, path } of group) {
+      if (!sizes.has(type)) sizes.set(type, widgetSize({ kind: "file", path }));
+    }
+  }
+  const columns = kindsInOrder.filter((type) => sizes.has(type));
   // A series of matching pairs can have an unpaired file. Only infer that pattern
   // inside the same source folders while pairs predominate.
   if (by === "name" && columns.length === 2 && matched.length >= 2) {
@@ -103,17 +118,47 @@ export function fileSets(paths: readonly string[]): FileSets | null {
   const loose = new Set(files);
   let gaps = 0;
   const rows: Row[] = [];
-  for (const { label, group, kinds } of matched.sort((a, b) => order.compare(a.label, b.label))) {
+  for (const { label, group, kinds } of matched.sort((a, b) => compare(a.label, b.label))) {
     const missing = usual.filter((type) => !kinds.has(type));
     gaps += missing.length;
     for (const file of group) loose.delete(file);
-    group.sort((a, b) => columns.indexOf(a.type) - columns.indexOf(b.type));
     rows.push({ label, paths: group.map((f) => f.path), missing });
   }
   for (const [type, group] of Map.groupBy(loose, (f) => f.type)) {
     rows.push({ label: type, paths: group.map((f) => f.path), missing: [] });
   }
-  return { by: sets ? by : "type", columns, rows, sets, gaps };
+  return { by, columns, sizes, rows, sets, gaps };
+}
+
+// Keep the evidence for whole rows picked in Gaps only. An extra widget may fill
+// a named gap. For any other mix, infer a fresh arrangement from the canvas.
+export function pickedSets(sets: FileSets, paths: readonly string[]): FileSets | undefined {
+  const remaining = new Set(paths);
+  const rows = sets.rows.slice(0, sets.sets).filter((row) => {
+    if (!row.paths.every((path) => remaining.has(path))) return false;
+    for (const path of row.paths) remaining.delete(path);
+    return true;
+  });
+  if (!rows.length) return;
+  if (remaining.size) {
+    if (sets.by !== "name") return;
+    const names = new Map(rows.map((row, i) => [row.label.toLowerCase(), i]));
+    for (const path of remaining) {
+      const i = names.get(subject(path).toLowerCase());
+      const type = column(path);
+      if (i === undefined || !rows[i]!.missing.includes(type)) return;
+      const row = rows[i]!;
+      rows[i] = {
+        ...row,
+        paths: [...row.paths, path],
+        missing: row.missing.filter((kind) => kind !== type),
+      };
+    }
+  }
+  const used = new Set(rows.flatMap((row) => [...row.paths.map(column), ...row.missing]));
+  const columns = sets.columns.filter((type) => used.has(type));
+  const gaps = rows.reduce((n, row) => n + row.missing.length, 0);
+  return { ...sets, columns, rows, sets: rows.length, gaps };
 }
 
 export function toggleFiles(picked: string[], group: string[]) {
@@ -131,19 +176,35 @@ type SetWidget = { id: string; path: string; bounds: Bounds };
 // Stable world coordinates let a canvas recognise the arrangement after a restart.
 // Leave a column open when a counterpart isn't here. Wrap long runs and keep
 // unrelated files below the sets. Never resize or change the stacking order.
-export function lineUp(files: readonly SetWidget[]) {
-  const sets = fileSets(files.map((file) => file.path));
+export function lineUp(files: readonly SetWidget[], picked?: FileSets) {
+  const paths = files.map((file) => file.path);
+  const sets = (picked && pickedSets(picked, paths)) ?? fileSets(paths);
   if (!sets) return null;
   const widgets = new Map(files.map((file) => [file.path, file]));
   if (widgets.size !== files.length) return null;
   const gutter = 24;
-  const widths = new Map<string, number>();
-  const rows = sets.rows.map(({ paths }, index) => {
-    if (index >= sets.sets) return new Map([["", paths]]);
-    const cells = Map.groupBy(paths, column);
+  // A single widget can be clipped to the viewport or shortened in a batch.
+  // Use the same minimum footprint for a cell and its gap, including at panel breaks.
+  const widths = new Map<string, number>(
+    sets.columns.map((type) => [type, sets.sizes.get(type)!.width]),
+  );
+  let area = 0;
+  const rows = sets.rows.map(({ paths, missing }, index) => {
+    const matched = index < sets.sets;
+    for (const type of missing) {
+      const size = sets.sizes.get(type)!;
+      area += size.width * size.height;
+    }
+    const cells = matched ? Map.groupBy(paths, column) : new Map([["", paths]]);
     for (const [type, members] of cells) {
+      const size = sets.sizes.get(type);
       let width = 0;
-      for (const path of members) width = Math.max(width, widgets.get(path)!.bounds.width);
+      for (const path of members) {
+        const bounds = widgets.get(path)!.bounds;
+        area += Math.max(bounds.width * bounds.height, size ? size.width * size.height : 0);
+        width = Math.max(width, bounds.width);
+      }
+      if (!matched) continue;
       // A pair stacks. A whole edit history gets its own grid within the column.
       const across = Math.ceil(Math.sqrt(members.length / 2));
       const span = (width + gutter) * across - gutter;
@@ -154,9 +215,8 @@ export function lineUp(files: readonly SetWidget[]) {
   const places = new Map<string, Bounds>();
   const frames: Bounds[] = [];
   const byPath = new Map<string, Bounds>();
-  const holes = new Map<number, Map<string, Point>>();
+  const holes = new Map<number, Map<string, Bounds>>();
   // Break long contact sheets into panels so Fit doesn't yield one thin vertical strip.
-  const area = files.reduce((sum, { bounds }) => sum + bounds.width * bounds.height, 0);
   const panelHeight = Math.max(2400, Math.sqrt(area) * 1.5);
   const panelWidth = [...widths.values()].reduce((sum, width) => sum + width + gutter, 0);
   let panel = 0;
@@ -173,14 +233,19 @@ export function lineUp(files: readonly SetWidget[]) {
       y = 0;
     }
     let x = panel;
-    const missing = new Map<string, Point>();
+    const missing = new Map<string, Bounds>();
     for (const kind of matched ? sets.columns : [""]) {
-      if (sets.rows[index]!.missing.includes(kind)) missing.set(kind, { x, y });
+      const members = cells.get(kind);
+      if (matched && (members || sets.rows[index]!.missing.includes(kind))) {
+        const slot = { x, y, ...sets.sizes.get(kind)! };
+        if (!members) missing.set(kind, slot);
+        bounds.push(slot);
+      }
       const width = widths.get(kind) ?? panelHeight;
       let top = y;
       let left = x;
       let bottom = y;
-      for (const path of cells.get(kind) ?? []) {
+      for (const path of members ?? []) {
         const widget = widgets.get(path)!;
         if (left > x && left + widget.bounds.width > x + width) {
           left = x;
@@ -229,16 +294,20 @@ export function rowFrame(plan: LineUp, index: number, type: string) {
 
 // Suggest one unambiguous path already available to Start with files. Never pick a
 // winner between named versions, or search outside the supplied listing.
-export function gapCandidate(plan: LineUp, index: number, paths: Iterable<string>) {
+export function gapCandidate(plan: LineUp, index: number, paths: Iterable<string>, follow = "") {
   const holes = plan.holes.get(index);
   if (plan.by !== "name" || !holes) return;
   const label = plan.rows[index]!.label.toLowerCase();
-  let found: { path: string; at: Point } | undefined;
+  const found = new Map<string, string | null>();
   for (const path of paths) {
-    const at = holes.get(column(path));
-    if (!at || plan.byPath.has(path) || subject(path).toLowerCase() !== label) continue;
-    if (found) return;
-    found = { path, at };
+    const type = column(path);
+    if (!holes.has(type) || plan.byPath.has(path) || subject(path).toLowerCase() !== label) continue;
+    found.set(type, found.has(type) ? null : path);
   }
-  return found;
+  for (const type of [follow, ...holes.keys()]) {
+    const path = found.get(type);
+    if (!path) continue;
+    const { x, y } = holes.get(type)!;
+    return { path, at: { x, y } };
+  }
 }

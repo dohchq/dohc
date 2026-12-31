@@ -169,7 +169,7 @@ import type { AgentLights } from "./agentLights";
 import { createAgentWatch } from "./agentWatch";
 import { CanvasFileIcon } from "./CanvasArtwork";
 import { CanvasFileSets } from "./CanvasFileSets";
-import { applyLineUp } from "./fileSets";
+import { applyLineUp, type FileSets } from "./fileSets";
 import { StartWithFiles, startingFile } from "./StartWithFiles";
 import { fileDetails, insideFolders } from "./fileScope";
 import { CanvasThread, CanvasThreadPicker, type ThreadDrafts } from "./CanvasThreads";
@@ -940,6 +940,12 @@ function Desk({
     records.find((r) => r.layout.id === prefs.current) ??
     records.find((r) => !settledSet.has(r.layout.id));
   const id = current?.layout.id;
+  // A filtered pick can carry the only evidence for a gap. Keep it out of the
+  // layout, the pending creation record and other canvases or versions.
+  const [filePick, setFilePick] = useState<{ canvas: string; epoch: number; sets: FileSets }>();
+  function rememberPick(canvas: string, sets?: FileSets) {
+    setFilePick(sets && { canvas, epoch: runtime.versionEpoch, sets });
+  }
   const lookingAtSettled = !!id && settledSet.has(id);
   const t3 = useWorkspaceQuery(session, {
     key: "t3-code-available",
@@ -2390,8 +2396,15 @@ function Desk({
     source,
     cards,
     paths,
+    sets,
     round,
-  }: { source?: Layout; cards?: Card[]; paths?: readonly string[]; round?: Round } = {}) {
+  }: {
+    source?: Layout;
+    cards?: Card[];
+    paths?: readonly string[];
+    sets?: FileSets;
+    round?: Round;
+  } = {}) {
     if (
       round &&
       (!canStartRound ||
@@ -2461,6 +2474,7 @@ function Desk({
       creatingPlan.current = null;
       setPending(undefined);
       insert(result);
+      if (paths) rememberPick(plan.id, sets);
       copyAppearance(creation);
       if (creation.remaining) {
         const count = creation.remaining;
@@ -3752,7 +3766,10 @@ function Desk({
   layerDeskRef.current = layerDesk;
   const undoKey = useEffectEvent((command: EditHistoryCommand) => {
     if (!id || sheet || expanded || drawing) return false;
-    if (!canvasHears(document.activeElement) && !document.activeElement?.closest(".cv-file-sets"))
+    if (
+      !canvasHears(document.activeElement) &&
+      !document.activeElement?.closest(".cv-file-sets, .cv-set-slot")
+    )
       return false;
     if (hasBlockingModal() || stage.current?.moving() || isTypingAhead()) return false;
     return undo.run(id, command === "undo" ? "before" : "after");
@@ -3926,6 +3943,11 @@ function Desk({
             pendingPlanMatches={pendingPlan?.id === canvas}
             canCreate={visible && !creating && !pendingPlan}
             offerFiles={visible && starterFiles.length > 0}
+            pickedSets={
+              filePick?.canvas === canvas && filePick.epoch === runtime.versionEpoch
+                ? filePick.sets
+                : undefined
+            }
             deletedFolders={deletedFolders}
             focusRoomHere={visible && focusRoom === canvas}
             roomFocusHere={visible && roomFocus?.canvasId === canvas ? roomFocus : null}
@@ -4205,11 +4227,13 @@ function Desk({
               <StartWithFiles
                 files={starterFiles}
                 titles={canvasTitles}
-                offerSets={!workspace.sync}
-                start={(paths) => {
+                offerSets={!workspace.sync && isMain(versionId) && (!current || canAskFor(current))}
+                start={(paths, sets) => {
                   close();
-                  if (ctx) ctx.open(paths.map((path) => ({ kind: "file", path })));
-                  else void create({ paths });
+                  if (ctx && id) {
+                    rememberPick(id, sets);
+                    ctx.open(paths.map((path) => ({ kind: "file", path })));
+                  } else void create({ paths, sets });
                 }}
               />
             </Panel>
@@ -4865,6 +4889,7 @@ type CanvasLayerProps = {
   pendingPlanMatches: boolean;
   canCreate: boolean;
   offerFiles: boolean;
+  pickedSets?: FileSets;
   deletedFolders: ReadonlySet<string>;
   focusRoomHere: boolean;
   roomFocusHere: { canvasId: string; threadId?: string; messageId?: string } | null;
@@ -4925,6 +4950,7 @@ const CanvasLayer = memo(function CanvasLayer({
   pendingPlanMatches,
   canCreate,
   offerFiles,
+  pickedSets,
   deletedFolders,
   focusRoomHere,
   roomFocusHere,
@@ -5891,25 +5917,30 @@ const CanvasLayer = memo(function CanvasLayer({
           />
         </QuestionGuide>
       </AgentLightsContext>
-      {toolsHere &&
-        canAsk &&
+      {canAsk &&
         canLink &&
-        !sheetOpenHere &&
-        !tool &&
+        isMain(versionId) &&
+        !openVersion &&
         !storyHere &&
         !inkHere &&
-        !threadsError &&
-        !threadsPending &&
         !localThreads?.length &&
-        !lookupError &&
-        resolved &&
         updateSlot &&
         stageRef &&
-        cards.length === record.layout.cards.length &&
-        !cards.some((card) => lookupUnread?.has(card.reference)) && (
+        cards.length === record.layout.cards.length && (
           <CanvasFileSets
             key={toolKey}
+            suppressed={
+              !toolsHere ||
+              sheetOpenHere ||
+              !!tool ||
+              threadsError ||
+              threadsPending ||
+              lookupError ||
+              cards.some((card) => lookupUnread?.has(card.reference))
+            }
+            picked={pickedSets}
             layout={record.layout}
+            root={root}
             sources={resolved}
             slot={updateSlot}
             stage={stageRef}
