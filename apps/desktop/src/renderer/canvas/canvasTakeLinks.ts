@@ -113,7 +113,10 @@ export function linkedSources<T extends Source>(
       if ("children" in node && sources.size < snapshots.length) node.children.forEach(visit);
     }
     visit(tree);
-    return { notes: common ? snapshots : [...sources], commonOnly: common && sources.size === 0 };
+    // A common link can use either folder. Only links specific to a
+    // draft narrow the choice, even if the mix also has common links.
+    const commonOnly = common && sources.size === 0;
+    return { notes: commonOnly ? snapshots : [...sources], commonOnly };
   } catch {
     return uncertain;
   }
