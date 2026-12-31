@@ -1,12 +1,20 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { TiptapEditorHTMLElement } from "@tiptap/core";
 import { EditorState } from "@tiptap/pm/state";
 import { yDocToMarkdown } from "@dohc/ydoc-projection";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WidgetFrame } from "../canvas/WidgetSettings";
+import { noteOpenVersion } from "../documentVersionKey";
 import { PortalOverlays } from "../Overlay";
+import { draftFilesForTests } from "../orphanedDraftFiles.testHarness";
+import { resetOrphanedDrafts, useAllOrphanedDrafts } from "../orphanedDrafts";
+import {
+  forgetPendingEditorDraftsForTests,
+  hasPendingEditorDrafts,
+  settlePendingEditorDrafts,
+} from "../pendingEditorDrafts";
 import { CanvasVisible } from "../ui/CanvasTopLayer";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { stubEditorLayout } from "./editorLayout.testSupport";
@@ -15,10 +23,18 @@ import { editSlip, gather, moveSlip, pullApart } from "./slipDraft";
 import { noteEditorDoc } from "./testDocs";
 import { useSlipHost } from "./useSlipHost";
 
-beforeEach(stubEditorLayout);
+let disk = draftFilesForTests();
+beforeEach(() => {
+  stubEditorLayout();
+  disk = draftFilesForTests();
+  vi.stubGlobal("dohcDesktop", { platform: "linux", ...disk.calls });
+  noteOpenVersion("workspace-1", "first");
+});
 const notes: ReturnType<typeof liveNote>[] = [];
 afterEach(() => {
   cleanup();
+  forgetPendingEditorDraftsForTests();
+  resetOrphanedDrafts();
   for (const note of notes.splice(0)) note.destroy();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -67,8 +83,59 @@ async function openNote(markdown: string) {
     fireEvent.click(await screen.findByText("Pull apart"));
   };
   const show = (options: Parameters<typeof Widget>[0]) => view.rerender(<Widget {...options} />);
-  return { ydoc, editor, open, show };
+  return { ydoc, editor, open, show, unmount: view.unmount };
 }
+
+it("sets the latest private draft aside on quit without gathering, then clears it on Gather", async () => {
+  const { ydoc, open } = await openNote("---\ntitle: Travel\n---\n\nMeet at **dawn**.\n\nPack");
+  const before = yDocToMarkdown(ydoc);
+  await open();
+  expect(hasPendingEditorDrafts()).toBe(false);
+  const field = screen.getByDisplayValue("Pack");
+  fireEvent.keyDown(field, { key: "ArrowUp", altKey: true });
+  expect(hasPendingEditorDrafts()).toBe(true);
+  fireEvent.change(field, { target: { value: "Pack first" } });
+  expect(await settlePendingEditorDrafts()).toBe(true);
+  expect(hasPendingEditorDrafts()).toBe(false);
+  expect(disk.rows()).toMatchObject([
+    {
+      workspaceId: "workspace-1",
+      path: "Plan.md",
+      versionId: "first",
+      text: "---\ntitle: Travel\n---\n\nPack first\n\nMeet at **dawn**.\n",
+    },
+  ]);
+  // A different editor can cancel the quit. Continuing here must update just this copy.
+  fireEvent.change(field, { target: { value: "Pack *now*" } });
+  expect(hasPendingEditorDrafts()).toBe(true);
+  expect(await settlePendingEditorDrafts()).toBe(true);
+  expect(disk.rows()).toMatchObject([
+    { text: "---\ntitle: Travel\n---\n\nPack &#42;now&#42;\n\nMeet at **dawn**.\n" },
+  ]);
+  expect(yDocToMarkdown(ydoc)).toBe(before);
+  fireEvent.click(screen.getByRole("button", { name: "Gather" }));
+  expect(yDocToMarkdown(ydoc)).toContain("Pack &#42;now&#42;");
+  expect(hasPendingEditorDrafts()).toBe(false);
+  expect(disk.rows()).toEqual([]);
+});
+
+it("keeps a deleted widget's draft in Recovery for the close warning if disk storage fails", async () => {
+  const { ydoc, open, unmount } = await openNote("One\n\nTwo");
+  await open();
+  fireEvent.change(screen.getByDisplayValue("Two"), { target: { value: "Still here" } });
+  disk.fail(new Error("Disk full"));
+  unmount();
+  expect(await settlePendingEditorDrafts()).toBe(true);
+  expect(renderHook(useAllOrphanedDrafts).result.current).toMatchObject([
+    {
+      workspaceId: "workspace-1",
+      path: "Plan.md",
+      draft: { text: "One\n\nStill here\n", versionId: "first" },
+      persisted: false,
+    },
+  ]);
+  expect(yDocToMarkdown(ydoc)).toBe("One\n\nTwo\n");
+});
 
 it("keeps a moved and split draft private and undoes the gather separately from earlier typing", async () => {
   const { ydoc, editor, open } = await openNote("Meet at **dawn**.\n\nPack");
@@ -85,6 +152,7 @@ it("keeps a moved and split draft private and undoes the gather separately from 
   expect(document.activeElement).toBe(screen.getByDisplayValue("*now*"));
   expect(yDocToMarkdown(ydoc)).toBe(typed);
   fireEvent.click(screen.getByRole("button", { name: "Gather" }));
+  expect(disk.rows()).toEqual([]);
   expect(yDocToMarkdown(ydoc)).toBe("Pack\n\n&#42;now&#42;\n\nMeet at **dawn**.\n");
   act(() => {
     editor.commands.undo();
@@ -115,7 +183,11 @@ it("keeps the draft for copying when the canonical note changed, even back to id
   fireEvent.keyDown(keep, { key: "Escape" });
   expect(screen.getByDisplayValue("Different")).toBe(field);
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(await settlePendingEditorDrafts()).toBe(true);
+  expect(disk.rows()).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  expect(disk.rows()).toEqual([]);
+  expect(hasPendingEditorDrafts()).toBe(false);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(yDocToMarkdown(ydoc)).toBe("One\n\nTwo\n");
 });
@@ -157,8 +229,8 @@ it("keeps the rewrite for copying across editor replacement without writing into
   expect(yDocToMarkdown(replacement)).toBe("One\n\nTwo\n");
 });
 
-it("hides a warm canvas's draft and never carries it into another path or home", async () => {
-  const { open, show } = await openNote("One\n\nTwo");
+it("hides a warm canvas's draft and recovers it under the original identity on rename or home switch", async () => {
+  const { ydoc, open, show } = await openNote("One\n\nTwo");
   await open();
   fireEvent.change(screen.getByDisplayValue("One"), { target: { value: "For here only" } });
   show({ visible: false });
@@ -167,13 +239,23 @@ it("hides a warm canvas's draft and never carries it into another path or home",
   expect(screen.queryByRole("button", { name: "Widget settings" })).toBeNull();
   show({});
   expect(screen.getByDisplayValue("For here only")).toBeTruthy();
+  expect(disk.rows()).toEqual([]);
+  noteOpenVersion("workspace-1", "second");
   show({ path: "Other.md" });
   expect(screen.queryByRole("dialog")).toBeNull();
+  expect(disk.rows()).toMatchObject([
+    { workspaceId: "workspace-1", path: "Plan.md", versionId: "first", text: "For here only\n\nTwo\n" },
+  ]);
   await open();
   fireEvent.change(screen.getByDisplayValue("One"), { target: { value: "Private" } });
   show({ path: "Other.md", workspaceId: "workspace-2" });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.queryByDisplayValue("Private")).toBeNull();
+  expect(disk.rows()).toMatchObject([
+    { path: "Plan.md", text: "For here only\n\nTwo\n" },
+    { workspaceId: "workspace-1", path: "Other.md", versionId: "second", text: "Private\n\nTwo\n" },
+  ]);
+  expect(yDocToMarkdown(ydoc)).toBe("One\n\nTwo\n");
 });
 
 it("moves past a list without replacing it and keeps the marks around a changed emoji", () => {
