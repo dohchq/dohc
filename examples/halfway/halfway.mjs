@@ -468,28 +468,25 @@ export async function startHalfway(envelope) {
     else error.textContent = "Drop one JPEG, PNG or WebP file here.";
   };
 
-  function download(url, name) {
+  function download(blob, name) {
     const link = document.createElement("a");
+    const url = URL.createObjectURL(blob);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
     link.href = url;
     link.download = name;
     link.click();
   }
-  function png(canvas) {
-    const data = canvas.toDataURL();
-    if (!data.startsWith("data:image/png;base64,")) throw new Error();
-    return data;
-  }
   get("invite").onclick = () => {
     clearMessage();
     try {
+      const image = crop.toDataURL();
+      if (!image.startsWith("data:image/png;base64,")) throw new Error();
       const html = envelope(template, program, policy, {
         side,
-        image: png(crop),
+        image,
         caption: caption.value,
       });
-      const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-      download(url, "Meet me halfway.html");
+      download(new Blob([html], { type: "text/html;charset=utf-8" }), "Meet me halfway.html");
       status.textContent =
         "Send the HTML file to a friend. They can open it in a browser, even offline.";
       clink();
@@ -497,16 +494,25 @@ export async function startHalfway(envelope) {
       error.textContent = "Couldn’t make the invitation. Try a smaller photo.";
     }
   };
-  get("keep").onclick = () => {
+  get("keep").onclick = async () => {
     clearMessage();
+    const id = loadNumber;
+    get("keep").disabled = true;
+    status.textContent = "Preparing the PNG…";
     try {
-      download(png(card), "Halfway.png");
+      const blob = await new Promise((resolve) => card.toBlob(resolve));
+      if (id !== loadNumber) return;
+      if (!blob) throw new Error();
+      download(blob, "Halfway.png");
       status.textContent = gift
         ? "Send the PNG back or print it at 10 × 8 inches."
         : "The PNG is yours to keep. Send the HTML invitation so a friend can join in.";
       clink();
     } catch {
+      clearMessage();
       error.textContent = "Couldn’t make the PNG. Try a smaller photo.";
+    } finally {
+      if (id === loadNumber) get("keep").disabled = false;
     }
   };
 }
