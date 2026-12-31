@@ -84,11 +84,14 @@ function setup() {
     async createWorkspaceFolder({
       relativePath,
       exclusive,
+      expectedVersionId,
     }: {
       relativePath: string;
       exclusive: boolean;
+      expectedVersionId: string;
     }) {
       assert.equal(exclusive, true);
+      assert.equal(expectedVersionId, "main");
       assert.notEqual(relativePath, "tool");
       return { path: relativePath };
     },
