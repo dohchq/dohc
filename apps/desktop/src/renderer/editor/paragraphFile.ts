@@ -9,7 +9,10 @@ export const REPLY_FORMAT = "dohc.paragraph.v1";
 export type Reply = { original: string; reply: string; id: string };
 
 export function paragraphProblem(text: string) {
-  if (!text.trim() || /[\u0000-\u0008\u000A-\u001F\u007F-\u009F\u2028\u2029\uD800-\uDFFF]/u.test(text))
+  if (
+    !text.trim() ||
+    /[\u0000-\u0008\u000A-\u001F\u007F-\u009F\u2028\u2029\uD800-\uDFFF]/u.test(text)
+  )
     return "Use one nonempty paragraph without line breaks.";
   const bytes = utf8ByteLength(text);
   if (bytes > LIVE_MARKDOWN_SEED_MAX_BYTES)
@@ -21,7 +24,9 @@ export async function readReply(file: File): Promise<Reply> {
   // Bound the read before decoding. The envelope has room for two editor
   // seed paragraphs, including JSON escapes.
   if (file.size > LIVE_MARKDOWN_MAX_BYTES)
-    throw Error(`This file uses ${file.size} bytes. The limit is ${LIVE_MARKDOWN_MAX_BYTES} bytes.`);
+    throw Error(
+      `This file uses ${file.size} bytes. The limit is ${LIVE_MARKDOWN_MAX_BYTES} bytes.`,
+    );
   const invalid = Error("Choose the JSON file made with Save reply in the offline paragraph.");
   let data;
   try {

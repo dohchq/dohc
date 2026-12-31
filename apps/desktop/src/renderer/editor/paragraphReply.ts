@@ -64,7 +64,8 @@ export async function matchReply(state: EditorState, source: Source, draft: Slip
   const index = uniqueIndex(state, original);
   if (index === -2) return { problem: "More than one paragraph matches. Nothing was replaced." };
   const mismatch = {
-    problem: "The paragraph moved, changed or belongs to another page or version. Nothing was replaced.",
+    problem:
+      "The paragraph moved, changed or belongs to another page or version. Nothing was replaced.",
   };
   if (index < 0 || lendingProblem(state, index)) return mismatch;
   const key = paragraphKey(state, source, index);
@@ -75,7 +76,11 @@ export async function matchReply(state: EditorState, source: Source, draft: Slip
   const at = draft.findIndex((slip) => slip.id === index);
   if (at < 0 || !draft[at]!.node.eq(state.doc.child(index)))
     return { problem: "That slip changed in your draft. Nothing was replaced." };
-  if (draft.some(({ node }, i) => i !== at && node.type.name === "paragraph" && node.textContent === original))
+  if (
+    draft.some(
+      ({ node }, i) => i !== at && node.type.name === "paragraph" && node.textContent === original,
+    )
+  )
     return { problem: "More than one slip matches in your draft. Nothing was replaced." };
   // Use the same literal text path as typing in a slip. Never parse the
   // reply as HTML, Markdown, a path, a command or a document update.

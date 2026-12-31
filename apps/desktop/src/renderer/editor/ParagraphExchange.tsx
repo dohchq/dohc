@@ -148,7 +148,7 @@ function BringBack(props: Props & { file: File }) {
     };
   }, [file, source, state, draft]);
 
-  const problem = stale ? stopped : error ?? result?.match.problem;
+  const problem = stale ? stopped : (error ?? result?.match.problem);
   const proposed = !problem && result?.match.slips ? result.match : null;
 
   function keep() {

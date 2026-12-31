@@ -1,5 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { File as NodeFile } from "node:buffer";
 import { webcrypto } from "node:crypto";
@@ -112,7 +120,9 @@ async function lend() {
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   const input = exportDocumentFile.mock.calls[0]![0];
   expect(input).toMatchObject({ kind: "html", suggestedName: "Paragraph" });
-  expect(input.content).not.toMatch(/Private start|Private end|workspace-1|private-object|Plan\.md/);
+  expect(input.content).not.toMatch(
+    /Private start|Private end|workspace-1|private-object|Plan\.md/,
+  );
   const html = new DOMParser().parseFromString(input.content, "text/html");
   const { id, format } = html.querySelector("main")!.dataset;
   const original = html.getElementById("original")!.textContent;
@@ -161,7 +171,9 @@ it("follows the slip through a private reorder but never writes after a version 
   bring("Meet at noon.");
   const keep = await screen.findByRole("button", { name: "Gather with reply" });
   const preview = screen.getByRole("region", { name: "Live preview" });
-  expect(preview.querySelector("[data-active]")).toBe(preview.querySelector("[tabindex]")!.firstChild);
+  expect(preview.querySelector("[data-active]")).toBe(
+    preview.querySelector("[tabindex]")!.firstChild,
+  );
   expect(preview.querySelector("[data-active]")!.textContent).toBe("Meet at noon.");
   show({ version: "other" });
   expect(keep.isConnected).toBe(false);
@@ -191,9 +203,13 @@ it("requires the same original, slot and source even if the answer carries a val
   act(() => editor.view.dispatch(gather(state, moveSlip(draft, 1, 0))));
   const moved = pullApart(editor.state.doc);
   expect((await matchReply(editor.state, source, moved, data)).slips).toBeUndefined();
-  act(() => editor.view.dispatch(editor.state.tr.insert(editor.state.doc.content.size, draft[1]!.node)));
+  act(() =>
+    editor.view.dispatch(editor.state.tr.insert(editor.state.doc.content.size, draft[1]!.node)),
+  );
   const repeated = pullApart(editor.state.doc);
-  expect((await matchReply(editor.state, source, repeated, data)).problem).toContain("More than one");
+  expect((await matchReply(editor.state, source, repeated, data)).problem).toContain(
+    "More than one",
+  );
 });
 
 it("sets the latest private draft aside on quit without gathering, then clears it on Gather", async () => {

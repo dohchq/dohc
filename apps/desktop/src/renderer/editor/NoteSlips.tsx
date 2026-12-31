@@ -17,7 +17,15 @@ import { serializeBlockToMarkdown } from "./blockControls";
 import { leafText } from "./clipboardText";
 import { ParagraphExchange } from "./ParagraphExchange";
 import { useSlipDrag } from "./slipDrag";
-import { canType, editSlip, gather, matchesNote, moveSlip, pullApart, type Slip } from "./slipDraft";
+import {
+  canType,
+  editSlip,
+  gather,
+  matchesNote,
+  moveSlip,
+  pullApart,
+  type Slip,
+} from "./slipDraft";
 import type { OpenSlips, SlipDesk } from "./useSlipHost";
 import { slipMarkdown, useSlipRecovery } from "./useSlipRecovery";
 import "./noteSlips.css";

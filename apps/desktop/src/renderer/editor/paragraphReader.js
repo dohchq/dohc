@@ -14,7 +14,8 @@
     const reply = draft.value;
     const bytes = new Blob([reply]).size;
     const problem =
-      !reply.trim() || /[\u0000-\u0008\u000A-\u001F\u007F-\u009F\u2028\u2029\uD800-\uDFFF]/u.test(reply)
+      !reply.trim() ||
+      /[\u0000-\u0008\u000A-\u001F\u007F-\u009F\u2028\u2029\uD800-\uDFFF]/u.test(reply)
         ? "Use one nonempty paragraph without line breaks."
         : bytes > Number(limit)
           ? `This paragraph uses ${bytes} bytes. The limit is ${limit} bytes.`
