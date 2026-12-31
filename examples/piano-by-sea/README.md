@@ -22,4 +22,15 @@ Place both lists and one card for each linked note or picture on the same privat
 
 If a step is skipped, the count under each list tells you which one to check. Point each end at a different card and leave the two lists out of the route. Play checks the link targets against the cards here. It never follows a URL or guesses from a caption. Reasons come from the notes. Check them before acting on them.
 
-Each comparison uses a snapshot. Choose **Find a path** and **Compare links** again after edits. When you arrive, **Save this path** offers the stops you visited in order. Select the ones you want and review the copy. The instructions from Vans and Boats stay behind. Your drawing stays as it was.
+Each comparison uses a snapshot. Choose **Find a path** and **Compare links** again after edits.
+
+## Catch the last tug
+
+The ferry crew want to hear the concert. How will they get back to the shipyard after the ferry stops running?
+
+1. Play the crossing through **Fish Market**. At **Lighthouse**, choose **Keep this path**. Name the page **Outward**, check **Show Markdown**, then choose **Create page**.
+2. Add a meeting time to the end of the first bullet in **Outward**. Check that **Vans** still reads as it did.
+3. Choose **+** to open the Library. Search for [Homeward.md](Homeward.md) and select it to add it to the same canvas. Choose **Play canvas → Find a path**, pick **Outward** and **Homeward**, then **Compare links**.
+4. Set **Start** to **Piano** and **Destination** to **Shipyard**. Look for **3 steps** under **Only together**. Play the path. Can you see your meeting time and the name of the tug?
+
+To send a reader the story instead, **Save this path** offers the stops you visited in order. Select the ones you want and review the copy. The instructions from the route notes stay behind. Your drawing stays as it was.
