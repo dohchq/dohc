@@ -1234,11 +1234,13 @@ it("previews once per source and resumes a round with fresh note identities and 
   home.known.set(reference, path).set(omit.reference, "Order.pdf");
   home.apps.set(app.reference, "garden");
   home.named.retryEngineYDocSave = vi.fn();
-  const write = vi.fn(async ({ relativePath, initialText }: { relativePath: string; initialText: string }) => {
-    if (home.texts.has(relativePath)) throw Error("occupied");
-    home.texts.set(relativePath, initialText);
-    return { path: relativePath };
-  });
+  const write = vi.fn(
+    async ({ relativePath, initialText }: { relativePath: string; initialText: string }) => {
+      if (home.texts.has(relativePath)) throw Error("occupied");
+      home.texts.set(relativePath, initialText);
+      return { path: relativePath };
+    },
+  );
   home.named.createWorkspaceFile = write;
   await home.after(() => home.sync({ files: false }));
   fireEvent.contextMenu(screen.getByRole("button", { name: "Fair" }));

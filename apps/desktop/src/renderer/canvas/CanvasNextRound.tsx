@@ -71,13 +71,18 @@ export function CanvasNextRound(props: Props) {
     load: (signal) => readRound(props, signal, choices),
   });
   const items = preview.value ?? [];
-  const details = fileDetails(items.map(({ source }) => source.path), ctx.canvasTitles);
+  const details = fileDetails(
+    items.map(({ source }) => source.path),
+    ctx.canvasTitles,
+  );
   const ready =
     !saving &&
     !preview.pending &&
     !preview.error &&
     items.length > 0 &&
-    items.every((item) => choiceFor(item, choices) !== "carry" || (item.note && "text" in item.note));
+    items.every(
+      (item) => choiceFor(item, choices) !== "carry" || (item.note && "text" in item.note),
+    );
 
   async function submit() {
     if (attempt.current || !ready || !title.trim()) return;
@@ -155,7 +160,9 @@ export function CanvasNextRound(props: Props) {
             <p role="status">Reading the latest edits…</p>
           ) : preview.error ? (
             <p role="alert">
-              {preview.error instanceof NoteUnavailable ? preview.error.message : "Couldn’t read this canvas."}
+              {preview.error instanceof NoteUnavailable
+                ? preview.error.message
+                : "Couldn’t read this canvas."}
             </p>
           ) : !items.length ? (
             <p role="status">No notes or other available sources on this canvas.</p>
@@ -198,15 +205,17 @@ export function CanvasNextRound(props: Props) {
                       <option value="omit">Leave out</option>
                     </select>
                   </label>
-                  {choice === "carry" && note && (
-                    "error" in note ? (
+                  {choice === "carry" &&
+                    note &&
+                    ("error" in note ? (
                       <p role="alert">{note.error} Choose another option or refresh.</p>
                     ) : note.text ? (
-                      <pre aria-label={`New note preview for ${name}`} tabIndex={0}>{note.text}</pre>
+                      <pre aria-label={`New note preview for ${name}`} tabIndex={0}>
+                        {note.text}
+                      </pre>
                     ) : (
                       <p>No headings or open tasks. The new note will be blank.</p>
-                    )
-                  )}
+                    ))}
                   {choice === "linked" && source.kind === "app" && <p>Starts paused.</p>}
                 </section>
               );

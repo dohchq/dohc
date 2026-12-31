@@ -2433,10 +2433,11 @@ function Desk({
         workspaceId,
         plan,
         versionId,
-        round && (async (folder) => {
-          plan.cards = await round.prepare(folder);
-          remember();
-        }),
+        round &&
+          (async (folder) => {
+            plan.cards = await round.prepare(folder);
+            remember();
+          }),
       );
       if (!live.current) return;
       const room = result.layout.cards.find((card) => card.reference === "room");

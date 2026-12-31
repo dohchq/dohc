@@ -38,7 +38,11 @@ export function nextTitle(ctx: Pick<CanvasContext, "title" | "canvasTitles">) {
   const stem = number ? ctx.title.slice(0, number.index) : ctx.title;
   for (let n = Number(number?.[1] ?? 1) + 1; ; n++) {
     const suffix = " · " + n;
-    const title = stem.slice(0, 64 - suffix.length).replace(/\p{Cs}/gu, "").trimEnd() + suffix;
+    const title =
+      stem
+        .slice(0, 64 - suffix.length)
+        .replace(/\p{Cs}/gu, "")
+        .trimEnd() + suffix;
     if (!used.has(title.toLowerCase())) return title;
   }
 }
@@ -144,7 +148,8 @@ export function stillCurrent(
     )
       return false;
     if (choice !== "carry") return true;
-    if (!item.note || !("text" in item.note) || !other.note || !("text" in other.note)) return false;
+    if (!item.note || !("text" in item.note) || !other.note || !("text" in other.note))
+      return false;
     return item.note.text === other.note.text;
   });
 }
