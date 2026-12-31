@@ -57,6 +57,7 @@ test("@canvas-slips pull a note apart, preview a drag, gather to Markdown and un
     await expect(slip(1)).toHaveValue("Come at six.");
     await slip(1).fill("Come at seven.");
     await expect(preview).toContainText("Come at seven.");
+    await page.screenshot({ path: test.info().outputPath("slips.png"), scale: "css" });
     expect(await disk()).toBe(original);
     await desk.getByRole("button", { name: "Gather", exact: true }).click();
     await expect(desk).toBeHidden();

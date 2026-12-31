@@ -190,7 +190,10 @@ function Desk(session: Session & { close: () => void }) {
     if (landed instanceof HTMLElement)
       animate(
         landed,
-        [{ transform: "translateY(-6px)", opacity: 0.6 }, { transform: "none", opacity: 1 }],
+        [
+          { transform: "translateY(-6px)", opacity: 0.6 },
+          { transform: "none", opacity: 1 },
+        ],
         "move",
       );
   }
@@ -251,7 +254,11 @@ function Desk(session: Session & { close: () => void }) {
                       if (field && !event.altKey) return;
                       event.preventDefault();
                       event.stopPropagation();
-                      move(index, index + (event.key === "ArrowUp" ? -1 : 1), field?.selectionStart);
+                      move(
+                        index,
+                        index + (event.key === "ArrowUp" ? -1 : 1),
+                        field?.selectionStart,
+                      );
                     } else if (event.key === "Backspace" && field && field.selectionEnd === 0) {
                       event.preventDefault();
                       join(index);
@@ -327,8 +334,8 @@ function Desk(session: Session & { close: () => void }) {
         {stale ? (
           <>
             <span role="alert" className="mr-auto text-warning">
-              {refused ? "Could not gather these slips." : "This note changed elsewhere."} Copy
-              your draft before closing.
+              {refused ? "Could not gather these slips." : "This note changed elsewhere."} Copy your
+              draft before closing.
             </span>
             <CopyButton
               label="Copy draft"

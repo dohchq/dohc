@@ -39,7 +39,8 @@ async function openNote(markdown: string) {
   const editor = element.editor!;
   const open = async () => {
     fireEvent.click(await screen.findByRole("button", { name: "Widget settings" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Pull apart" }));
+    // jsdom still considers an open manual popover hidden.
+    fireEvent.click(await screen.findByText("Pull apart"));
   };
   return { ydoc, editor, open };
 }
