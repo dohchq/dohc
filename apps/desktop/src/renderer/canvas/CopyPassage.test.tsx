@@ -72,20 +72,22 @@ function keyboardCopy(selection: Selection) {
   dom.className = "dohc-notion-editor";
   const view = { dom, editable: true, state: { doc: selection.$from.doc, selection } };
   Object.assign(dom, { editor: { view } });
-  const event = {
+  const event: Partial<KeyboardEvent> = {
     target: dom,
     isTrusted: true,
     code: "KeyC",
     ctrlKey: true,
     shiftKey: true,
-  } as KeyboardEvent;
-  const passage = keyboardPassage(event, [copy.note]);
+  };
+  const passage = keyboardPassage(event as KeyboardEvent, [copy.note]);
   return passage && passageNote(passage);
 }
 
 it("copies a full row, a blank final cell and a backwards rectangle in reading order", () => {
   const tableDoc = schema.nodeFromJSON(
-    parseRichdocMarkdown("| Item | Qty | Cost |\n| --- | --- | --- |\n| Milk | 3 | $4 |\n| Tea | 5 | |"),
+    parseRichdocMarkdown(
+      "| Item | Qty | Cost |\n| --- | --- | --- |\n| Milk | 3 | $4 |\n| Tea | 5 | |",
+    ),
   );
   const table = tableDoc.child(0);
   const map = TableMap.get(table);
@@ -96,6 +98,7 @@ it("copies a full row, a blank final cell and a backwards rectangle in reading o
   const rectangle = keyboardCopy(new CellSelection(cell(2, 2), cell(1, 1)));
   expect(rectangle?.text).toBe("| 3 | $4 |\n| 5 |  |");
   expect(markdownVerdict(rectangle!.initialText)).toBe("clear");
+  expect(keyboardCopy(new CellSelection(cell(2, 2)))).toBe(null);
 });
 
 it("keeps inline and display TeX literal in a block drag and a keyboard copy", () => {
@@ -110,6 +113,8 @@ it("keeps inline and display TeX literal in a block drag and a keyboard copy", (
   const display = keyboardCopy(NodeSelection.create(mathDoc, mathDoc.child(0).nodeSize));
   expect(display?.text).toBe(formula);
   expect(markdownVerdict(display!.initialText)).toBe("clear");
+  const reopened = schema.nodeFromJSON(parseRichdocMarkdown(display!.initialText));
+  expect(keyboardCopy(NodeSelection.create(reopened, 0))?.text).toBe(formula);
 });
 
 it("opens an editable copy with the whole source title linked to the repeated heading", () => {

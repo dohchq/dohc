@@ -1,4 +1,5 @@
 import type { TiptapEditorHTMLElement } from "@tiptap/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { Selection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { hasPrimaryModifier } from "../../shortcuts/shortcutRegistry";
@@ -9,14 +10,28 @@ import type { Placement } from "./types";
 // reference, and a drag between editors never has to scan the page's outline.
 export type Passage = { note: TakeNote; selection: Selection };
 
+// Read the same literal text when testing a selection and when making the note.
+export function passageLeaf(node: ProseMirrorNode): string {
+  const { name } = node.type;
+  if (name === "mathInline" || name === "mathBlock") {
+    const marker = name === "mathInline" ? "$" : "$$";
+    return node.attrs.tex ? `${marker}${node.attrs.tex}${marker}` : "";
+  }
+  if (name === "escapedPunctuation") return node.attrs.value;
+  if (name === "wikilink") return node.attrs.label || node.attrs.target;
+  if (name === "hardBreak") return "\n";
+  return node.type.spec.leafText?.(node) ?? "";
+}
+
 function selectedPassage(view: EditorView, note: TakeNote): Passage | null {
   if (view.isDestroyed || !view.editable || view.composing) return null;
   const { doc, selection } = view.state;
   if (selection.empty) return null;
-  const text = doc.textBetween(selection.from, selection.to, "", (node) =>
-    node.type.name === "wikilink" ? node.attrs.label || node.attrs.target : "",
+  // A cell selection's main range is only its head, which can be empty.
+  const hasText = selection.ranges.some(({ $from, $to }) =>
+    doc.textBetween($from.pos, $to.pos, "", passageLeaf).trim(),
   );
-  if (!text.trim()) return null;
+  if (!hasText) return null;
   return { note, selection };
 }
 

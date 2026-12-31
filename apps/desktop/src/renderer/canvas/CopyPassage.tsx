@@ -1,4 +1,6 @@
 import { cutText } from "@dohc/workspace-contracts/names";
+import { NodeSelection, type Selection } from "@tiptap/pm/state";
+import { CellSelection } from "@tiptap/pm/tables";
 import { useLayoutEffect } from "react";
 import { isMain } from "../../canvasLayout";
 import { allocateWorkspaceHeadingAnchors } from "../../workspaces/workspaceHeadings";
@@ -7,22 +9,43 @@ import {
   utf8ByteLength,
 } from "../../workspaces/workspaceTextLimits";
 import { bridge } from "../bridge";
-import { leafText } from "../editor/clipboardText";
 import { extractOutline } from "../editor/outline";
 import { pageFileStem } from "../workbench/new-file-name";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { createMarkdown } from "./CanvasFooter";
 import { canLinkInRoom } from "./CanvasRoom";
-import type { Passage } from "./canvasPassage";
+import { passageLeaf, type Passage } from "./canvasPassage";
 import { passageMarkdown } from "./paperText";
 import type { CanvasContext, Point } from "./types";
 
 export type PassageCopy = Passage & { at: Point; epoch: number | undefined };
 
+function passageText(selection: Selection) {
+  if (
+    selection instanceof CellSelection ||
+    (selection instanceof NodeSelection && selection.node.type.spec.tableRole === "table")
+  ) {
+    // ProseMirror puts the head cell first in ranges, but its slice has just
+    // the selected rectangle in reading order, wrapped in a table if complete.
+    const { content } = selection.content();
+    const first = content.firstChild;
+    const rows = first?.type.spec.tableRole === "table" ? first.children : content.content;
+    return rows
+      .map((row) => {
+        const cells = row.children.map((cell) =>
+          cell.textBetween(0, cell.content.size, " ", passageLeaf),
+        );
+        return `| ${cells.join(" | ")} |`;
+      })
+      .join("\n");
+  }
+  return selection.$from.doc.textBetween(selection.from, selection.to, "\n", passageLeaf);
+}
+
 export function passageNote({ note, selection }: Passage) {
-  const { from, to, $from } = selection;
-  const text = $from.doc.textBetween(from, to, "\n", leafText);
+  const { from, $from } = selection;
+  const text = passageText(selection);
   const headings = extractOutline($from.doc);
   const index = headings.findLastIndex((heading) => heading.pos <= from);
   const section =
