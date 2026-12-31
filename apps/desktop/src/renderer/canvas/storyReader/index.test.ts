@@ -108,6 +108,18 @@ it("keeps the chosen sides and sweep position through Difference and spatial nav
   expect(find("#over").getAttribute("alt")).toBe("Dusk");
   find("#center").click();
   expect(seam.value).toBe("50");
+  const draft = find("#draft") as HTMLTextAreaElement;
+  expect(draft.value).toBe("");
+  draft.value = "One for the window.";
+  draft.dispatchEvent(new reader.Event("input"));
+  find("#pick-left").click();
+  expect(draft.value).toBe("One for the window.\n\nMy pick is “Dusk”.");
+  find("#pick-right").click();
+  expect(draft.value).toBe("One for the window.\n\nMy pick is “Night”.");
+  draft.value += " Keep the stars.";
+  draft.dispatchEvent(new reader.Event("input"));
+  find("#pick-left").click();
+  expect(draft.value).toContain("“Night”. Keep the stars.\n\nMy pick is “Dusk”.");
 });
 
 it("copies a note only on request and downloads just the edited Markdown", async () => {
@@ -154,7 +166,12 @@ it("copies a note only on request and downloads just the edited Markdown", async
   expect(confirm.hidden).toBe(true);
   confirm.click();
   expect(canLeave()).toBe(false);
+  const sign = find("#sign") as HTMLInputElement;
+  sign.value = "  Ma / 李  ";
+  sign.dispatchEvent(new reader.Event("input"));
   find("#save").click();
+  expect(filename).toBe("Reply from Ma 李.md");
+  expect(await downloaded!.text()).toBe(answer + "One more thing.");
   expect(canLeave()).toBe(false);
   confirm.click();
   expect(draft.value).toBe(answer + "One more thing.");

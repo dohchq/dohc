@@ -97,6 +97,11 @@ export function renderStory(story: PortableStory): string {
         <button id="difference" aria-pressed="false">Difference</button>
         <button id="enlarge">Enlarge</button>
       </div>
+      <fieldset id="picks">
+        <legend>Pick one for your reply</legend>
+        <button id="pick-left"><img alt=""><bdi></bdi></button>
+        <button id="pick-right"><img alt=""><bdi></bdi></button>
+      </fieldset>
     </div>
     <p id="excerpt-hint" hidden>Select a passage in either note to add it to your reply.</p>
     <div id="letters" hidden></div>
@@ -105,12 +110,16 @@ export function renderStory(story: PortableStory): string {
   <section id="answer" hidden aria-labelledby="answer-title">
     <h2 id="answer-title">Write back</h2>
     <p id="hint">Your draft stays in this tab. Save the file and send it yourself.</p>
+    <div id="original">
+      <select id="source" aria-label="Original note"></select>
+      <button id="use">Start with this note</button>
+    </div>
     <textarea id="draft" dir="auto" aria-label="Your reply" aria-describedby="hint" autocomplete="off" spellcheck="false" rows="8"></textarea>
-    <div class="tools">
-      <div id="original">
-        <select id="source" aria-label="Original note"></select>
-        <button id="use">Start with this note</button>
-      </div>
+    <div class="tools" id="delivery">
+      <label>Name on file (optional)
+        <input id="sign" type="text" dir="auto" autocomplete="off" spellcheck="false" aria-describedby="filename">
+      </label>
+      <bdi id="filename">Reply.md</bdi>
       <button id="save" class="primary" disabled>Save reply (.md)</button>
     </div>
     <div class="tools" id="receipt">

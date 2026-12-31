@@ -16,7 +16,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: auto; padding: 0 var(--gutter); max-width: 94rem; }
-button, select, a, textarea {
+button, select, a, textarea, #sign {
   color: inherit;
   font: 550 .91rem/1.4 var(--sans);
   background: transparent;
@@ -99,7 +99,7 @@ article:has(#pair:not([hidden])) {
 code { font: .85em/1.45 ui-monospace, monospace; }
 pre { background-color: #26110308; padding: 1em; white-space: pre-wrap; }
 .image { max-width: 58rem; }
-.image img, dialog img, #frame, #frame img { background: #efe9de; }
+.image img, dialog img, #frame, #frame img, #picks img { background: #efe9de; }
 .image img { display: block; margin: 1.5rem auto; object-fit: contain; max-width: 100%; max-height: 68vh; }
 .image h2 { font-size: clamp(1.7rem, 3.5vw, 2.5rem); }
 article nav {
@@ -194,6 +194,21 @@ select {
 #enlarge { justify-self: end; }
 #guide { color: var(--soft); font-size: .87rem; }
 #pictures .tools button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+#picks {
+  min-width: 0;
+  margin: .85rem 0 0;
+  padding: .7rem 0 0;
+  border: 0;
+  border-top: 1px solid var(--rule);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .65rem;
+}
+#picks legend { margin: auto; padding: 0 .85rem; color: var(--soft); font-size: .9rem; }
+#picks button { padding: .35rem; border: 1px solid var(--rule); text-align: start; }
+#picks button:hover { border-color: var(--wine); }
+#picks img { width: 3rem; height: 2.25rem; object-fit: contain; }
+#picks bdi { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .full main { padding-top: 1.25rem; }
 .full #pair:has(#pictures:not([hidden])) { max-width: 64rem; margin: auto; }
 #letters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2rem var(--gutter); margin-top: 1rem; }
@@ -214,9 +229,12 @@ textarea {
   font: 1.2rem/1.6 var(--serif);
   padding: 1rem;
 }
-#original { max-width: 100%; flex-wrap: wrap; }
+#original { max-width: 100%; flex-wrap: wrap; margin-bottom: 1rem; }
 #source { flex: 1 0 8rem; max-width: 13rem; text-align: left; border: 1px solid var(--rule); }
-#save { margin-left: auto; }
+#delivery { align-items: end; gap: 1rem; color: var(--soft); font-size: .88rem; }
+#delivery label { flex: 1 0 10rem; }
+#sign { display: block; width: 100%; border: 1px solid var(--rule); margin-top: .35rem; color: var(--ink); font: 1rem var(--sans); }
+#filename { display: grid; align-items: center; min-height: 2.75rem; max-width: 14rem; }
 #receipt p { flex: 1 1 20rem; margin-bottom: 0; }
 #receipt p:empty { margin: 0; }
 #receipt #confirm { margin-top: .75rem; border: 1px solid var(--rule); color: var(--ink); }
@@ -257,6 +275,11 @@ dialog [aria-current] { background: #9c372513; color: var(--wine); }
   #swap { font-size: 0; gap: 0; min-width: 2.75rem; }
   #guide { font-size: .8rem; }
   #handle span { width: 2rem; height: 2rem; }
+  #picks button { flex-direction: column; font-size: .85rem; }
+  #picks img { width: 3.5rem; height: 2.625rem; }
+  #delivery { display: grid; grid-template-columns: 1fr auto; }
+  #delivery label { grid-column: 1 / -1; }
+  #sign { min-width: 0; }
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -283,7 +306,7 @@ dialog [aria-current] { background: #9c372513; color: var(--wine); }
   :root { color-scheme: light; --paper: white; --ink: black; --soft: black; --wine: black; }
   body, main, .full main { padding: 0; }
   header { margin-bottom: 2rem; padding: 0 0 .8rem; }
-  header nav, footer, dialog, noscript, #answer, #take, #excerpt-hint, .tools, #seam, #handle, #swap, article nav button,
+  header nav, footer, dialog, noscript, #answer, #take, #excerpt-hint, #picks, .tools, #seam, #handle, #swap, article nav button,
   body:not(.full) #pair, .full article { display: none !important; }
   body:not(.full) article[hidden], body:not(.full) article { display: block !important; max-width: none; }
   article + article { break-before: page; }

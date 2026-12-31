@@ -82,6 +82,20 @@
     get("guide").hidden = !get("center").hidden;
   }
 
+  function picture(side, index) {
+    const img = get(side === "left" ? "over" : "under");
+    img.src = pages[index].querySelector("img").src;
+    img.alt = names[index];
+    const button = get("pick-" + side);
+    const title = names[index].replace(/\s+/g, " ").trim() || "Untitled";
+    const duplicate = names.indexOf(names[index]) !== names.lastIndexOf(names[index]);
+    const label = duplicate ? `${title} (stop ${index + 1})` : title;
+    button.querySelector("img").src = img.src;
+    button.querySelector("bdi").textContent = label;
+    button.setAttribute("aria-label", `Pick ${label} for your reply`);
+    button.onclick = () => choose(label);
+  }
+
   function pick() {
     const [a, b] = view.pair;
     const reading = notes.includes(a);
@@ -103,10 +117,8 @@
         }),
       );
     } else {
-      get("over").src = pages[a].querySelector("img").src;
-      get("under").src = pages[b].querySelector("img").src;
-      get("over").alt = names[a];
-      get("under").alt = names[b];
+      picture("left", a);
+      picture("right", b);
       get("enlarge").hidden = view.full;
       get("frame").classList.toggle("difference", view.difference);
       get("difference").setAttribute("aria-pressed", String(view.difference));
@@ -225,6 +237,7 @@
 
   const status = get("answer").querySelector('[role="status"]');
   const confirm = get("confirm");
+  const sign = get("sign");
   let confirmed = "";
   let offered = "";
   // The recipient may be offline and on someone else's computer. Keep the
@@ -242,6 +255,33 @@
     get("original").hidden = !notes.length || !!draft.value;
     get("save").disabled = !draft.value.trim();
   }
+
+  // Changing sides can replace our last sentence until the reader edits it.
+  // A title is plain text, even in the Markdown that leaves this tab.
+  let lastPick;
+  function choose(label) {
+    const title = label.replace(/[\\`*_~[\]<>]/g, "\\$&");
+    const before = lastPick?.text === draft.value ? lastPick.before : draft.value;
+    const gap = before && !before.endsWith("\n\n") ? (before.endsWith("\n") ? "\n" : "\n\n") : "";
+    const text = before + gap + `My pick is “${title}”.`;
+    if (draft.value !== text) {
+      draft.value = text;
+      lastPick = { before, text };
+      changed();
+    }
+    write();
+    draft.setSelectionRange(text.length, text.length);
+    draft.scrollTop = draft.scrollHeight;
+  }
+
+  sign.oninput = () => {
+    // The optional name changes only the suggested filename. Even 60 four-byte
+    // characters plus the prefix and extension fit in one 255-byte component.
+    const clean = sign.value.replace(/[^\p{L}\p{M}\p{N}’'_-]+/gu, " ").trim();
+    const name = [...clean].slice(0, 60).join("").trim();
+    get("filename").textContent = name ? `Reply from ${name}.md` : "Reply.md";
+    changed();
+  };
   options("source", notes, notes[0]);
   get("write").onclick = write;
   // Only offer the text actually selected inside a single note. In particular
@@ -272,7 +312,7 @@
     const text = draft.value;
     const file = new Blob([text], { type: "text/markdown;charset=utf-8" });
     const link = document.createElement("a");
-    link.download = "Reply.md";
+    link.download = get("filename").textContent;
     try {
       link.href = URL.createObjectURL(file);
       setTimeout(() => URL.revokeObjectURL(link.href), 30000);
