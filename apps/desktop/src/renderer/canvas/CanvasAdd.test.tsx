@@ -1008,14 +1008,32 @@ it("distinguishes a canvas folder from a same-named home folder in Files", async
   picker(ctx);
   await screen.findByText("Place order");
   fireEvent.click(screen.getByText("Files"));
-  const canvas = screen.getByRole("button", { name: "Print fair, Canvas folder" });
+  const canvas = screen.getByRole("button", { name: "Print fair, Current canvas folder" });
   const home = screen.getByRole("button", { name: "Print fair, Home folder" });
-  expect(within(canvas).getByText("Canvas folder")).toBeTruthy();
+  expect(within(canvas).getByText("Current canvas folder")).toBeTruthy();
   expect(within(home).getByText("Home folder")).toBeTruthy();
   expect(screen.getByRole("button", { name: "orders" })).toBeTruthy();
   fireEvent.click(home);
   fireEvent.click(screen.getByRole("button", { name: "Add Briefing.md, file, Print fair" }));
   expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path: "Print fair/Briefing.md" });
+});
+
+it("identifies current and deleted canvases even when several have the same name", async () => {
+  const ctx = context();
+  const roots = ["old", "first", folder, "second"];
+  ctx.canvasTitles = new Map(roots.map((path) => [path, "Print fair"]));
+  ctx.folders = [...roots, ...roots.map((path) => path + "/Final")];
+  picker(ctx, { deletedFolders: new Set(["old"]) });
+  await screen.findByText("Place order");
+  fireEvent.click(screen.getByText("Files"));
+  for (const place of ["Current canvas", "Deleted canvas", "1 · Canvas", "2 · Canvas"]) {
+    expect(screen.getByRole("button", { name: "Print fair, " + place + " folder" })).toBeTruthy();
+  }
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "final" } });
+  for (const place of ["Current canvas", "Deleted canvas", "1 · Canvas", "2 · Canvas"]) {
+    expect(screen.getByRole("button", { name: "Final, " + place + " · Print fair" })).toBeTruthy();
+  }
+  expect(screen.getByRole("dialog").textContent).not.toContain(folder);
 });
 
 it("shows the parent of each duplicate folder until the filter narrows it to one", async () => {
@@ -1033,7 +1051,7 @@ it("shows the parent of each duplicate folder until the filter narrows it to one
   fireEvent.click(screen.getByText("Files"));
   const input = screen.getByRole("textbox");
   fireEvent.change(input, { target: { value: "final" } });
-  for (const place of ["Canvas · Print fair", "In Print fair", "In Orders"]) {
+  for (const place of ["Current canvas · Print fair", "In Print fair", "In Orders"]) {
     expect(
       within(screen.getByRole("button", { name: "Final, " + place })).getByText(place),
     ).toBeTruthy();

@@ -1078,9 +1078,16 @@ export function CanvasAdd({
       if (group.length < 2) continue;
       const byPlace = Map.groupBy(group, ({ folder }) => {
         const parent = dirnameOf(folder);
-        if (!parent) return ctx.canvasTitles?.has(folder) ? "Canvas folder" : "Home folder";
-        const canvas = canvasFolderLabel(parent, ctx.canvasTitles);
-        return canvas ? "Canvas · " + canvas : "In " + parent;
+        const [root] = folder.split("/", 1);
+        if (!root || !ctx.canvasTitles?.has(root)) return parent ? "In " + parent : "Home folder";
+        const kind = deletedFolders?.has(root)
+          ? "Deleted canvas"
+          : root === ctx.folder
+            ? "Current canvas"
+            : "Canvas";
+        return parent
+          ? kind + " · " + canvasFolderLabel(parent, ctx.canvasTitles)
+          : kind + " folder";
       });
       // Even two canvases can share a name. Keep their folder ids out of the label.
       for (const [place, matches] of byPlace)
@@ -1089,7 +1096,7 @@ export function CanvasAdd({
         });
     }
     return details;
-  }, [browsing, spotlight, list, repeated, ctx.canvasTitles]);
+  }, [browsing, spotlight, list, repeated, ctx.canvasTitles, ctx.folder, deletedFolders]);
   // Where an item is kept, with a canvas folder shown by its canvas's name.
   function place(item: LibraryItem) {
     const path = containingFolder(item);
