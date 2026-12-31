@@ -1,15 +1,20 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasHomeFilesModal } from "./CanvasHomeFilesModal";
 import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
+type Bridge = NonNullable<Window["dohcDesktop"]>;
 const api = vi.hoisted(() => ({
   platform: "win32",
   files: [] as WorkspaceFileEntry[],
   listWorkspaceFiles: vi.fn(),
+  onSearchResults: vi.fn<Bridge["onSearchResults"]>(() => vi.fn()),
+  searchWorkspace: vi.fn<Bridge["searchWorkspace"]>(),
+  cancelWorkspaceSearch: vi.fn(async () => {}),
   createWorkspaceFile: vi.fn(),
 }));
 vi.mock("../bridge", () => ({ bridge: () => api }));
@@ -17,7 +22,11 @@ vi.mock("../bridge", () => ({ bridge: () => api }));
 beforeEach(() => {
   api.files = [];
   api.listWorkspaceFiles.mockReset();
-  api.listWorkspaceFiles.mockImplementation(async () => ({ files: api.files }));
+  api.listWorkspaceFiles.mockImplementation(async () => ({
+    files: api.files,
+    visibility: { status: "ready", rules: [] },
+  }));
+  api.searchWorkspace.mockReset().mockResolvedValue({ status: "accepted" });
 });
 afterEach(cleanup);
 
@@ -66,6 +75,141 @@ it("lists files in localeCompare order without folders or canvas markers", async
     .map((file) => file.path)
     .sort((a, b) => a.localeCompare(b));
   await waitFor(() => expect(rowPaths()).toEqual(expected));
+});
+
+function hit(path: string, preview: string) {
+  return { path, preview, line: 1, column: 1, matchStart: 0, matchEnd: 1 };
+}
+
+it("searches file contents on request and opens the listed file by its matching words", async () => {
+  const user = userEvent.setup();
+  const open = vi.fn();
+  const promise = "Box A/Slip 65.md";
+  const closed = "Box B/Slip 32.md";
+  const gold = "Box B/Slip 94.md";
+  api.files = [promise, closed, gold, "private.md", "desk/canvas.dohc.json"].map((path) => ({
+    path,
+    kind: "file",
+  }));
+  api.listWorkspaceFiles.mockResolvedValueOnce({
+    files: api.files,
+    visibility: { status: "ready", rules: [{ path: "private.md", visibility: "hidden" }] },
+  });
+  render(modal([], 0, open));
+  await screen.findByText(promise);
+  const filter = screen.getByRole("searchbox", { name: "Filter files" });
+  await user.type(filter, " copper finch ");
+  expect(api.searchWorkspace).not.toHaveBeenCalled();
+  await user.tab();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Search file contents" }));
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("status").textContent).toContain("Searching file contents");
+  const { searchId } = api.searchWorkspace.mock.calls[0]![0];
+  expect(api.searchWorkspace).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: "home",
+    query: "copper finch",
+    searchId,
+  });
+  await act(async () =>
+    api.onSearchResults.mock.calls.at(-1)![0]({
+      searchId,
+      done: true,
+      limitHit: true,
+      entries: [
+        hit(promise, "Open promise: reserve one copper finch for Sora."),
+        hit(promise, "Duplicate line"),
+        hit(closed, "Copper finch. Already dispatched to Priya. Closed."),
+        { ...hit(gold, "Chat only"), surface: "chat" },
+        hit("unlisted.md", "Unlisted"),
+        hit("private.md", "Hidden"),
+        hit("desk/canvas.dohc.json", "Canvas marker"),
+      ],
+    }),
+  );
+  expect(rowPaths()).toEqual([promise, closed]);
+  expect(screen.getByRole("status").textContent).toContain("Showing the first matches");
+  expect(screen.getByText(/Already dispatched/)).toBeTruthy();
+  const row = screen.getByRole("button", { name: /Open promise.*Sora/ });
+  await user.tab();
+  expect(document.activeElement).toBe(row);
+  await user.keyboard("{Enter}");
+  expect(open).toHaveBeenCalledExactlyOnceWith(promise);
+});
+
+it("can search inside files even when a different file matches by name", async () => {
+  api.files = ["Copper finch.md", "Box A/Slip 65.md"].map((path) => ({ path, kind: "file" }));
+  render(modal([]));
+  await screen.findByText("Copper finch.md");
+  const filter = screen.getByLabelText("Filter files");
+  fireEvent.change(filter, { target: { value: "copper finch" } });
+  expect(rowPaths()).toEqual(["Copper finch.md"]);
+  expect(api.searchWorkspace).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Search file contents" }));
+  expect(screen.queryByTestId("home-file-row")).toBeNull();
+  await act(async () =>
+    api.onSearchResults.mock.calls.at(-1)![0]({
+      searchId: api.searchWorkspace.mock.calls[0]![0].searchId,
+      done: true,
+      limitHit: false,
+      entries: [hit("Box A/Slip 65.md", "Open promise: reserve one copper finch for Sora.")],
+    }),
+  );
+  expect(rowPaths()).toEqual(["Box A/Slip 65.md"]);
+  fireEvent.click(screen.getByRole("button", { name: "Show all files" }));
+  expect(document.activeElement).toBe(filter);
+  expect(rowPaths()).toEqual(["Box A/Slip 65.md", "Copper finch.md"]);
+});
+
+it("retries a refused search without discarding the words or reporting an empty home", async () => {
+  api.files = notes(1);
+  api.searchWorkspace.mockResolvedValueOnce({ status: "refused", code: "workspace-updating" });
+  render(modal([]));
+  await screen.findByText(api.files[0]!.path);
+  fireEvent.change(screen.getByLabelText("Filter files"), { target: { value: "starling" } });
+  fireEvent.click(screen.getByRole("button", { name: "Search file contents" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("still reading");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(api.searchWorkspace.mock.calls[1]![0].query).toBe("starling");
+  await act(async () =>
+    api.onSearchResults.mock.calls.at(-1)![0]({
+      searchId: api.searchWorkspace.mock.calls[1]![0].searchId,
+      done: true,
+      limitHit: false,
+      entries: [],
+    }),
+  );
+  expect(screen.getByRole("status").textContent).toBe("No matches in file contents.");
+});
+
+it("retires content searches when the filter or file revision changes", async () => {
+  api.files = notes(1);
+  const { rerender } = render(modal([]));
+  await screen.findByText(api.files[0]!.path);
+  const filter = screen.getByLabelText("Filter files");
+  const search = () =>
+    fireEvent.click(screen.getByRole("button", { name: "Search file contents" }));
+  fireEvent.change(filter, { target: { value: "finch" } });
+  search();
+  fireEvent.change(filter, { target: { value: "copper finch" } });
+  expect(api.searchWorkspace).toHaveBeenCalledTimes(1);
+  expect(api.cancelWorkspaceSearch).toHaveBeenCalledWith({
+    searchId: api.searchWorkspace.mock.calls[0]![0].searchId,
+  });
+  search();
+  const { searchId } = api.searchWorkspace.mock.calls[1]![0];
+  const late = api.onSearchResults.mock.calls.at(-1)![0];
+  rerender(modal([], 1));
+  await act(async () =>
+    late({
+      searchId,
+      done: true,
+      limitHit: false,
+      entries: [hit(api.files[0]!.path, "Previous revision")],
+    }),
+  );
+  expect(api.cancelWorkspaceSearch).toHaveBeenCalledWith({ searchId });
+  expect(api.searchWorkspace).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText("Previous revision")).toBeNull();
 });
 
 it("finds a match beyond the first rendered rows", async () => {
