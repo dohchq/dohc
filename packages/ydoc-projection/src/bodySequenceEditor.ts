@@ -725,7 +725,7 @@ export function bodySequencePlugin(options: BodySequenceOptions): Plugin<readonl
           );
           const moving = recorded && pending[0]!.getMeta(RESTORE_MOVE_SELECTION) === true;
           const before = moving ? remember(selections.get(pending[0]!)!) : null;
-          const previous = moving ? history.undoStack.at(-1) : undefined;
+          const previous = history.undoStack.at(-1);
           let whole = true;
           const wrote = change(recorded, () => {
             whole = how.transactions.every((transaction) => writeTransaction(target, transaction));
@@ -734,10 +734,14 @@ export function bodySequencePlugin(options: BodySequenceOptions): Plugin<readonl
           const guarded = lines.length > 0 ? "guardedAfterBoundary" : "guarded";
           if (!wrote) why = ran ? "overtaken" : guarded;
           else if (!whole) why = "unwritable";
-          else if (before) {
+          else if (recorded) {
             const step = history.undoStack.at(-1);
-            if (step && step !== previous)
-              moves.set(step, { before, after: remember(view.state.selection) });
+            if (step) {
+              // Typing can extend the same undo step. Redo follows the last
+              // edit in the group, while Undo still goes back to its start.
+              const start = step === previous ? moves.get(step)?.before : before;
+              if (start) moves.set(step, { before: start, after: remember(view.state.selection) });
+            }
           }
         } finally {
           writing = false;

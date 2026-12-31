@@ -323,6 +323,13 @@ describe("MarkdownEditor on a format-2 note", () => {
       editor.commands.insertContent("Evening");
     });
     expect(yDocToMarkdown(ydoc)).toBe(`Evening\n\n${tasks}`);
+
+    key(editor, { key: "z", keyCode: 90 });
+    key(editor, { key: "y", keyCode: 89 });
+    act(() => {
+      editor.commands.insertContent("!");
+    });
+    expect(yDocToMarkdown(ydoc)).toBe(`Evening!\n\n${tasks}`);
   });
 
   it("puts the caret back on the completed task when undoing a line above it", async () => {
