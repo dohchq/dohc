@@ -81,8 +81,10 @@ export function CanvasHomeFilesModal(props: {
     manual: true,
     load: (signal) => findContent(props.workspaceId, phrase, signal),
   });
-  const matches = content.value?.files;
-  const inContents = content.pending || content.error !== null || !!matches;
+  // Remember the person's choice even if a file change retires the results.
+  // A retired search must not look like an empty filename filter.
+  const [inContents, setInContents] = useState(false);
+  const matches = content.pending || content.error !== null ? undefined : content.value?.files;
   const visibility = listed.error ? undefined : listed.value?.visibility;
   const canSearch = visibility?.status === "ready";
   const visibleFiles = useMemo(() => {
@@ -107,6 +109,7 @@ export function CanvasHomeFilesModal(props: {
 
   function filterFiles(value: string) {
     setQuery(value);
+    setInContents(false);
     setVisibleLimit(INITIAL_VISIBLE_FILES);
   }
 
@@ -115,7 +118,10 @@ export function CanvasHomeFilesModal(props: {
     if (content.error instanceof HomeUpdating) return "dohc is still reading this home’s files.";
     if (content.error !== null)
       return ipcErrorMessage(content.error, "Couldn’t search file contents.");
-    if (content.value?.notice) return content.value.notice;
+    if (content.value?.notice)
+      return visibleFiles.length
+        ? content.value.notice
+        : "No visible files in these results. " + content.value.notice;
     if (matches)
       return visibleFiles.length ? "Matches in file contents" : "No matches in file contents.";
     if (listed.pending) return "Loading files…";
@@ -123,6 +129,7 @@ export function CanvasHomeFilesModal(props: {
     if (phrase.length > MAX_CONTENT_QUERY)
       return `Content search accepts 1,000 characters. You entered ${phrase.length}.`;
     if (!canSearch) return "Couldn’t check which files are visible.";
+    if (inContents) return "Files changed. Search again.";
     return visibleFiles.length ? "Matching file names and paths" : "No file names or paths match.";
   }
 
@@ -208,6 +215,17 @@ export function CanvasHomeFilesModal(props: {
           onChange={(event) => filterFiles(event.target.value)}
           className="h-7 min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-subtle"
         />
+        {inContents && (
+          <SecondaryButton
+            size="compact"
+            onClick={() => {
+              filterFiles("");
+              filter.current?.focus();
+            }}
+          >
+            Show all files
+          </SecondaryButton>
+        )}
       </div>
 
       <div
@@ -226,27 +244,25 @@ export function CanvasHomeFilesModal(props: {
             <span role={content.error !== null ? "alert" : "status"} className="flex-1">
               {resultMessage()}
             </span>
-            {inContents ? (
+            {phrase && phrase.length <= MAX_CONTENT_QUERY ? (
               <SecondaryButton
                 size="compact"
-                onClick={() => {
-                  filterFiles("");
-                  filter.current?.focus();
+                aria-disabled={listed.pending || content.pending}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && event.repeat) event.preventDefault();
+                }}
+                onClick={(event) => {
+                  if (listed.pending || content.pending || event.detail > 1) return;
+                  if (!canSearch) return refreshListing();
+                  setInContents(true);
+                  void content.retry();
                 }}
               >
-                Show all files
-              </SecondaryButton>
-            ) : phrase && phrase.length <= MAX_CONTENT_QUERY && !listed.pending ? (
-              <SecondaryButton
-                size="compact"
-                onClick={canSearch ? () => void content.retry() : refreshListing}
-              >
-                {canSearch ? "Search file contents" : "Try again"}
-              </SecondaryButton>
-            ) : null}
-            {content.error !== null ? (
-              <SecondaryButton size="compact" onClick={() => void content.retry()}>
-                Try again
+                {content.error !== null || (!canSearch && !listed.pending)
+                  ? "Try again"
+                  : inContents
+                    ? "Search again"
+                    : "Search file contents"}
               </SecondaryButton>
             ) : null}
           </div>
@@ -266,8 +282,10 @@ export function CanvasHomeFilesModal(props: {
                   className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-ink transition-colors hover:bg-hover"
                 >
                   <CanvasFileIcon path={entry.path} />
-                  <span className="min-w-0 flex-1 truncate">
-                    {entry.path}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate" title={entry.path}>
+                      {entry.path}
+                    </span>
                     {matches && (
                       <span className="block wrap-anywhere whitespace-normal text-[12px] text-muted">
                         {matches.get(entry.path)}

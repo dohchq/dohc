@@ -161,24 +161,91 @@ it("can search inside files even when a different file matches by name", async (
 });
 
 it("retries a refused search without discarding the words or reporting an empty home", async () => {
+  const user = userEvent.setup();
   api.files = notes(1);
   api.searchWorkspace.mockResolvedValueOnce({ status: "refused", code: "workspace-updating" });
   render(modal([]));
   await screen.findByText(api.files[0]!.path);
-  fireEvent.change(screen.getByLabelText("Filter files"), { target: { value: "starling" } });
-  fireEvent.click(screen.getByRole("button", { name: "Search file contents" }));
+  const filter = screen.getByLabelText<HTMLInputElement>("Filter files");
+  await user.type(filter, "starling");
+  await user.tab();
+  await user.keyboard("{Enter}");
   expect((await screen.findByRole("alert")).textContent).toContain("still reading");
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Try again" }));
+  expect(fireEvent.keyDown(document.activeElement!, { key: "Enter", repeat: true })).toBe(false);
+  await user.keyboard("{Enter}{Enter}");
+  expect(api.searchWorkspace).toHaveBeenCalledTimes(2);
+  expect(filter.value).toBe("starling");
   expect(api.searchWorkspace.mock.calls[1]![0].query).toBe("starling");
   await act(async () =>
     api.onSearchResults.mock.calls.at(-1)![0]({
       searchId: api.searchWorkspace.mock.calls[1]![0].searchId,
       done: true,
       limitHit: false,
-      entries: [],
+      entries: [hit(api.files[0]!.path, "A starling")],
     }),
   );
-  expect(screen.getByRole("status").textContent).toBe("No matches in file contents.");
+  await user.tab();
+  expect(document.activeElement).toBe(screen.getByTestId("home-file-row"));
+});
+
+it("keeps a double click from clearing the words and explains a retired result", async () => {
+  const user = userEvent.setup();
+  api.files = notes(1);
+  const { rerender } = render(modal([]));
+  await screen.findByText(api.files[0]!.path);
+  const filter = screen.getByLabelText<HTMLInputElement>("Filter files");
+  await user.type(filter, "blue finch");
+  await user.dblClick(screen.getByRole("button", { name: "Search file contents" }));
+  expect(filter.value).toBe("blue finch");
+  expect(api.searchWorkspace).toHaveBeenCalledTimes(1);
+  await act(async () =>
+    api.onSearchResults.mock.calls.at(-1)![0]({
+      searchId: api.searchWorkspace.mock.calls[0]![0].searchId,
+      done: true,
+      limitHit: false,
+      entries: [hit(api.files[0]!.path, "A blue finch")],
+    }),
+  );
+  expect(screen.getByText("A blue finch")).toBeTruthy();
+  rerender(modal([], 1));
+  await screen.findByText("Files changed. Search again.");
+  expect(screen.queryByText("A blue finch")).toBeNull();
+  expect(filter.value).toBe("blue finch");
+  expect(api.searchWorkspace).toHaveBeenCalledTimes(1);
+});
+
+it("checks visibility again before offering a search and explains an incomplete result", async () => {
+  api.files = notes(1);
+  api.listWorkspaceFiles.mockResolvedValueOnce({
+    files: api.files,
+    visibility: { status: "degraded" },
+  });
+  render(modal([]));
+  await screen.findByText(api.files[0]!.path);
+  const filter = screen.getByLabelText("Filter files");
+  fireEvent.change(filter, { target: { value: "secret" } });
+  await screen.findByText("Couldn’t check which files are visible.");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  const search = await screen.findByRole("button", { name: "Search file contents" });
+  await waitFor(() => expect(search.getAttribute("aria-disabled")).toBe("false"));
+  expect(api.searchWorkspace).not.toHaveBeenCalled();
+  fireEvent.click(search);
+  await act(async () =>
+    api.onSearchResults.mock.calls.at(-1)![0]({
+      searchId: api.searchWorkspace.mock.calls[0]![0].searchId,
+      done: true,
+      limitHit: true,
+      entries: [hit("unlisted.md", "Secret message")],
+    }),
+  );
+  expect(screen.queryByText("Secret message")).toBeNull();
+  expect(screen.getByRole("status").textContent).toContain("No visible files");
+  expect(screen.getByRole("status").textContent).toContain("Try more specific words");
+  fireEvent.change(filter, { target: { value: "x".repeat(1001) } });
+  expect(screen.getByRole("status").textContent).toContain("1,000 characters. You entered 1001");
+  expect(screen.queryByRole("button", { name: "Search file contents" })).toBeNull();
+  expect(api.searchWorkspace).toHaveBeenCalledTimes(1);
 });
 
 it("retires content searches when the filter or file revision changes", async () => {
@@ -210,6 +277,7 @@ it("retires content searches when the filter or file revision changes", async ()
   expect(api.cancelWorkspaceSearch).toHaveBeenCalledWith({ searchId });
   expect(api.searchWorkspace).toHaveBeenCalledTimes(2);
   expect(screen.queryByText("Previous revision")).toBeNull();
+  await screen.findByText("Files changed. Search again.");
 });
 
 it("finds a match beyond the first rendered rows", async () => {
