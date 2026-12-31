@@ -1,6 +1,7 @@
 import type { Node as PMNode, ResolvedPos } from "@tiptap/pm/model";
 import { NodeSelection, Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
+import { insertBeforeCheckedTask } from "@dohc/ydoc-projection/outline-editing";
 import { hasPrimaryModifier } from "../../shortcuts/shortcutRegistry";
 
 // Escape hatches for container blocks that otherwise trap the caret.
@@ -226,6 +227,7 @@ export function makeBlockExitPlugin(): Plugin {
         }
         if (event.metaKey || event.ctrlKey) return false;
         if (event.key === "Enter") {
+          if (insertBeforeCheckedTask(view.state, view.dispatch)) return true;
           deleteSelectionAcrossBlocks(view);
           return false;
         }
