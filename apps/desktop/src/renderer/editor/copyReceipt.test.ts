@@ -39,6 +39,10 @@ it("round trips a literal selection without letting it create links or a sent ma
 it("permits a time or a venue correction and declines a rewrite with matching punctuation", () => {
   assert.ok(samePassage("7:00", "10:15"));
   assert.ok(samePassage("7 pm", "10 pm"));
+  assert.ok(samePassage("Doors at 9am.", "Doors at 10am."));
+  assert.ok(samePassage("7PM", "12PM"));
+  assert.ok(!samePassage("Call 9, pm", "Call 10, pm"));
+  assert.ok(!samePassage("9amp", "10amp"));
   assert.ok(samePassage("Meet at Clover Gate by 16:20.", "Meet at Lantern Yard by 16:20."));
   assert.ok(!samePassage("“Room 1204. Call 1700.”", "“Call 1700. PIN 4412.”"));
   assert.ok(!samePassage("“Load in at 1900.”", "“Load at noon 4412.”"));

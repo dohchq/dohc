@@ -177,9 +177,10 @@ export function samePassage(before: string, after: string) {
   const time = /^(?:[01]?\d|2[0-3]):[0-5]\d$/;
   if (time.test(from) && time.test(to)) return true;
   if (/^\p{N}+$/u.test(from) && /^\p{N}+$/u.test(to)) {
+    const suffix = next[left + 1] === " " ? next[left + 2] : next[left + 1];
     return (
       to.length <= from.length ||
-      (/^\d$/.test(from) && /^1[0-2]$/.test(to) && /^(?:am|pm)$/i.test(next[left + 2] ?? ""))
+      (/^\d$/.test(from) && /^1[0-2]$/.test(to) && /^(?:am|pm)$/i.test(suffix ?? ""))
     );
   }
   return (
