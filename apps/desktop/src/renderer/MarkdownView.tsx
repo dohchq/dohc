@@ -1773,6 +1773,16 @@ export function MarkdownView(props: {
               value={props.body}
               onDirty={() => undefined}
               pullApart={showSource || opening ? undefined : slips.open}
+              copySourceId={
+                !showSource &&
+                !opening &&
+                !props.receivedShare &&
+                !engine.changedOutside &&
+                !engine.deletedWhileEditing &&
+                engine.versionId === "main"
+                  ? engine.objectId
+                  : null
+              }
               workspaceId={props.workspaceId}
               path={props.path}
               comments
