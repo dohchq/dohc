@@ -1987,6 +1987,100 @@ async function refusedNote(versionName?: string) {
 const cardsOf = ({ folders, texts }: Awaited<ReturnType<typeof openHome>>) =>
   JSON.parse(texts.get(`${folders[2]}/canvas.dohc.json`)!).cards as Card[];
 
+it("keeps the picture wall out of a connected home when its account settles", async () => {
+  const home = await openHome([card], undefined, undefined, HOME);
+  home.texts.set("Bay/First.jpg", "first");
+  home.texts.set("Bay/Second.jpg", "second");
+  home.known.set(card.reference, "Bay/First.jpg");
+  home.named.cloudStatus = async () => ({ settled: true, sessionKey: "owner" });
+  await home.after(() =>
+    home.notifyRenderer({
+      workspaceId: "home",
+      paths: ["Bay/First.jpg", "Bay/Second.jpg"],
+      pathSetChanged: true,
+    }),
+  );
+  await home.restart();
+  fireEvent.click(
+    document.querySelector(
+      '[data-current-canvas] [data-cv-id="' + card.id + '"] [aria-label="Widget settings"]',
+    )!,
+  );
+  await screen.findByRole("menuitem", { name: "Show in File Explorer", hidden: true });
+  expect(screen.queryByRole("menuitem", { name: "Try another picture", hidden: true })).toBeNull();
+});
+
+it("keeps the picture wall as one undoable layout change with both originals intact", async () => {
+  const a = { ...card, sticky: true as const };
+  const b = {
+    ...card,
+    id: crypto.randomUUID(),
+    reference: "b".repeat(43),
+    bounds: { ...card.bounds, x: 450 },
+  };
+  const home = await openHome([a, b], undefined, undefined, LOCAL);
+  const originals = new Map([
+    ["Bay/First.jpg", "first"],
+    ["Bay/Second.jpg", "second"],
+    ["Bay/Seventh.jpg", "seventh"],
+  ]);
+  for (const [path, content] of originals) home.texts.set(path, content);
+  home.known.set(a.reference, "Bay/First.jpg").set(b.reference, "Bay/Second.jpg");
+  const candidate = "c".repeat(43);
+  home.held.reference = candidate;
+  home.named.fileTokens = async ({ paths }: { paths: string[] }) => ({
+    tokens: paths.map((path) => (path === "Bay/Seventh.jpg" ? "d" : "e").repeat(32)),
+  });
+  await home.after(() =>
+    home.notifyRenderer({
+      workspaceId: "home",
+      paths: [...originals.keys()],
+      pathSetChanged: true,
+    }),
+  );
+  const openSettings = () =>
+    fireEvent.click(
+      document.querySelector(
+        '[data-current-canvas] [data-cv-id="' + a.id + '"] [aria-label="Widget settings"]',
+      )!,
+    );
+  openSettings();
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Try another picture", hidden: true }),
+  );
+  const preview = await screen.findByAltText("Bay/Seventh.jpg");
+  const wall = screen.getByRole("dialog", { name: "Try another picture" });
+  for (const img of wall.querySelectorAll("[data-picture-place] img")) fireEvent.load(img);
+  fireEvent.load(preview);
+  fireEvent.keyDown(wall, { key: "ArrowDown" });
+  const keep = within(wall).getByRole("button", { name: "Keep change" });
+  const second = within(wall).getByRole("button", { name: "Try in place of Bay/Second.jpg" });
+  await waitFor(() => expect(second.querySelector("img[src]")).toBeTruthy());
+  expect(keep.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.load(second.querySelector("img")!);
+  fireEvent.keyDown(wall, { key: " " });
+  expect(preview.hidden).toBe(true);
+  fireEvent.keyUp(wall, { key: " " });
+  expect(home.writes).toHaveLength(0);
+  await waitFor(() => expect(keep.getAttribute("aria-disabled")).toBe("false"));
+  fireEvent.click(keep);
+  await waitFor(() => expect(cardsOf(home)).toEqual([a, { ...b, reference: candidate }]));
+  expect(home.known.get(candidate)).toBe("Bay/Seventh.jpg");
+  const notice = noticeOf("Changed the picture. Both files stayed in their folders.");
+  fireEvent.click(within(notice).getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(cardsOf(home)).toEqual([a, b]));
+  expect(home.writes.map((w) => w.relativePath)).toEqual([
+    home.folders[2] + "/canvas.dohc.json",
+    home.folders[2] + "/canvas.dohc.json",
+  ]);
+  for (const [path, content] of originals) expect(home.texts.get(path)).toBe(content);
+  home.held.shared = "room-2";
+  await home.restart();
+  openSettings();
+  await screen.findByRole("menuitem", { name: "Show in File Explorer", hidden: true });
+  expect(screen.queryByRole("menuitem", { name: "Try another picture", hidden: true })).toBeNull();
+});
+
 const page = (text: string) => ({
   editor: {
     getMarkdown: () => text,
