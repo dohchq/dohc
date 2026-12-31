@@ -716,6 +716,8 @@ function removeCopies({ relayPath, notes }: SecondCopySource): void {
 
 /** Where SQLite keeps the schema number in the database file. */
 const SCHEMA_NUMBER_AT = 40;
+/** Copy as many pages as possible per step. Node requires a positive rate and SQLite takes a signed int. */
+const BACKUP_PAGES_PER_STEP = 2_147_483_647;
 /** `backup` keeps every page in its place, so later commits fit on top. `VACUUM INTO` would move them. */
 async function copyDatabase({
   relayPath,
@@ -737,7 +739,7 @@ async function copyDatabase({
     // `backup` raises the schema number in the copy. It reads inside this transaction, so this is the number it replaced.
     db.exec("BEGIN");
     const schema = numberOf(db, "schema_version");
-    await backup(db, path, { rate: -1 });
+    await backup(db, path, { rate: BACKUP_PAGES_PER_STEP });
     const copy = readOnly(path, true);
     let state: RelayState, pageSize: number;
     try {

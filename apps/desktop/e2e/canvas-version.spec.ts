@@ -7,6 +7,7 @@ import { LINE_END } from "./helpers/keys";
 import { runDohcCli } from "./helpers/dohcCli";
 import { reopenWithVersions } from "./helpers/versions";
 import {
+  cameraStill,
   canvasWidget,
   cleanupDesktopWorkspace,
   createCanvas,
@@ -165,6 +166,8 @@ test("@canvas-cutover-home a widget never shows other work a version keeps at it
     await expect(version).toContainText("Cheaper trip");
 
     // The app's review says whose approval it is, and leaves out Main's publishing.
+    await page.getByRole("button", { name: "Fit to canvas", exact: true }).click();
+    await cameraStill(page);
     await garden.getByTestId("app-view-review").click();
     await expect(review).toContainText("Version: Cheaper trip");
     await expect(review.getByTestId("app-publication-approve")).toBeEnabled();

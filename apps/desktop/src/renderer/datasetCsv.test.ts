@@ -60,11 +60,24 @@ function plan() {
       create,
       [id(1), id(2)],
     ),
-    () => id(n++),
+    { uuid: () => id(n++) },
   );
 }
 
 describe("dataset CSV transfers", () => {
+  it("keeps inch marks in clipboard cells and flags amounts that would round", () => {
+    const table = pastedRecords('6" pot\t-3.50\r\n"Blue\n""large"""\t9007199254740993\r\n', [
+      "Name",
+      "Amount",
+    ]);
+    expect(table.rows).toEqual([
+      ['6" pot', "-3.50"],
+      ['Blue\n"large"', "9007199254740993"],
+    ]);
+    const preview = previewDatasetCsv(table, fields, create, [id(1), id(2)]);
+    expect(preview.rows[0]!.values[id(2)]).toBe(-3.5);
+    expect(preview.rows[1]!.errors).toHaveLength(1);
+  });
   it("keeps decimal keys in the editor and CSV for non-primary relations only", () => {
     const relation = {
       ...fields[0]!,
@@ -203,7 +216,6 @@ describe("dataset CSV transfers", () => {
         create,
         [id(1)],
       ),
-      () => crypto.randomUUID(),
     );
   }
   it("keeps the rows around a refused one, stops on uncertainty, and sends the same identities again", async () => {
@@ -238,13 +250,14 @@ describe("dataset CSV transfers", () => {
   });
   it("sends rows the server had no time for again, in order, with progress after each chunk", async () => {
     const captured = many(250);
+    const interrupted = await runCsvImport(captured, () => Promise.reject(Error("lost")), signal());
     const sent: string[][] = [];
     const invokeMany: CsvInvokeMany = async ({ rows }) => {
       sent.push(rows.map((row) => row.idempotencyKey));
       return rows.map((_, index) => (index < 60 ? saved : { kind: "not_run" }));
     };
     const progress: CsvImportPlan[] = [];
-    const result = await runCsvImport(captured, invokeMany, signal(), (snapshot) =>
+    const result = await runCsvImport(interrupted, invokeMany, signal(), (snapshot) =>
       progress.push(snapshot),
     );
     expect(outcomes(result).every((outcome) => outcome === "accepted")).toBe(true);
@@ -286,6 +299,21 @@ describe("dataset CSV transfers", () => {
       );
     };
     const stopped = await runCsvImport(captured, invokeMany, signal());
+    const ordered = await runCsvImport({ ...captured, preserveOrder: true }, invokeMany, signal());
+    expect(outcomes(ordered)).toEqual([
+      "accepted",
+      "failed",
+      "pending",
+      "pending",
+      "pending",
+      "pending",
+    ]);
+    const replay = parseCsvImportReport(JSON.stringify(ordered), scope, fields, create);
+    const retry = vi.fn<CsvInvokeMany>(async ({ rows }) => rows.map(() => saved));
+    await runCsvImport(replay, retry, signal());
+    expect(retry.mock.calls[0]![0].rows.map((r) => r.idempotencyKey)).toEqual(
+      captured.rows.slice(1).map((r) => r.idempotencyKey),
+    );
     expect(outcomes(stopped)).toEqual([
       "accepted",
       "failed",

@@ -93,8 +93,8 @@ afterEach(async () => {
   vi.mocked(filesystemSpace).mockReset();
   await cleanUp();
 });
-afterAll(() => {
-  removeFirst();
+afterAll(async () => {
+  await removeFirst();
   rmSync(output, { recursive: true, force: true });
 });
 

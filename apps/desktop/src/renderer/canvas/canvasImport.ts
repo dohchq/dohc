@@ -6,6 +6,15 @@ import { importSkipLines } from "../shell/importSkips";
 import { importStopSentence, namedPaths } from "../shell/importStop";
 import type { CanvasContext, Point } from "./types";
 
+// Electron gives pasted bitmaps a File object, but only a real file has a path.
+function filePath(file: File) {
+  return bridge().getDroppedFilePaths([file])[0];
+}
+
+export function clipboardBitmap(files: File[]) {
+  return files.length === 1 && files[0]!.type.startsWith("image/") && !filePath(files[0]!);
+}
+
 export async function importCanvasFiles(
   ctx: CanvasContext,
   files?: File[],
@@ -23,7 +32,7 @@ export async function importCanvasFiles(
   const images: File[] = [];
   if (files) {
     for (const file of files) {
-      const [path] = bridge().getDroppedFilePaths([file]);
+      const path = filePath(file);
       if (path) droppedPaths.push(path);
       else if (/^image\/(png|jpeg|webp|gif|svg\+xml|avif|bmp)$/i.test(file.type)) images.push(file);
       else

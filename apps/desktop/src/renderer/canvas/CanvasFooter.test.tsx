@@ -14,7 +14,13 @@ import {
   saveDraftsBeforeVersionChange,
   settlePendingEditorDrafts,
 } from "../pendingEditorDrafts";
-import { CanvasFooter, clipBrowserToNote, createMarkdown, pasteOnCanvas } from "./CanvasFooter";
+import {
+  CanvasFooter,
+  clipBrowserToNote,
+  createMarkdown,
+  pasteOnCanvas,
+  looksLikeCells,
+} from "./CanvasFooter";
 import { holdTypeAhead, isTypingAhead, refuseTypeAhead, takeTypeAhead } from "./typeAhead";
 import { canvasContext } from "./canvasContext.testSupport";
 import type { CanvasContext, TypeAheadHold } from "./types";
@@ -66,6 +72,7 @@ it.each([
   const create = vi.fn(async ({ relativePath }: { relativePath: string }) => ({
     path: relativePath,
   }));
+  expect(looksLikeCells(text, [], false)).toBe(false);
   await pasteOnCanvas(context(create), text, []);
   const input = create.mock.lastCall![0] as { initialText?: string };
   const doc = parseRichdocMarkdown(input.initialText!);
@@ -78,6 +85,17 @@ it.each([
       })
       .join(""),
   ).toBe(text);
+});
+
+it("recognizes clipboard ranges beside Excel previews but leaves real files alone", () => {
+  const files = [new File([], "image.png", { type: "image/png" })];
+  const cells = "ID\tPrice\r\n007\t12.50\r\n";
+  vi.stubGlobal("dohcDesktop", { ...DESKTOP, getDroppedFilePaths: () => [] });
+  expect(looksLikeCells(cells, files, false)).toBe(true);
+  expect(looksLikeCells("ID\n007\n", [], true)).toBe(true);
+  expect(looksLikeCells("\tline\n\tline", [], false)).toBe(false);
+  vi.stubGlobal("dohcDesktop", { ...DESKTOP, getDroppedFilePaths: () => ["image.png"] });
+  expect(looksLikeCells(cells, files, true)).toBe(false);
 });
 
 it.each(["\n", "\r\n\r\n", "\n\n\n"])(

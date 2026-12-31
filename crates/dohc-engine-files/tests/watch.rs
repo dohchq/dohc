@@ -80,10 +80,18 @@ async fn native_watcher_single_nested_file_edit_uses_scoped_path_without_full_re
 
     let (_actor, handle, mut watcher) = watch(ws.path()).await;
 
-    // Warmup edit drains any delayed directory-creation FSEvents from setup
-    // before asserting scoped engagement on an in-place edit.
-    ws.write("notes/sub/a.md", b"alpha-v2");
-    next_plan(&handle, "warmup reconcile").await;
+    // For up to about 30 seconds, FSEvents can report a new file's creation
+    // again with each edit, and a creation asks for a full scan. Edit until
+    // one comes alone.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    for edit in 0.. {
+        ws.write("notes/sub/a.md", format!("alpha-v2-{edit}").as_bytes());
+        next_plan(&handle, "warmup reconcile").await;
+        if watcher.scoped_flush_count() > 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no edit was reported alone");
+    }
 
     let before = handle.stats().await.expect("stats before");
     let scoped_flushes_before = watcher.scoped_flush_count();

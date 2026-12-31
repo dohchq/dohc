@@ -1294,7 +1294,7 @@ fn case_alias_targets<'a>(
     previous: impl Iterator<Item = &'a str>,
     target: &HashSet<&str>,
 ) -> HashSet<String> {
-    if !cfg!(windows) {
+    if !cfg!(any(windows, target_os = "macos")) {
         return HashSet::new();
     }
     let mut aliases: HashMap<String, Vec<&str>> = HashMap::new();
@@ -1315,12 +1315,17 @@ fn case_alias_targets<'a>(
         .collect()
 }
 
+/// Whether the disk stores the file at `path` under another spelling that a
+/// write would change. On macOS a protected write keeps the name it finds.
 fn spelling_differs(
     probe: Option<&ProjectionProbe>,
     aliases: &HashSet<String>,
     path: &str,
+    secret: bool,
 ) -> bool {
-    aliases.contains(path) && probe.is_some_and(|probe| probe.stored_under_other_spelling(path))
+    !(secret && cfg!(target_os = "macos"))
+        && aliases.contains(path)
+        && probe.is_some_and(|probe| probe.stored_under_other_spelling(path))
 }
 
 fn probe_target(
@@ -1607,7 +1612,7 @@ fn plan_plaintext_switch(
         };
         let desired_sha256 = &snapshot.content_sha256;
         if projection_matches(&state, desired_sha256)
-            && !spelling_differs(probe, &spelling_aliases, &snapshot.path)
+            && !spelling_differs(probe, &spelling_aliases, &snapshot.path, false)
         {
             continue;
         }
@@ -1875,7 +1880,7 @@ fn plan_secret_switch(
             ProjectionTargetState::Text { sha256 } if sha256 == &desired_plaintext_sha
         );
         drop(plaintext);
-        if already_equal && !spelling_differs(probe, &spelling_aliases, &stat.path) {
+        if already_equal && !spelling_differs(probe, &spelling_aliases, &stat.path, true) {
             continue;
         }
         let ciphertext_sha =
@@ -3094,7 +3099,12 @@ fn materialize_page_on_store(
         let (operation, sha) = match head {
             Some(head)
                 if head.current(&state, secret)
-                    && !spelling_differs(probe.as_ref(), &spelling_aliases, &change.path)
+                    && !spelling_differs(
+                        probe.as_ref(),
+                        &spelling_aliases,
+                        &change.path,
+                        secret,
+                    )
                     && !(approved.is_some()
                         && probe
                             .as_ref()

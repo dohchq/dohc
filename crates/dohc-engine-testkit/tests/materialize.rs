@@ -103,6 +103,92 @@ fn crash_after_rename_before_complete_replays_exactly_once() {
     assert_eq!(store.pending_materialization_count().expect("pending"), 0);
 }
 
+/// A version has the file's content under other capitals. The file on disk can
+/// hold what History has no copy of, such as a resource fork, so it is renamed
+/// and never replaced, also when dohc stops in between or a program saves it.
+#[cfg(target_os = "macos")]
+#[test]
+fn other_capitals_of_the_same_content_rename_the_file_itself() {
+    use dohc_engine_storage::FaultAction;
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    struct Saves(PathBuf, FaultPoint);
+    impl FaultInjector for Saves {
+        fn poll(&self, point: FaultPoint) -> FaultAction {
+            if point == self.1 {
+                let mut file = std::fs::File::options().write(true).open(&self.0).unwrap();
+                let modified = file.metadata().unwrap().modified().unwrap();
+                file.write_all(b"edit").unwrap();
+                dohc_engine_testkit::set_modified(&file, modified).unwrap();
+            }
+            FaultAction::Continue
+        }
+    }
+    const PLACED: FaultPoint = FaultPoint::MaterializeAfterRenameBeforeComplete;
+    for case in ["plain", "stopped", "saved", "saved after rename"] {
+        let sc = Scratch::new("other-capitals");
+        let (old, content) = (sc.target("A.md"), b"same");
+        std::fs::write(&old, content).expect("file");
+        std::fs::write(old.join("..namedfork/rsrc"), b"icon").expect("resource fork");
+        if !sc.target("a.md").exists() {
+            return; // This disk keeps case apart.
+        }
+        let inode = std::fs::metadata(&old).expect("file").ino();
+        let mut store = EngineStore::open(&sc.db(), 1).expect("open");
+        let sha = hex_sha256(content);
+        let same = Preimage::Present(sha.clone());
+        let job = spec("version-switch-mat_1", "a.md", &sha, same, 1, 10);
+        stage_job(&mut store, content, &job);
+
+        let stop = ScriptedFaults::crash_at(PLACED);
+        let before = Saves(old.clone(), FaultPoint::MaterializeBeforePreimageRevalidate);
+        let after = Saves(old.clone(), PLACED);
+        let (faults, outcome): (&dyn FaultInjector, _) = match case {
+            "plain" => (&NoFaults, JobOutcome::Completed),
+            "stopped" => (stop.as_ref(), JobOutcome::Crashed(PLACED)),
+            "saved" => (&before, JobOutcome::Conflict),
+            _ => (&after, JobOutcome::Conflict),
+        };
+        assert_eq!(
+            drain(&store, &sc, 20, &StdReplacer, faults),
+            [outcome],
+            "{case}"
+        );
+        if case == "stopped" {
+            assert_eq!(
+                drain(&store, &sc, 30, &StdReplacer, &NoFaults),
+                [JobOutcome::AlreadyMaterialized]
+            );
+        }
+
+        let names: Vec<String> = std::fs::read_dir(sc.workspace())
+            .expect("list")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .into_string()
+                    .expect("name")
+            })
+            .filter(|name| name.eq_ignore_ascii_case("a.md"))
+            .collect();
+        let (name, text): (_, &[u8]) = match case {
+            "saved" => ("A.md", b"edit"),
+            "saved after rename" => ("a.md", b"edit"),
+            _ => ("a.md", content),
+        };
+        assert_eq!(names, [name], "{case}");
+        assert_eq!(std::fs::read(&old).expect("text"), text, "{case}");
+        assert_eq!(
+            std::fs::metadata(&old).expect("file").ino(),
+            inode,
+            "{case}"
+        );
+        let fork = std::fs::read(old.join("..namedfork/rsrc")).expect("resource fork");
+        assert_eq!(fork, b"icon", "{case}");
+    }
+}
+
 // --- bounded atomic-replace retry (env.sharing-violation-transient) ---------
 
 #[derive(Default)]

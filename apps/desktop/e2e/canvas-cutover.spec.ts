@@ -1016,14 +1016,14 @@ test("@canvas-cutover @canvas-cutover-shares asks before pasting into an open ca
     await waitForSynced(page, WS);
     const title = await createCanvas(page);
     const canvas = page.locator("[data-current-canvas]");
-    const paste = () =>
-      canvas.locator(".cv-stage").evaluate((stage) => {
+    const paste = (text = "Label $a_b$") =>
+      canvas.locator(".cv-stage").evaluate((stage, value) => {
         const clipboardData = new DataTransfer();
-        clipboardData.setData("text/plain", "Label $a_b$");
+        clipboardData.setData("text/plain", value);
         stage.dispatchEvent(
           new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
         );
-      });
+      }, text);
     await paste();
     await expect(page.getByTestId("markdown-editor")).toContainText("Label $a_b$");
 
@@ -1055,6 +1055,9 @@ test("@canvas-cutover @canvas-cutover-shares asks before pasting into an open ca
       .toBe("shared");
     await paste();
     const confirm = page.getByRole("dialog", { name: /Paste into/ });
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await paste("Item\tPrice\nTea\t2");
+    await page.getByRole("button", { name: "Paste as text" }).click();
     await confirm.getByRole("button", { name: "Cancel" }).click();
     await expect(page.getByTestId("markdown-editor")).toHaveCount(1);
   } finally {

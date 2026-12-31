@@ -110,7 +110,7 @@ impl Scratch {
             .write(true)
             .open(&path)
             .expect("open for mtime");
-        file.set_modified(when).expect("set mtime");
+        dohc_test_scratch::set_modified(&file, when).expect("set mtime");
     }
 
     /// Move the file's mtime `seconds` into the past, so a reconcile that runs

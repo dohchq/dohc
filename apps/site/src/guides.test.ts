@@ -16,6 +16,7 @@ it("keeps every guide reachable through the navigation, search and Markdown", ()
     expect(html).toContain(`href="/${def.markdownPath}"`);
     expect(search.filter((entry) => entry.url === def.route)).toHaveLength(1);
     expect(markdown + html).not.toMatch(/\{\{(plain-)?(canvases|labs|apps)\}\}/);
+    expect(html).not.toMatch(/\[![A-Z]+\]/);
     if (def.section === "examples" && def.route !== "/examples") {
       expect(html).toContain('href="/examples">Examples</a> / <span aria-current="page">');
     } else if (def.section === "docs")
