@@ -3,6 +3,7 @@ import { wikilinkTargets } from "../editor/wikilinkTarget";
 import { canvasContext } from "./canvasContext.testSupport";
 import { readTakeNotes } from "./canvasTakeNotes";
 import { readPlayPaths } from "./playRouteNotes";
+import { verifyStoryFiles } from "./prepareStory";
 import type { StoryFile } from "./storyFiles";
 
 vi.mock("./prepareStory", () => ({ verifyStoryFiles: vi.fn() }));
@@ -26,8 +27,16 @@ const boats = card("Boats", "Bay/Boats.md");
 const piano = card("shop", "Bay/Piano.md");
 const market = card("market", "Bay/Fish Market.md");
 
-function compare(stops: StoryFile[], first: string[], second: string[] = []) {
+function compare(
+  stops: StoryFile[],
+  first: string[],
+  second: string[] = [],
+  unplaced: string[] = [],
+) {
   const notes: [StoryFile, StoryFile] = [vans, boats];
+  vi.mocked(verifyStoryFiles).mockResolvedValue(
+    new Set([...unplaced, ...[...notes, ...stops].map((s) => s.source.path)]),
+  );
   vi.mocked(readTakeNotes).mockResolvedValueOnce({
     direct: true,
     snapshots: notes.map(({ id, source }, i) => ({
@@ -110,6 +119,16 @@ it("does not guess from captions, distant namesakes or repeated cards", async ()
   );
   expect(first).toEqual({ edges: [], skipped: 7 });
   expect(linked).toEqual([]);
+});
+
+it("does not substitute a placed namesake for the unplaced editor target", async () => {
+  const { first } = await compare(
+    [piano, card("other", "Bay/Pier.markdown")],
+    ["- [[Piano]] → [[Pier]]"],
+    [],
+    ["Bay/Pier.md"],
+  );
+  expect(first).toEqual({ edges: [], skipped: 1 });
 });
 
 it("counts incomplete steps once per bullet and ignores code, nesting and prose", async () => {

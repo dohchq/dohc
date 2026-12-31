@@ -48,11 +48,9 @@ function routeLinks(note: Snapshot, byPath: Map<string, StoryFile[]>, resolver: 
     let path: string | null;
     if (wiki) {
       path = resolver.resolve(note.path, literal, "wikilink");
-      // A unique stem on this canvas needn't be unique in the home.
       // The picker writes a path for a page outside the note's folder.
       if (!path || (!literal.includes("/") && dirnameOf(path) !== folder)) return;
-      // With only cards in the index, a missing page could fall through
-      // to a photo of the same name. Only pages can omit their extension.
+      // Only pages can omit their extension.
       const name = basenameOf(target.path).toLowerCase();
       if (name !== basenameOf(path).toLowerCase() && name !== fileDisplayName(path).toLowerCase())
         return;
@@ -111,13 +109,14 @@ export async function readPlayPaths(
   signal: AbortSignal,
 ) {
   if (!canTakeNotes(notes)) throw new NoteUnavailable("Choose two different notes.");
-  await verifyStoryFiles(ctx, notes, signal, "play");
+  const visible = await verifyStoryFiles(ctx, notes, signal, "play");
   const { snapshots, direct } = await readTakeNotes(ctx, notes, signal);
   signal.throwIfAborted();
   if (!direct) throw new NoteUnavailable("Find a path needs a private local canvas in Main.");
   const stops = cards.filter((p) => !notes.some((n) => n.source.path === p.source.path));
-  // A route note participates in name resolution but cannot be a stop.
-  const resolver = linkResolver(cards.map((card) => card.source.path));
+  // Resolve as in the editor before looking for a unique card. An unplaced
+  // page can take precedence over a namesake on the canvas.
+  const resolver = linkResolver(visible);
   const byPath = Map.groupBy(stops, (card) => card.source.path);
   const first = routeLinks(snapshots[0]!, byPath, resolver);
   const second = routeLinks(snapshots[1]!, byPath, resolver);

@@ -106,7 +106,7 @@
   .cv-play-list {animation:cv-play-appear 130ms ease-out}
   @keyframes cv-play-appear {from {opacity:0;scale:.985}}
 }
-.cv-shell[data-platform=win32] .cv-play {padding-top:calc(env(titlebar-area-height,40px) + 4px)}
+.cv-shell:is([data-platform=win32],[data-platform=linux]) .cv-play {padding-top:calc(env(titlebar-area-height,40px) + 4px)}
 .cv-shell[data-platform=darwin]:not([data-full-screen]) .cv-play {padding-top:36px}
 @media (max-width:780px) {
   .cv-play .cv-play-prompt,.cv-play-close kbd,.cv-play-find span {display:none}

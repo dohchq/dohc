@@ -54,7 +54,11 @@ export async function verifyStoryFiles(
   if (activeVersionId !== "main" || !room || !canLinkInRoom(room) || visibility.status !== "ready")
     throw Error("Couldn’t confirm this canvas is private and available. Open it again to check.");
   const visible = prepareVisibilityPolicy(visibility.rules, visibility.ignoresCase);
-  const present = new Set(listing.files.filter((f) => f.kind === "file").map((f) => f.path));
+  const present = new Set(
+    listing.files
+      .filter((f) => f.kind === "file" && visible(f.path).visibility === "visible")
+      .map((f) => f.path),
+  );
   for (let i = 0; i < files.length; i += 16) {
     signal.throwIfAborted();
     const batch = files.slice(i, i + 16);
@@ -86,6 +90,7 @@ export async function verifyStoryFiles(
         throw Error("A file moved or became unavailable. Check the canvas and choose again.");
     }
   }
+  return present;
 }
 
 export async function prepareStory(

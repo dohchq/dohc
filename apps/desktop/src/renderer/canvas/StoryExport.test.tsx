@@ -245,6 +245,42 @@ it("remembers drawn cards by identity after going back for another file", async 
   ]);
 });
 
+it("keeps the unpicked ending out after going back to change the title", async () => {
+  const { exportDocumentFile } = choose();
+  fireEvent.click(button("Select all"));
+  fireEvent.click(button("Arrange and trim"));
+  fireEvent.click(await screen.findByRole("button", { name: "Harbor" }));
+  fireEvent.click(button("Ferry"));
+  fireEvent.click(button("Back"));
+  fireEvent.change(screen.getByLabelText("Title in the file"), { target: { value: "Crossing" } });
+  fireEvent.click(button("Continue path"));
+  fireEvent.click(await screen.findByRole("button", { name: "Gather 2" }));
+  fireEvent.click(button("Review copy"));
+  expect(screen.getByText("Crossing")).toBeTruthy();
+  fireEvent.click(button("Save HTML file"));
+  await waitFor(() => expect(exportDocumentFile).toHaveBeenCalledOnce());
+  expect(exportDocumentFile.mock.calls[0]![0].content).not.toMatch(/Diary|Discarded branch/);
+});
+
+it("distinguishes same-name drafts locally without exporting folder names", async () => {
+  const stops = [stop("a"), stop("b")];
+  stops[0]!.source.path = "East/Ending.md";
+  stops[1]!.source.path = "West/Ending.md";
+  const { exportDocumentFile } = choose(stops);
+  fireEvent.click(button("Select all"));
+  fireEvent.click(button("Arrange and trim"));
+  await screen.findByRole("group", { name: "Story cards" });
+  fireEvent.click(button("Ending · West"));
+  fireEvent.click(button("Gather 1"));
+  fireEvent.click(button("Review copy"));
+  expect(screen.queryByText(/East|West/)).toBeNull();
+  fireEvent.click(button("Save HTML file"));
+  await waitFor(() => expect(exportDocumentFile).toHaveBeenCalledOnce());
+  const saved = exportDocumentFile.mock.calls[0]![0];
+  expect(saved).toMatchObject({ playable: { paths: ["West/Ending.md"] } });
+  expect(saved.content).not.toMatch(/East|West/);
+});
+
 it("previews the chosen sides, skips unchecked files and rechecks access", async () => {
   const stops = ["Dawn", "Dusk", "Harbor", "Diary"].map(stop);
   for (const file of stops.slice(0, 2)) file.source.path = file.id + ".png";

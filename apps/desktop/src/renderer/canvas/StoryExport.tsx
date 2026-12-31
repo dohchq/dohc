@@ -11,6 +11,7 @@ import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { canvasFolderLabel } from "./canvasPages";
 import type { PlayEdge } from "./canvasPlayModel";
+import { fileDetails } from "./fileScope";
 import { LastLight, type LightCut } from "./LastLight";
 import { lastLightCopy } from "./lastLightModel";
 import type { PortableStory } from "./portableStory";
@@ -197,9 +198,9 @@ function Choose({ ctx, stops, files, edges, close }: Props & { files: StoryFile[
             <SecondaryButton onClick={close}>Cancel</SecondaryButton>
             <PrimaryButton
               disabled={!chosen.size || !title.trim()}
-              onClick={() => setStep("review")}
+              onClick={() => setStep(path.length ? "light" : "review")}
             >
-              Review copy <ArrowRight size={16} />
+              {path.length ? "Continue path" : "Review copy"} <ArrowRight size={16} />
             </PrimaryButton>
           </footer>
         </>
@@ -294,9 +295,19 @@ function Review({
   }
   if (editing && reading.value) {
     const positions = new Map(sources.map(({ id }, index) => [id, index]));
+    // Folder names help the author tell drafts apart. Never put them in
+    // the snapshots used for review and export.
+    const details = fileDetails(
+      sources.map(({ source }) => source.path),
+      ctx.canvasTitles,
+    );
+    const stops = reading.value.stops.map((stop, i) => {
+      const detail = details.get(sources[i]!.source.path);
+      return detail ? { ...stop, title: stop.title + " · " + detail } : stop;
+    });
     return (
       <LastLight
-        story={reading.value}
+        story={{ ...reading.value, stops }}
         initial={
           cut ?? {
             order: path.map((id) => positions.get(id)!).filter((i) => i !== undefined),
