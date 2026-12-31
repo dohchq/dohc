@@ -4,7 +4,10 @@ import { enclosingBounds, viewport, world } from "./stageGeometry.ts";
 export type MapWidget = {
   canvas: string;
   card: string;
+  // Jump with the placement's token. A merge can leave two different tokens
+  // for the same source in Main, so traces use the resolved identity.
   reference: string;
+  sourceId?: string;
   bounds: Bounds;
   z: number;
   title: string;
@@ -24,18 +27,17 @@ export type MapWidget = {
 
 // Only resolved Library items can connect two canvases. In particular, "room"
 // and "browser" are placement types, never identities.
-type Trace = { widget: MapWidget; canvases: Map<string, MapWidget> };
+type Trace = { sourceId: string; widget: MapWidget; canvases: Map<string, MapWidget> };
 
 export function acrossCanvases(widgets: Iterable<MapWidget>, current?: string) {
   const bySource = new Map<string, Trace>();
   for (const widget of widgets) {
-    const { kind, reference, canvas } = widget;
-    if (kind === "unknown" || kind === "browser" || kind === "room" || kind === "comparison")
-      continue;
-    let trace = bySource.get(reference);
+    const { sourceId, canvas } = widget;
+    if (!sourceId) continue;
+    let trace = bySource.get(sourceId);
     if (!trace) {
-      trace = { widget, canvases: new Map() };
-      bySource.set(reference, trace);
+      trace = { sourceId, widget, canvases: new Map() };
+      bySource.set(sourceId, trace);
     }
     // Cards arrive back to front. Prefer the visible placement as a waypoint.
     trace.canvases.set(canvas, widget);

@@ -1220,6 +1220,7 @@ function Desk({
   }, [id]);
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const canMap = drawHere && !workspace.sync && !versionMoves && !runtime.openVersion;
+  const mapShortcut = canMap && records.length > 0 && !drawing;
   if (sheet === "map" && !canMap) setSheet(null);
   const canStartRound =
     current &&
@@ -1321,6 +1322,7 @@ function Desk({
   const [focusRoom, setFocusRoom] = useState<string>();
   const focused = useCallback(() => setFocusRoom(undefined), []);
   const [revision, setRevision] = useState(0);
+  const [mapRevision, setMapRevision] = useState(0);
   const [changedFiles, setChangedFiles] = useState<Record<string, number>>({});
   // Moves when any file may have changed, without saying which.
   const [anyFile, setAnyFile] = useState(0);
@@ -2050,7 +2052,12 @@ function Desk({
         if (paths) held.current.push(...named.filter((p) => shown.has(p)));
       }
       if (!paths || e.pathSetChanged || paths.length) listing.schedule();
-      if (!paths || e.pathSetChanged || paths.some(changesLists)) setSourcesChanging(true);
+      if (!paths || e.pathSetChanged || paths.some(changesLists)) {
+        setSourcesChanging(true);
+        // A descriptor or visibility edit can change a route without changing
+        // a single file path. Broad and chat events already bump revision.
+        if (paths && !e.chatChanged) setMapRevision((r) => r + 1);
+      }
       if (
         activityMovesSources(
           { ...e, ...(paths ? { paths } : {}) },
@@ -2215,24 +2222,6 @@ function Desk({
         setMenu(false);
       }
       if (e.ctrlKey || e.metaKey) {
-        if (
-          canMap &&
-          id &&
-          !drawing &&
-          !list &&
-          !menu &&
-          e.shiftKey &&
-          !e.altKey &&
-          e.key.toLowerCase() === "m" &&
-          !e.isComposing &&
-          !e.repeat &&
-          canvasHears(e.target) &&
-          !stage.current?.moving() &&
-          !isTypingAhead()
-        ) {
-          e.preventDefault();
-          show("map");
-        }
         if (!e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
           e.preventDefault();
           openSearch();
@@ -2247,11 +2236,32 @@ function Desk({
     return () => {
       window.removeEventListener("keydown", key);
     };
-  }, [sheet, confirm, id, list, menu, expanded, canMap, drawing]);
+  }, [sheet, confirm, id, list, menu, expanded]);
   // Heard on the way down, since some fields in a note, such as a callout's
   // title, keep their keys from the window.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (
+        mapShortcut &&
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "m" &&
+        !e.isComposing &&
+        !e.repeat &&
+        !e.defaultPrevented &&
+        !sheet &&
+        !list &&
+        !menu &&
+        !hasBlockingModal() &&
+        !stage.current?.moving() &&
+        !isTypingAhead()
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        show("map");
+        return;
+      }
       const number = canvasNumberKey(e, bridge().platform);
       if (number === null || e.defaultPrevented || sheet || hasBlockingModal()) return;
       e.preventDefault();
@@ -2259,7 +2269,7 @@ function Desk({
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
-  }, [sheet]);
+  }, [sheet, mapShortcut, list, menu]);
   // Background changes belong to the Room that asked. Reveal a new widget
   // when that canvas is visible, keeping the composer and its focus intact.
   const knownCards = useRef(
@@ -2857,17 +2867,19 @@ function Desk({
         (positions.get(a.id) ?? -1) - (positions.get(b.id) ?? -1),
     );
   const tabs = ordered.filter((tab) => !tab.archive);
-  const mapKey =
-    canMap && current && !drawing
-      ? bridge().platform === "darwin"
-        ? "  ⇧⌘M"
-        : "  Ctrl+Shift+M"
-      : "";
+  const mapKey = mapShortcut ? (bridge().platform === "darwin" ? "  ⇧⌘M" : "  Ctrl+Shift+M") : "";
   const mapButton = canMap && records.length > 0 && (
     <button
       className={current ? "cv-icon cv-btn" : "cv-btn"}
       style={current ? { padding: 0 } : undefined}
       aria-label="Home map"
+      aria-keyshortcuts={
+        mapShortcut
+          ? bridge().platform === "darwin"
+            ? "Meta+Shift+M"
+            : "Control+Shift+M"
+          : undefined
+      }
       title={"Home map · Jump to a canvas or widget" + mapKey}
       aria-haspopup="dialog"
       onPointerEnter={() => void LazyHomeMap.preload()}
@@ -4253,7 +4265,7 @@ function Desk({
               active={active}
               camera={expanded ? undefined : camera}
               files={files}
-              revision={revision}
+              revision={revision + mapRevision}
               canvases={ordered
                 .filter((tab) => tab.archive !== "Deleted" && !unavailableIds.includes(tab.id))
                 .map((tab) => ({

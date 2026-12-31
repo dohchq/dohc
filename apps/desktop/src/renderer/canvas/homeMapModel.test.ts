@@ -13,22 +13,29 @@ const board: MapWidget = {
   card: "a",
   canvas: "Counter",
   reference: "orders",
+  sourceId: "orders-list",
   kind: "board",
   bounds: { x: -710, y: -100, width: 748, height: 470 },
   z: 1,
 };
 
 test("a trace follows one List across views and counts distinct canvases, never names or Rooms", () => {
-  const table: MapWidget = { ...board, card: "b", canvas: "Dispatch", kind: "table" };
+  const table: MapWidget = {
+    ...board,
+    card: "b",
+    canvas: "Dispatch",
+    kind: "table",
+    reference: "merged-orders",
+  };
   const routes = acrossCanvases([
     board,
     { ...board, card: "c", kind: "calendar" },
     table,
-    { ...table, canvas: "Garden", reference: "another-list" },
-    { ...board, kind: "room", reference: "room" },
-    { ...table, kind: "room", reference: "room" },
-    { ...board, kind: "unknown", reference: "missing" },
-    { ...table, kind: "unknown", reference: "missing" },
+    { ...table, canvas: "Garden", reference: "another-list", sourceId: "another-list" },
+    { ...board, kind: "room", reference: "room", sourceId: undefined },
+    { ...table, kind: "room", reference: "room", sourceId: undefined },
+    { ...board, kind: "unknown", reference: "missing", sourceId: undefined },
+    { ...table, kind: "unknown", reference: "missing", sourceId: undefined },
   ]);
   assert.equal(routes.length, 1);
   assert.deepEqual([...routes[0]!.canvases.keys()], ["Counter", "Dispatch"]);
@@ -36,7 +43,13 @@ test("a trace follows one List across views and counts distinct canvases, never 
 
 test("a route crosses at the right cards, shortens when a shortcut appears and retires when broken", () => {
   const dispatch: MapWidget = { ...board, canvas: "Dispatch", card: "b", kind: "table" };
-  const ink: MapWidget = { ...board, kind: "file", reference: "ink", card: "c" };
+  const ink: MapWidget = {
+    ...board,
+    kind: "file",
+    reference: "ink",
+    sourceId: "ink-file",
+    card: "c",
+  };
   const stall = { ...ink, canvas: "Stall", card: "d" };
   const path = (widgets: MapWidget[]) =>
     routeTo(routesFrom("Dispatch", acrossCanvases(widgets)), "Stall");
@@ -59,6 +72,7 @@ test("the map fits off-origin layouts with one scale and keeps the gap and stack
     card: "room",
     kind: "room",
     reference: "room",
+    sourceId: undefined,
     bounds: { x: 58, y: -100, width: 434, height: 610 },
     z: 2,
   };
