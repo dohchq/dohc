@@ -76,3 +76,54 @@ test("@canvas-takes copy a live note, compare two versions and keep an editable 
     await cleanupDesktopWorkspace(desktop, workspace);
   }
 });
+
+test("@canvas-takes a private copy reopens with its own plan.png, even when the canvas has another", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    // Both files decode successfully. A broken-image check alone misses a
+    // copy that silently picked the canvas's one-pixel plan after reopening.
+    const source = "Sketch for the garden.\n\n![Garden plan](plan.png)\n";
+    await writeWorkspaceFiles(workspace, [
+      { path: "Archive/Sketch.md", contents: source },
+      {
+        path: "Archive/plan.png",
+        contents: Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGP4z8DAwAAi/gMJABvyA/1NQqYrAAAAAElFTkSuQmCC",
+          "base64",
+        ),
+      },
+    ]);
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    await page.getByRole("button", { name: "New canvas", exact: true }).click();
+    const current = await page.locator("[data-current-canvas]").getAttribute("data-current-canvas");
+    expect(current).toBeTruthy();
+    await writeWorkspaceFiles(workspace, [
+      {
+        path: "canvas-" + current + "/plan.png",
+        contents: Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+          "base64",
+        ),
+      },
+    ]);
+    const original = await placeCanvasFile(page, "Archive/Sketch.md");
+    await expect(original.getByAltText("Garden plan")).toHaveJSProperty("naturalWidth", 2);
+    await widgetMenu(original, "Try another version");
+    await page.getByRole("button", { name: "Create copy", exact: true }).click();
+    const name = "Sketch · Take 2";
+    await expect(canvasWidget(page, name).getByAltText("Garden plan")).toBeVisible();
+    await expect(page.locator(".cv-saving")).toBeEmpty();
+    await desktop.close();
+    desktop = null;
+    desktop = await launchDesktopApp({ workspace });
+    const image = canvasWidget(desktop.page, name).getByAltText("Garden plan");
+    await expect(image).toHaveJSProperty("naturalWidth", 2);
+    await expect(image).toHaveAttribute("src", /\/Archive\/plan\.png$/);
+    expect(await readFile(join(workspace.rootPath, "Archive", name + ".md"), "utf8")).toBe(source);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
