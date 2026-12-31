@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import { it } from "vitest";
+import type { Layout } from "../../canvasLayout";
+import { applyLineUp, fileSets, gapCandidate, lineUp, rowFrame, toggleFiles } from "./fileSets";
+
+const widget = (path: string, i: number) => ({
+  path,
+  id: "file-" + i,
+  bounds: { x: i * 26, y: i * 50, width: 300 + (i % 7) * 28, height: 240 + (i % 5) * 67 },
+});
+
+it("has no offer for one file, and keeps unrelated items out of a tiny pair", () => {
+  assert.equal(fileSets(["Notes/Jetty.md"]), null);
+  const pair = ["Notes/Jetty.md", "Proofs/JETTY_v2.pdf"];
+  const loose = "harbour/Jetty 2.jpg";
+  const plan = fileSets([pair[1]!, loose, pair[0]!])!;
+  assert.equal(plan.sets, 1);
+  assert.equal(plan.gaps, 0);
+  assert.deepEqual(plan.rows[0]!.paths, pair);
+  assert.deepEqual(plan.rows[1]!.paths, [loose]);
+  assert.deepEqual(toggleFiles([loose, pair[0]!], pair), [loose, ...pair]);
+  assert.deepEqual(toggleFiles([loose, ...pair], pair), [loose]);
+});
+
+it("spots a missing partner in a two-format series without recruiting unrelated folders", () => {
+  const plan = fileSets([
+    "Notes/Jetty.md",
+    "Prints/Jetty.pdf",
+    "Notes/Beach.md",
+    "Prints/Beach.pdf",
+    "Notes/Market.md",
+    "Journal/Private.md",
+  ])!;
+  assert.deepEqual(
+    plan.rows.filter((row) => row.missing.length),
+    [{ label: "Market", paths: ["Notes/Market.md"], missing: ["PDF"] }],
+  );
+});
+
+it("keeps identical leaf folders distinct below the common drop folder", () => {
+  const files = ["drop/East/Trip", "drop/West/Trip"].flatMap((dir) => [
+    dir + "/brief.md",
+    dir + "/a.png",
+  ]);
+  const plan = fileSets(files)!;
+  assert.equal(plan.by, "folder");
+  assert.deepEqual(
+    plan.rows.map((row) => row.label),
+    ["East/Trip", "West/Trip"],
+  );
+  assert.deepEqual(
+    plan.rows.flatMap((row) => row.paths),
+    files,
+  );
+});
+
+it("offers a single counterpart in the vacant column but never picks between two revisions", () => {
+  const files = ["Beach", "Jetty", "Market"].flatMap((name) => [
+    "Notes/" + name + ".md",
+    "Audio/" + name + ".wav",
+    ...(name === "Jetty" ? [] : ["Proofs/" + name + ".pdf"]),
+  ]);
+  const plan = lineUp(files.map(widget))!;
+  const candidate = "Exports/Jetty final.pdf";
+  assert.deepEqual(gapCandidate(plan, 1, [...files, "Jetty 2.pdf", candidate]), {
+    path: candidate,
+    at: { x: plan.byPath.get("Proofs/Beach.pdf")!.x, y: plan.frames[1]!.y },
+  });
+  assert.equal(gapCandidate(plan, 1, [candidate, "old/Jetty.pdf"]), undefined);
+  assert.equal(gapCandidate(plan, 0, [candidate]), undefined);
+});
+
+it("keeps both versions, shows the whole row for a gap and won't overwrite a newer move", () => {
+  const files = [
+    "Audio/Cafe\u0301.wav",
+    "Notes/Café.md",
+    "Notes/Café (1).md",
+    "Audio/Jetty.wav",
+    "Notes/Jetty.md",
+    "Proofs/Jetty.pdf",
+    "Audio/Market.wav",
+    "Notes/Market.md",
+    "Proofs/Market.pdf",
+  ].map(widget);
+  const plan = lineUp(files)!;
+  assert.equal(plan.gaps, 1);
+  assert.deepEqual(plan.rows[0]!.missing, ["PDF"]);
+  assert.equal(rowFrame(plan, 0, "PDF"), plan.frames[0]);
+  assert.equal(rowFrame(plan, 0, "Note").height, 307 + 24 + 374);
+  assert.deepEqual(rowFrame(plan, 1, "PDF"), plan.byPath.get("Proofs/Jetty.pdf"));
+  const cards = files.map(({ id, bounds }, z) => ({ id, bounds, z, reference: "doc:" + id }));
+  const layout: Layout = {
+    id: "test",
+    version: 1,
+    title: "Test",
+    roomId: null,
+    channelName: "Test",
+    cards,
+  };
+  const arranged = applyLineUp(layout, layout, plan);
+  assert.notEqual(arranged, layout);
+  assert.equal(applyLineUp(arranged, arranged, plan), arranged);
+  assert.equal(applyLineUp(arranged, layout, plan), arranged);
+  assert.deepEqual(
+    arranged.cards.map((card) => ({ ...card, bounds: cards[card.z]!.bounds })),
+    cards,
+  );
+  assert.deepEqual(
+    layout.cards.map((card) => card.bounds),
+    files.map((file) => file.bounds),
+  );
+  assert.equal(lineUp([...files, { ...files[0]!, id: "same-path" }]), null);
+});
+
+it("fits a messy folder in panels with no overlap, lost sources or shuffled sizes", () => {
+  const files = Array.from({ length: 360 }, (_, i) => [
+    "Interview " + i + ".md",
+    "audio/Interview-" + i + ".wav",
+    ...(i % 5 ? ["exports/Interview_" + i + "_final.pdf"] : []),
+    ...(i % 8 ? [] : ["archive/Interview " + i + " v2.md"]),
+    "misc/frame-" + i + ".png",
+  ])
+    .flat()
+    .map(widget);
+  const plan = lineUp(files)!;
+  assert.equal(plan.sets, 360);
+  assert.equal(plan.gaps, 72);
+  assert.equal(plan.places.size, files.length);
+  for (const { id, bounds } of files) {
+    const { x, y, width, height } = plan.places.get(id)!;
+    assert.ok(Math.max(Math.abs(x), Math.abs(y)) <= 1_000_000);
+    assert.equal(width, bounds.width);
+    assert.equal(height, bounds.height);
+  }
+  const spots = [...plan.places.values()].sort((a, b) => a.y - b.y);
+  for (const [i, a] of spots.entries()) {
+    for (let j = i + 1; j < spots.length; j++) {
+      const b = spots[j]!;
+      if (b.y >= a.y + a.height) break;
+      assert.ok(b.x >= a.x + a.width || b.x + b.width <= a.x);
+    }
+  }
+});
+
+it("wraps a long version history before one column goes past the canvas coordinate range", () => {
+  const files = Array.from({ length: 3000 }, (_, i) => "old/Talk v" + (i + 1) + ".md");
+  const plan = lineUp([...files, "photos/Talk.png", "notes/notes.txt"].map(widget))!;
+  assert.equal(plan.places.size, files.length + 2);
+  assert.ok(plan.frames[0]!.width < 1_000_000);
+  assert.ok(plan.frames[1]!.y < 1_000_000);
+  assert.ok(plan.frames[1]!.y > plan.frames[0]!.height);
+});

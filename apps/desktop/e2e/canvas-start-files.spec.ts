@@ -1,13 +1,71 @@
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileSetTrip } from "./fixtures/fileSetTrip";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
+  cameraStill,
   cleanupDesktopWorkspace,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
+
+test("line up file sets, bring in the missing count and undo both choices", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, fileSetTrip);
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await openWorkspaceFromFirstRun(page, workspace);
+    await button("Start with files").click();
+    await button("3 sets by name").click();
+    await button("Pick 9 files").click();
+    await button("Undo pick").click();
+    await expect(button("Start canvas")).toBeDisabled();
+    await button("Pick 9 files").click();
+    await button("Remove Counts/Market.csv").click();
+    await button("Start with 8 files").click();
+    const canvas = page.locator("[data-current-canvas]");
+    const widgets = canvas.locator('[data-cv-kind="file"]');
+    const positions = () =>
+      widgets.evaluateAll((elements) =>
+        elements.map((el) => [el.getAttribute("data-cv-id"), (el as HTMLElement).style.transform]),
+      );
+    const arrange = button("Line up 3 sets by name · 1 gap");
+    await expect(arrange).toBeVisible();
+    await cameraStill(page);
+    const before = await positions();
+    expect(before).toHaveLength(8);
+    await arrange.click();
+    await button("Next gap").click();
+    await expect(canvas.getByRole("group", { name: "File sets" })).toContainText("No CSV here");
+    await cameraStill(page);
+    const aligned = await positions();
+    expect(aligned).not.toEqual(before);
+    await button("Add Counts/Market.csv").click();
+    await expect(widgets).toHaveCount(9);
+    const undo = () => canvas.locator(".cv-stage").press("ControlOrMeta+z");
+    await undo();
+    await expect.poll(positions).toEqual(aligned);
+    await undo();
+    await expect.poll(positions).toEqual(before);
+    await expect(arrange).toBeVisible();
+    await canvas
+      .locator(".cv-stage")
+      .press(process.platform === "darwin" ? "Meta+Shift+z" : "Control+y");
+    await expect.poll(positions).toEqual(aligned);
+    await expect(page.locator(".cv-saving")).toBeEmpty();
+    for (const { path, contents } of fileSetTrip) {
+      expect(await readFile(join(workspace.rootPath, path), "utf8")).toBe(contents);
+    }
+    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
 
 test("typing on the first empty canvas keeps the first key and the words that follow", async () => {
   const workspace = await createTempWorkspace();

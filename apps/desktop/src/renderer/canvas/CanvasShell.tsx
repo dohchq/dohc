@@ -168,6 +168,8 @@ import { useSparks } from "./widgetSpark";
 import type { AgentLights } from "./agentLights";
 import { createAgentWatch } from "./agentWatch";
 import { CanvasFileIcon } from "./CanvasArtwork";
+import { CanvasFileSets } from "./CanvasFileSets";
+import { applyLineUp } from "./fileSets";
 import { StartWithFiles, startingFile } from "./StartWithFiles";
 import { fileDetails, insideFolders } from "./fileScope";
 import { CanvasThread, CanvasThreadPicker, type ThreadDrafts } from "./CanvasThreads";
@@ -3749,7 +3751,9 @@ function Desk({
   const layerDeskRef = useRef<LayerDeskBridge>(layerDesk);
   layerDeskRef.current = layerDesk;
   const undoKey = useEffectEvent((command: EditHistoryCommand) => {
-    if (!id || !canvasHears(document.activeElement) || sheet || expanded || drawing) return false;
+    if (!id || sheet || expanded || drawing) return false;
+    if (!canvasHears(document.activeElement) && !document.activeElement?.closest(".cv-file-sets"))
+      return false;
     if (hasBlockingModal() || stage.current?.moving() || isTypingAhead()) return false;
     return undo.run(id, command === "undo" ? "before" : "after");
   });
@@ -3922,6 +3926,7 @@ function Desk({
             pendingPlanMatches={pendingPlan?.id === canvas}
             canCreate={visible && !creating && !pendingPlan}
             offerFiles={visible && starterFiles.length > 0}
+            deletedFolders={deletedFolders}
             focusRoomHere={visible && focusRoom === canvas}
             roomFocusHere={visible && roomFocus?.canvasId === canvas ? roomFocus : null}
             questionHere={visible && questionFocus?.canvas === canvas ? questionFocus : null}
@@ -4200,6 +4205,7 @@ function Desk({
               <StartWithFiles
                 files={starterFiles}
                 titles={canvasTitles}
+                offerSets={!workspace.sync}
                 start={(paths) => {
                   close();
                   if (ctx) ctx.open(paths.map((path) => ({ kind: "file", path })));
@@ -4859,6 +4865,7 @@ type CanvasLayerProps = {
   pendingPlanMatches: boolean;
   canCreate: boolean;
   offerFiles: boolean;
+  deletedFolders: ReadonlySet<string>;
   focusRoomHere: boolean;
   roomFocusHere: { canvasId: string; threadId?: string; messageId?: string } | null;
   questionHere: QuestionFocus | null;
@@ -4918,6 +4925,7 @@ const CanvasLayer = memo(function CanvasLayer({
   pendingPlanMatches,
   canCreate,
   offerFiles,
+  deletedFolders,
   focusRoomHere,
   roomFocusHere,
   questionHere,
@@ -5883,6 +5891,46 @@ const CanvasLayer = memo(function CanvasLayer({
           />
         </QuestionGuide>
       </AgentLightsContext>
+      {toolsHere &&
+        canAsk &&
+        canLink &&
+        !sheetOpenHere &&
+        !tool &&
+        !storyHere &&
+        !inkHere &&
+        !threadsError &&
+        !threadsPending &&
+        !localThreads?.length &&
+        !lookupError &&
+        resolved &&
+        updateSlot &&
+        stageRef &&
+        cards.length === record.layout.cards.length &&
+        !cards.some((card) => lookupUnread?.has(card.reference)) && (
+          <CanvasFileSets
+            key={toolKey}
+            layout={record.layout}
+            sources={resolved}
+            slot={updateSlot}
+            stage={stageRef}
+            ctx={contextForCard}
+            deletedFolders={deletedFolders}
+            arrange={(plan) => {
+              const stage = stageRef.current;
+              if (!stage || stage.moving()) return;
+              const d = deskRef.current;
+              const { changed, step } = flushSync(() =>
+                d.change(canvas, (now) => applyLineUp(now, record.layout, plan), {
+                  view: d.position.current,
+                }),
+              );
+              if (!changed) return;
+              stageRef.current?.fit();
+              stageRef.current?.focusStage();
+              d.announce("Lined up the widgets. Files stayed in their folders.", canvas, step);
+            }}
+          />
+        )}
       {visible && threadsError && (
         <button
           className="cv-btn cv-thread-retry"
