@@ -1,10 +1,24 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, copyFile, readdir, realpath, rmdir, stat, unlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  copyFile,
+  readdir,
+  realpath,
+  rmdir,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isInsideOrUnknown } from "../security/pathContainment";
-import { discardUnopenedCopy, isRealFolder, openedCopyFolder, removeOpenedCopy } from "./openedCopy";
+import {
+  discardUnopenedCopy,
+  isRealFolder,
+  openedCopyFolder,
+  removeOpenedCopy,
+} from "./openedCopy";
 import { SHARED_WITH_ME_FOLDER } from "./createWorkspaceFolder";
 import type { RegistryEntry } from "./registryStore";
 import { shareViewIsPresent } from "./shareViewMarker";
