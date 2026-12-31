@@ -22,4 +22,4 @@ Place both lists and one card for each linked note or picture on the same privat
 
 If a step is skipped, the count under each list tells you which one to check. Point each end at a different card and leave the two lists out of the route. Play checks the link targets against the cards here. It never follows a URL or guesses from a caption. Reasons come from the notes. Check them before acting on them.
 
-Each comparison uses a snapshot. Choose **Find a path** and **Compare links** again after edits. The steps stay in Play for this visit. They don’t change your drawing or travel in a saved playable copy.
+Each comparison uses a snapshot. Choose **Find a path** and **Compare links** again after edits. When you arrive, **Save this path** offers the stops you visited in order. Select the ones you want and review the copy. The instructions from Vans and Boats stay behind. Your drawing stays as it was.

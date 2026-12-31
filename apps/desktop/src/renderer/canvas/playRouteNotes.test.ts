@@ -113,17 +113,20 @@ it("does not guess from captions, distant namesakes or repeated cards", async ()
 });
 
 it("counts incomplete steps once per bullet and ignores code, nesting and prose", async () => {
-  const { first } = await compare([piano, market], [
-    "~~~",
-    "- [[Piano]] → [[Fish Market]]",
-    "~~~",
-    "",
-    "- A reminder about [[Piano]]",
-    "  - [[Piano]] → [[Fish Market]]",
-    "- `[[Piano]] → [[Fish Market]]`",
-    "- [[Piano]] → Fish Market",
-    "- Piano -> [[Fish Market]]",
-    "- [[Piano]] → [[Fish Market]] → [[Piano]]",
-  ]);
+  const { first } = await compare(
+    [piano, market],
+    [
+      "~~~",
+      "- [[Piano]] → [[Fish Market]]",
+      "~~~",
+      "",
+      "- A reminder about [[Piano]]",
+      "  - [[Piano]] → [[Fish Market]]",
+      "- `[[Piano]] → [[Fish Market]]`",
+      "- [[Piano]] → Fish Market",
+      "- Piano -> [[Fish Market]]",
+      "- [[Piano]] → [[Fish Market]] → [[Piano]]",
+    ],
+  );
   expect(first).toEqual({ edges: [], skipped: 3 });
 });
