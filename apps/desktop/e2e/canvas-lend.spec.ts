@@ -45,8 +45,10 @@ test("@canvas-lend gather a move and one offline reply, reject a late one and un
     await expect(slip(2)).toHaveValue(paragraph);
     await slip(2).click();
     await button("Lend a paragraph").click();
+    const lend = page.getByRole("dialog", { name: "Lend a paragraph" });
+    await expect(lend.getByRole("article")).toHaveText(paragraph);
     await button("Save HTML").click();
-    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(lend).toBeHidden();
 
     // Inspect the actual handoffs, including anything hidden from the reader.
     const checkPrivacy = (contents: string) => {
@@ -109,10 +111,10 @@ test("@canvas-lend gather a move and one offline reply, reject a late one and un
         button("Bring back").click(),
       ]);
       await chooser.setFiles(file);
-      await expect(review).toContainText(paragraph);
-      await expect(review).toContainText(reply);
+      await expect(review.getByRole("article")).toHaveText([paragraph, reply]);
     };
-    // Leave the cursor in the old slot. Neither selection nor position identifies the loan.
+
+    // Move the paragraph, then focus its old slot so a reply aimed at the cursor would miss.
     await widgetMenu(note, "Pull apart");
     await slip(2).press("Alt+ArrowUp");
     await expect(slip(1)).toHaveValue(paragraph);
@@ -124,6 +126,7 @@ test("@canvas-lend gather a move and one offline reply, reject a late one and un
     await expect(preview.locator("[data-active]")).toHaveText(first);
     await expect(editor.locator("p")).toHaveText([opening, paragraph, ending]);
     expect(await disk()).toBe(original);
+    await review.screenshot({ path: test.info().outputPath("gather-reply.png"), scale: "css" });
     await button("Gather with reply").click();
     await expect(review).toBeHidden();
     await expect(editor).toBeFocused();
@@ -136,6 +139,7 @@ test("@canvas-lend gather a move and one offline reply, reject a late one and un
     await expect(button("Copy reply")).toBeEnabled();
     const accept = review.getByRole("button", { name: /Keep reply|Gather with reply/ });
     await expect(accept).toHaveCount(0);
+    await review.screenshot({ path: test.info().outputPath("late-reply.png"), scale: "css" });
     await review.getByRole("button", { name: "Back", exact: true }).click();
     await desk.getByRole("button", { name: "Cancel" }).click();
     await expect(desk).toBeHidden();
