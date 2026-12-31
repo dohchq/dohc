@@ -258,18 +258,37 @@
 
   // Track the line we inserted, never search for it in the reader's own words.
   let lastPick;
+  let replaced;
   let edit;
   draft.onbeforeinput = () => {
-    edit = { from: draft.selectionStart, to: draft.selectionEnd, length: draft.value.length };
+    edit = { from: draft.selectionStart, to: draft.selectionEnd, value: draft.value };
   };
-  draft.oninput = () => {
-    if (!draft.value) lastPick = undefined;
-    if (lastPick && edit) {
+  draft.oninput = ({ inputType }) => {
+    const value = draft.value;
+    const history = inputType === "historyUndo" || inputType === "historyRedo";
+    // A selection pasted over the pick can include an identical quotation. Only
+    // native Undo can give us back the line we wrote. Keep just that one edit.
+    if (history && value === replaced?.before) lastPick = { ...replaced.pick };
+    else if (history && value === replaced?.after) lastPick = undefined;
+    else if (lastPick && edit) {
       const { start, text } = lastPick;
-      // A replacement can start with the same sentence, for example a pasted quotation.
-      if (edit.from <= start && edit.to >= start + text.length) lastPick = undefined;
-      else if (edit.to <= start) lastPick.start += draft.value.length - edit.length;
+      const overlaps = edit.from < edit.to && edit.from < start + text.length && edit.to > start;
+      if (!history && (overlaps || !value)) {
+        replaced = { before: edit.value, after: value, pick: lastPick };
+        lastPick = undefined;
+      } else if (history || edit.to <= start) {
+        // Undo can happen with the caret elsewhere. Move only if the same
+        // sentence is still there after accounting for the change above it.
+        const shifted = start + value.length - edit.value.length;
+        if (
+          shifted >= 0 &&
+          value.startsWith(text, shifted) &&
+          value.endsWith(edit.value.slice(start))
+        )
+          lastPick.start = shifted;
+      }
     }
+    if (!value) lastPick = undefined;
     edit = undefined;
     changed();
   };
@@ -289,6 +308,7 @@
     const title = label.replace(/[\\`*_~[\]<>]/g, "\\$&");
     const text = `My pick is “${title}”.`;
     const value = draft.value;
+    replaced = undefined;
     if (unchangedPick(value)) {
       const { start } = lastPick;
       if (text !== lastPick.text) draft.setRangeText(text, start, start + lastPick.text.length);

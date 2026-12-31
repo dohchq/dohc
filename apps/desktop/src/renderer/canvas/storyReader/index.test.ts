@@ -122,61 +122,48 @@ it("keeps the chosen sides and sweep position through Difference and spatial nav
   expect(draft.value).toContain("“Night”. Keep the stars.\n\nMy pick is “Dusk”.");
 });
 
-it("changes the picture pick without adding a second vote or losing the reader’s comment", () => {
+function pickPier() {
   const find = open({
     title: "Which poster?",
     start: 0,
     stops: [note("Handbill"), picture("Booth"), picture("Pier")],
   });
   const draft = find("#draft") as HTMLTextAreaElement;
-  find("#pick-right").click();
-  draft.value += "\nPlease add the time.";
-  draft.dispatchEvent(new reader.Event("input"));
-  find("#pick-left").click();
-  expect(draft.value).toBe("My pick is “Booth”.\nPlease add the time.");
-  find("#pick-right").click();
-  expect(draft.value).toBe("My pick is “Pier”.\nPlease add the time.");
-});
-
-it("tracks the generated line through edits above it but never rewrites a pasted vote", () => {
-  const find = open({
-    title: "Which poster?",
-    start: 0,
-    stops: [note("Handbill"), picture("Booth"), picture("Pier")],
-  });
-  const draft = find("#draft") as HTMLTextAreaElement;
-  const edit = (from: number, to: number, value: string) => {
+  const edit = (from: number, to: number, value: string, inputType = "insertText") => {
     draft.setSelectionRange(from, to);
-    draft.dispatchEvent(new reader.Event("beforeinput"));
+    draft.dispatchEvent(new reader.InputEvent("beforeinput", { inputType }));
     draft.setRangeText(value);
-    draft.dispatchEvent(new reader.Event("input"));
+    draft.dispatchEvent(new reader.InputEvent("input", { inputType }));
   };
   find("#pick-right").click();
+  return { draft, edit, find };
+}
+
+it("switches a picture pick without losing comments above or below it", () => {
+  const { draft, edit, find } = pickPier();
+  edit(draft.value.length, draft.value.length, "\nPlease add the time.");
   edit(0, 0, "For the window.\n");
   edit(8, 14, "door");
-  edit(draft.value.length, draft.value.length, " ");
-  edit(draft.value.length - 1, draft.value.length, "");
   find("#pick-left").click();
-  expect(draft.value).toBe("For the door.\nMy pick is “Booth”.");
-  edit(0, draft.value.length, "For the door.\nMy pick is “Booth”.\nThat was Sam’s vote.");
+  expect(draft.value).toBe("For the door.\nMy pick is “Booth”.\nPlease add the time.");
   find("#pick-right").click();
-  expect(draft.value).toBe(
-    "For the door.\nMy pick is “Booth”.\nThat was Sam’s vote.\n\nMy pick is “Pier”.",
-  );
+  expect(draft.value).toBe("For the door.\nMy pick is “Pier”.\nPlease add the time.");
 });
 
-it("can still change the choice after deleting an accidental keystroke", () => {
-  const find = open({
-    title: "Which poster?",
-    start: 0,
-    stops: [note("Handbill"), picture("Booth"), picture("Pier")],
-  });
-  const draft = find("#draft") as HTMLTextAreaElement;
-  find("#pick-right").click();
-  draft.value += " ";
-  draft.dispatchEvent(new reader.Event("input"));
-  draft.value = draft.value.trimEnd();
-  draft.dispatchEvent(new reader.Event("input"));
+it("leaves a pasted quotation alone even when the final period was not selected", () => {
+  const { draft, edit, find } = pickPier();
+  edit(0, draft.value.length - 1, "My pick is “Pier”.\nThat was Sam’s vote", "insertFromPaste");
+  find("#pick-left").click();
+  expect(draft.value).toBe("My pick is “Pier”.\nThat was Sam’s vote.\n\nMy pick is “Booth”.");
+});
+
+it("can still switch after undoing a deletion and correcting a stray keystroke", () => {
+  const { draft, edit, find } = pickPier();
+  const pick = draft.value;
+  edit(0, pick.length, "", "deleteContentBackward");
+  edit(0, 0, pick, "historyUndo");
+  edit(pick.length, pick.length, " ");
+  edit(pick.length, pick.length + 1, "", "deleteContentBackward");
   find("#pick-left").click();
   expect(draft.value).toBe("My pick is “Booth”.");
 });
