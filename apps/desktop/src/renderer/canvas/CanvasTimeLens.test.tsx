@@ -92,6 +92,8 @@ function setup() {
           {
             workspaceId,
             folder: "canvas-a",
+            canvasTitles: new Map([["canvas-a", "Canvas A"]]),
+            directOpen: true,
             channel: room,
             files: placements.map((p) => ({ path: p.source.path, kind: "file" })),
             folders: [],
@@ -296,6 +298,45 @@ it("keeps the same saved passage and selection as new edits arrive, but retires 
   await screen.findByText(/No saved page text|no longer available/);
   expect(screen.queryByText("Recover selection as note")).toBeNull();
   expect(api.createWorkspaceFile).not.toHaveBeenCalled();
+});
+
+it("keeps relative images beside a private linked page and preserves its exact Markdown", async () => {
+  const { api, lens, open } = setup();
+  const linked = save("linked");
+  const image = "# Route\r\n\r\n![Pier](plan.png)\r\n";
+  api.listEngineMoments.mockResolvedValue({
+    activeVersionId: "main",
+    moments: [newest, linked],
+    nextCursor: null,
+  });
+  api.readEngineMoment.mockImplementation(async ({ momentId }) =>
+    momentId === newest.id ? detail(newest, now) : detail(linked, image),
+  );
+  render(lens());
+  fireEvent.click(await screen.findByRole("button", { name: "Full page" }));
+  fireEvent.click(screen.getByRole("button", { name: "Recover page as note" }));
+  await waitFor(() => expect(open).toHaveBeenCalledOnce());
+  expect(api.createWorkspaceFile).toHaveBeenCalledWith(
+    expect.objectContaining({ relativePath: "Studio/Recovered Signal.md", initialText: image }),
+  );
+});
+
+it("warns about an image from a former folder only while the chosen text includes it", async () => {
+  const { api, lens, open } = setup();
+  const image = "Route ![Pier](plan.png)";
+  api.readEngineMoment.mockImplementation(async ({ momentId }) =>
+    momentId === newest.id ? detail(newest, now) : detail(older, image),
+  );
+  render(lens());
+  const earlier = await screen.findByDisplayValue(image);
+  expect(screen.getByText(/relative links and images/i)).toBeTruthy();
+  fireEvent.select(earlier, { target: { selectionStart: 0, selectionEnd: 5 } });
+  expect(screen.queryByText(/relative links and images/i)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Recover selection as note" }));
+  await waitFor(() => expect(open).toHaveBeenCalledOnce());
+  expect(api.createWorkspaceFile).toHaveBeenCalledWith(
+    expect.objectContaining({ relativePath: "canvas-a/Recovered Signal.md", initialText: "Route" }),
+  );
 });
 
 it("keeps separate edits apart and never offers a clipped passage from a large diff", () => {
