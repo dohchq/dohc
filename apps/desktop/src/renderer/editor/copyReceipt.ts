@@ -147,13 +147,31 @@ export function threads(copies: Copy[]) {
   })).reverse();
 }
 
-// Outside letters can keep both their IDs even as text is inserted next to
-// the selection. A closing period or opening quote can survive too. If the
-// original words are intact inside a longer passage, ask for a new selection.
-export function grewAtEdge(before: string, after: string) {
-  if (after.length <= before.length) return false;
-  const words = before.match(/[\p{L}\p{N}](?:.*[\p{L}\p{N}])?/su)?.[0];
-  return !words || after.includes(words);
+// The Yjs items outside a selection can survive both a correction and an
+// insertion inside a closing quote. Check the quotation itself, even if it
+// got shorter. Allow substitutions, never additional words or separators.
+export function samePassage(before: string, after: string) {
+  if (before === after) return true;
+  const parts = /[\p{L}\p{M}]+|\p{N}+|[^\p{L}\p{M}\p{N}]+/gu;
+  const next = after.matchAll(parts);
+  let first = true;
+  let grew = false;
+  for (const [old] of before.matchAll(parts)) {
+    const value = next.next().value?.[0];
+    if (!value) return false;
+    const number = /^\p{N}/u.test(old);
+    if (!number && !/^[\p{L}\p{M}]/u.test(old)) {
+      if (old !== value) return false;
+      continue;
+    }
+    if (number ? !/^\p{N}/u.test(value) : !/^[\p{L}\p{M}]/u.test(value)) return false;
+    // An extra digit in a time such as 7:00 → 10:15 is unambiguous.
+    // Otherwise a longer outer word might include an adjacent insertion.
+    grew = value.length > old.length && !(first && /^\d{1,2}:\d{2}$/.test(after));
+    if (first && grew) return false;
+    first = false;
+  }
+  return !first && !grew && next.next().done;
 }
 
 export function reviewCopies(
@@ -171,7 +189,7 @@ export function reviewCopies(
     // Share the lookup, never the decision. Two audiences at the same
     // place can have copied different words.
     const candidate = found.get(key) ?? restored?.get(latest);
-    const match = candidate && !grewAtEdge(latest.text, candidate.text) ? candidate : null;
+    const match = candidate && samePassage(latest.text, candidate.text) ? candidate : null;
     const live =
       match && match.place !== latest.place
         ? { text: match.text, place: latest.place, anchor: match.place }

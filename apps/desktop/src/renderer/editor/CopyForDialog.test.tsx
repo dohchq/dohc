@@ -197,6 +197,42 @@ it.each([
   },
 );
 
+it.each([
+  ["Doors at four. Pay Sam.", "Doors at four.", "Doors at four.", " Alarm code 4412."],
+  ["Crew: Doors at four.", "Doors at four", "Doors at four", " PIN 1234"],
+  ["Crew: “Doors at four.”", "“Doors at four.”", "“Doors at four", " PIN 1234"],
+  ["Crew: “Doors at four.”", "“Doors at four.”", "“", "PIN 1234 "],
+  ["Crew: “Doors at four.”", "“Doors at four.”", "“Doors at four", "1234"],
+])(
+  "does not widen a live copy when a second edit changes its words (case %#)",
+  async (line, selection, before, extra) => {
+    const note = await showNote("Show\n\n" + line, selection, line.indexOf(selection));
+    const receipt = await note.markAndClose();
+    const at = note.from + before.length;
+    const word = note.from + selection.indexOf("four");
+    const change = (from: number) =>
+      act(() => note.editor.view.dispatch(note.editor.state.tr.insertText("five", from, from + 4)));
+    const insert = () =>
+      act(() => note.editor.view.dispatch(note.editor.state.tr.insertText(extra, at)));
+    if (before.endsWith(".")) {
+      change(word);
+      insert();
+    } else {
+      insert();
+      change(at <= word ? word + extra.length : word);
+    }
+    expect(note.editor.getText()).toContain("five");
+    expect(note.editor.getText()).toContain(extra.trim());
+    const reopened = await note.open();
+    const row = await reopened.findByRole("article", { name: "Crew" });
+    expect(row.textContent).not.toContain(extra.trim());
+    expect(within(row).getByText("Choose passage")).toBeTruthy();
+    expect(reopened.queryByRole("button", { name: "Copy correction" })).toBeNull();
+    expect(note.clipboard.mock.calls).toEqual([[selection]]);
+    expect(note.disk.text).toBe(receipt);
+  },
+);
+
 it("does not assign the remaining guest time to Crew after two external saves", async () => {
   const line = "Calls: 7 pm for Crew, 7 pm for Guests, 9 pm for Hosts.";
   const note = await showNote("Show\n\n" + line, "7 pm", line.indexOf("7 pm"));

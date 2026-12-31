@@ -5,7 +5,7 @@ import type {
 } from "../../ipc/bridgeContract";
 import type { copyBlocks, passages } from "./copyPassages";
 import {
-  grewAtEdge,
+  samePassage,
   type Copy,
   type Passage,
   type SavedPlace,
@@ -142,7 +142,7 @@ function follow(old: string, now: string, range: Range): Range | null {
     return editAfter ? { ...range, right: right + delta } : { ...range, left: left + delta };
   }
   if (head < left || tail < right) return null;
-  if (grewAtEdge(quote, now.slice(left, now.length - right))) return null;
+  if (!samePassage(quote, now.slice(left, now.length - right))) return null;
   if (delta > 0 && (!head || !tail)) return null;
   if (insertionOrDeletion && (head === left || tail === right)) return null;
   const prefix = old.slice(0, head);
