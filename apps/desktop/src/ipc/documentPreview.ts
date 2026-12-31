@@ -22,6 +22,11 @@ export type Sheet = z.infer<typeof sheet>;
 export const DocumentPreviewResult = z.union([
   OfficePreview,
   z.object({ kind: z.literal("pdf"), bytes: z.instanceof(Uint8Array) }),
+  z.object({
+    kind: z.literal("picture"),
+    mediaType: z.string().startsWith("image/"),
+    bytes: z.instanceof(Uint8Array),
+  }),
   z.object({ kind: z.literal("cancelled") }),
 ]);
 export type DocumentPreviewResult = z.infer<typeof DocumentPreviewResult>;

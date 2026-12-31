@@ -29,6 +29,7 @@ import {
   type ShareViewFileChangeOutcome,
 } from "../workspaces/shareViewFiles";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
+import { writableLocalHome } from "../workspaces/shareWriteGate";
 import { shareMountRegistryIsPresent, storedShareMounts } from "../workspaces/shareViewFilesTarget";
 import { refuseImportIntoShareProjection } from "../workspaces/shareMounts";
 import {
@@ -131,6 +132,7 @@ export function createWorkspaceFilesIpc<
     workspace: Workspace,
     path: string,
     expectedObjectId?: string,
+    restrictTo?: "exact-local",
   ): Promise<{ bytes: Buffer }>;
   assertWritableWorkspace(workspace: Workspace): void;
   shareViewFiles: Pick<ShareViewFiles, "list" | "read" | "change">;
@@ -687,6 +689,35 @@ export function createWorkspaceFilesIpc<
     readDocumentPreview: (input, { event, operation }) =>
       previews(event.sender, input, operation.signal, async (path) => {
         operation.assertCurrent();
+        if ("picture" in input && input.picture) {
+          const { workspace } = operation;
+          const { expectedObjectId } = input.picture;
+          if (!writableLocalHome(workspace) || !withVersionLock)
+            throw new Error("Open a private local home on Main to export pictures.");
+          return withVersionLock(workspace, async (versionId) => {
+            if (versionId !== "main") throw new Error("Open Main to export pictures.");
+            const visibility = await readWorkspaceListingVisibility(workspace);
+            if (visibility.status !== "ready")
+              throw new Error("Check this home’s visibility rules before exporting pictures.");
+            const policy = prepareVisibilityPolicy(visibility.rules, visibility.ignoresCase)(path);
+            if (
+              isSharedWithMePath(path) ||
+              classifyEngineFilePathForRead(path, process.platform).kind !== "tracked" ||
+              policy.visibility !== "visible" ||
+              policy.export !== "included"
+            )
+              throw new Error("Choose a visible picture this home allows you to export.");
+            operation.assertCurrent();
+            const read = await dependencies.readOwnedWorkspaceAssetFor(
+              workspace,
+              path,
+              expectedObjectId,
+              "exact-local",
+            );
+            operation.assertCurrent();
+            return read.bytes;
+          });
+        }
         const read = await dependencies.readOwnedWorkspaceAssetFor(operation.workspace, path);
         operation.assertCurrent();
         return read.bytes;

@@ -38,7 +38,7 @@ type Sender = { id: number };
 type Event = { sender: Sender; trusted: boolean };
 type Workspace = RegistryEntry & { attachmentId: symbol };
 
-async function harness() {
+async function harness(versionId = "main") {
   const rootPath = await createTestScratch("workspace-ipc-");
   const workspace: Workspace = {
     workspaceId: "workspace",
@@ -172,17 +172,18 @@ async function harness() {
     },
     listOwnedWorkspaceFilesFor: listing,
     readOwnedWorkspaceTextFor: readText,
-    readOwnedWorkspaceAssetFor: (workspace, path, expectedObjectId) =>
+    readOwnedWorkspaceAssetFor: (workspace, ...args) =>
       createOwnedWorkspaceFileReader({
         workspace,
         files: shareFiles,
         readLocalAssetHead,
-      }).readAsset(path, expectedObjectId),
+      }).readAsset(...args),
     lookupOwnedWorkspaceFilesFor: lookup,
     assertWritableWorkspace: assertWritable,
     shareViewFiles: shareFiles,
     listWorkspaces: () => registered,
     ensureOwnedProjectionCurrent: repair,
+    withVersionLock: (_, work) => work(versionId),
     renderHtmlToPdf: renderPdf,
     notifyRenderer: notify,
     largeFiles,
@@ -331,6 +332,63 @@ describe("registered workspace file handlers", () => {
     // Only a canvas places what it imports.
     await expect(drop({})).resolves.toMatchObject({ skipped: 0 });
     expect(h.largeFiles.allow).toHaveBeenCalledTimes(2);
+  });
+
+  it("checks the selected picture identity and only gives image bytes on explicit request", async () => {
+    const h = await harness();
+    const { workspaceId, rootPath } = h.workspace;
+    const { channel } = workspaceFileOperations.readDocumentPreview;
+    const relativePath = "Artwork.SVG";
+    const bytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>');
+    await writeFile(join(rootPath, relativePath), bytes);
+    const request = { workspaceId, relativePath, requestId: crypto.randomUUID() };
+    const input = { ...request, picture: { expectedObjectId: "object-" + relativePath } };
+    await expect(h.invoke(channel, request)).rejects.toThrow("no document preview");
+    await expect(h.invoke(channel, input, false)).rejects.toThrow("untrusted");
+    await expect(h.invoke(channel, input)).resolves.toEqual({
+      kind: "picture",
+      mediaType: "image/svg+xml",
+      bytes,
+    });
+    await expect(
+      h.invoke(channel, { ...request, picture: { expectedObjectId: "replaced" } }),
+    ).rejects.toThrow("same file");
+    await expect(h.invoke(channel, { ...input, relativePath: "Floor.pdf" })).rejects.toThrow(
+      "supported picture",
+    );
+  });
+
+  it("keeps hidden, redirected, received and off-Main files out of exported pictures", async () => {
+    const h = await harness();
+    const { workspaceId, rootPath } = h.workspace;
+    const read = (relativePath: string, source = h) =>
+      source.invoke(workspaceFileOperations.readDocumentPreview.channel, {
+        workspaceId,
+        relativePath,
+        requestId: crypto.randomUUID(),
+        picture: {},
+      });
+    const folder = join(rootPath, "Album");
+    await mkdir(folder);
+    await writeFile(join(folder, "cover.png"), "picture");
+    await expect(read("Album/cover.png")).resolves.toMatchObject({ kind: "picture" });
+    await mkdir(join(rootPath, ".dohc"), { recursive: true });
+    const rules = join(rootPath, ".dohc/visibility.toml");
+    await writeFile(rules, '[[rule]]\npath = "Album/**"\nexport = "redacted"');
+    await expect(read("Album/cover.png")).rejects.toThrow("visible picture");
+    await writeFile(rules, '[[rule]]\npath = "Album/**"\nvisibility = "hidden"');
+    await symlink(
+      folder,
+      join(rootPath, "Alias"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    await expect(read("Album/cover.png")).rejects.toThrow("visible picture");
+    await expect(read("Alias/cover.png")).rejects.toThrow("original picture");
+    await expect(read(".env.png")).rejects.toThrow("visible picture");
+    await expect(read("shared-with-me/Team/a.jpg")).rejects.toThrow("visible picture");
+    await expect(read("a.jpg", await harness("draft"))).rejects.toThrow("Open Main");
+    h.workspace.shareView = {} as Workspace["shareView"];
+    await expect(read("a.jpg")).rejects.toThrow("private local home");
   });
 
   it("reads the current owner's PDF and never falls back to a stale shared copy", async () => {

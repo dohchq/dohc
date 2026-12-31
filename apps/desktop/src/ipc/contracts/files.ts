@@ -357,7 +357,10 @@ export const FileTokensResult = z.object({ tokens: z.array(z.string().max(100).n
 
 const previewRequest = z.strictObject({ workspaceId: WORKSPACE_ID, requestId: z.uuid() });
 export const ReadDocumentPreviewPayload = z.union([
-  previewRequest.extend({ relativePath: PATH_STRING }),
+  previewRequest.extend({
+    relativePath: PATH_STRING,
+    picture: z.strictObject({ expectedObjectId: OPAQUE_ID.optional() }).optional(),
+  }),
   previewRequest.extend({ cancel: z.literal(true) }),
 ]);
 
