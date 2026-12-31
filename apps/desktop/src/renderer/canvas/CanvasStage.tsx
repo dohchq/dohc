@@ -36,6 +36,7 @@ import { animate, refuse, refuseDrag } from "../reducedMotion";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { PortalOverlays } from "../Overlay";
 import { CanvasVisible } from "../ui/CanvasTopLayer";
+import { isComposingKey } from "../ui/keys";
 import { ToastClearanceEnabled } from "../workbench/toastClearance";
 import {
   addSample,
@@ -1437,6 +1438,8 @@ function CanvasStageInner(props: Props) {
     if (
       props.onFirstLetter &&
       paper &&
+      !document.hidden &&
+      !isComposingKey(event) &&
       !placements.length &&
       !hand &&
       !props.ink?.active &&

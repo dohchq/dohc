@@ -316,6 +316,13 @@
 }
 .cv-pop section {max-height:min(54vh,500px);overflow-y:auto;scrollbar-width:thin;}
 .cv-pop section:not(:empty) {border-block:1px solid var(--cv-line);padding:4px 0;margin:4px 0}
+.cv-pop:has(> .cv-list-heading) {width:min(316px,calc(100vw - 38px))}
+.cv-pop section[data-filtered]>p {padding:10px;color:var(--cv-muted)}
+/* Enter follows the first match only while focus is in the filter. */
+.cv-pop input:focus + section[data-filtered] > .cv-option:first-child > [data-cv-open] {
+  background:color-mix(in srgb,var(--cv-accent) 10%,transparent);
+  &::after {content:"↵" / "";color:var(--cv-accent);font-size:16px}
+}
 .cv-option {gap:0;border-radius:10px}
 .cv-option:hover,.cv-option[data-active=true] {background:var(--cv-hover)}
 .cv-option>.cv-icon {opacity:0}
@@ -323,6 +330,8 @@
 .cv-option>.cv-row {
   flex:1;min-width:0;
   & span:not(.cv-disc) {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;}
+  & .cv-canvas-name small {display:block;line-height:1.25;white-space:normal}
+  & kbd {color:var(--cv-muted);font:inherit;font-size:11px;font-variant-numeric:tabular-nums}
 }
 .cv-disc {width:10px;height:10px;margin:0 2px;flex-shrink:0;border-radius:3px;border:1.3px solid var(--cv-muted)}
 .cv-option[data-active=true] .cv-disc {background:var(--cv-accent);border-color:var(--cv-accent)}
@@ -516,6 +525,9 @@
 .cv-heading small,.cv-option small {color:var(--cv-accent)}
 .cv-heading .cv-file-detail {color:var(--cv-muted);max-width:48%;text-overflow:ellipsis;overflow:hidden}
 
-.cv-welcome-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; margin-top:12px; pointer-events:auto; max-width:90%; }
+.cv-welcome-actions,.cv-welcome-threads { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; max-width:90%; }
+.cv-welcome-actions {margin-top:12px}
+.cv-welcome :is(.cv-welcome-actions,.cv-welcome-threads) button {pointer-events:auto}
 .cv-welcome-actions button { background:var(--cv-card); border:1px solid var(--cv-line); color:var(--cv-ink); border-radius:12px; }
-.cv-paste-hint {margin-top:8px;font-size:12px}
+.cv-welcome-threads {font-size:12px;gap:2px}
+.cv-paste-hint {max-width:90%;text-wrap:balance}
