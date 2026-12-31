@@ -626,11 +626,12 @@ they can run.
 
 ### dohc-dev runs a developer's own app
 
-`dohc-dev` stages, approves and launches one app through the desktop's own code, without the desktop.
+`dohc-dev` stages, approves and launches each named app through the desktop's own code, without the desktop.
 Whoever runs the command approves the app by running it, so nothing asks again.
 That approval lives in a private temporary folder. Its Collections start empty, or with the records a [private copy](../how-to/build-with-agents.md#let-an-agent-work-on-a-copy) already holds in its own folder. It never reaches a workspace, its records or its approvals.
 
 - The launch server listens on `127.0.0.1` and checks the exact `Host` and `Origin`, as for any local app.
+- With `--with`, two apps share a temporary store. Each gets a separate approval, operation binding, loopback origin and link secret. Neither page can reach the internet. Restarting replaces both builds and the store.
 - The link's secret lasts until the command stops, so an open page can load each new build. Anyone who gets the link on that computer can use the app until then.
 - The page can't reach the network unless the command has `--allow-network`. With it, an app whose source seems to hold a secret key is refused, and so is one that would start with a private copy's records.
 - An app that calls outside services is refused. Sign-in, agent messages and the work summary are off.
