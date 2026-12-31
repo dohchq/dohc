@@ -171,6 +171,8 @@ import { useSparks } from "./widgetSpark";
 import type { AgentLights } from "./agentLights";
 import { createAgentWatch } from "./agentWatch";
 import { CanvasFileIcon } from "./CanvasArtwork";
+import { CanvasFileSets, type FileSetView } from "./CanvasFileSets";
+import { applyLineUp, type FileSets } from "./fileSets";
 import { StartWithFiles, startingFile } from "./StartWithFiles";
 import { fileDetails, insideFolders } from "./fileScope";
 import { CanvasThread, CanvasThreadPicker, type ThreadDrafts } from "./CanvasThreads";
@@ -951,6 +953,17 @@ function Desk({
     records.find((r) => r.layout.id === prefs.current) ??
     records.find((r) => !settledSet.has(r.layout.id));
   const id = current?.layout.id;
+  // Older tabs unmount. Keep their picks, arrangements and reading position in
+  // this desk session only, outside the layout and pending creation record.
+  const [fileViews, setFileViews] = useState(
+    () => new Map<string, { epoch: number; view: FileSetView }>(),
+  );
+  const rememberFileView = useCallback(
+    (canvas: string, view: FileSetView) => {
+      setFileViews((all) => new Map(all).set(canvas, { epoch: runtime.versionEpoch, view }));
+    },
+    [runtime.versionEpoch],
+  );
   const lookingAtSettled = !!id && settledSet.has(id);
   const t3 = useWorkspaceQuery(session, {
     key: "t3-code-available",
@@ -2425,8 +2438,15 @@ function Desk({
     source,
     cards,
     paths,
+    sets,
     round,
-  }: { source?: Layout; cards?: Card[]; paths?: readonly string[]; round?: Round } = {}) {
+  }: {
+    source?: Layout;
+    cards?: Card[];
+    paths?: readonly string[];
+    sets?: FileSets;
+    round?: Round;
+  } = {}) {
     if (
       round &&
       (!canStartRound ||
@@ -2496,6 +2516,7 @@ function Desk({
       creatingPlan.current = null;
       setPending(undefined);
       insert(result);
+      if (paths) rememberFileView(plan.id, { picked: sets });
       copyAppearance(creation);
       if (creation.remaining) {
         const count = creation.remaining;
@@ -3816,7 +3837,12 @@ function Desk({
   const layerDeskRef = useRef<LayerDeskBridge>(layerDesk);
   layerDeskRef.current = layerDesk;
   const undoKey = useEffectEvent((command: EditHistoryCommand) => {
-    if (!id || !canvasHears(document.activeElement) || sheet || expanded || drawing) return false;
+    if (!id || sheet || expanded || drawing) return false;
+    if (
+      !canvasHears(document.activeElement) &&
+      !document.activeElement?.closest(".cv-file-sets, .cv-set-slot")
+    )
+      return false;
     if (hasBlockingModal() || stage.current?.moving() || isTypingAhead()) return false;
     return undo.run(id, command === "undo" ? "before" : "after");
   });
@@ -3949,6 +3975,7 @@ function Desk({
       <PendingSendNotices />
       {visited.map((record) => {
         const canvas = record.layout.id;
+        const fileView = fileViews.get(canvas);
         const visible = canvas === id;
         const warmHere = visible || warmCanvases.includes(canvas) || unsavedInk.includes(canvas);
         const inkHere = filePaths.has(inkPath(canvasFolder(canvas)));
@@ -3989,6 +4016,8 @@ function Desk({
             pendingPlanMatches={pendingPlan?.id === canvas}
             canCreate={visible && !creating && !pendingPlan}
             offerFiles={visible && starterFiles.length > 0}
+            fileView={fileView?.epoch === runtime.versionEpoch ? fileView.view : undefined}
+            rememberFileView={rememberFileView}
             focusRoomHere={visible && focusRoom === canvas}
             roomFocusHere={visible && roomFocus?.canvasId === canvas ? roomFocus : null}
             questionHere={visible && questionFocus?.canvas === canvas ? questionFocus : null}
@@ -4303,10 +4332,13 @@ function Desk({
               <StartWithFiles
                 files={starterFiles}
                 titles={canvasTitles}
-                start={(paths) => {
+                offerSets={!workspace.sync && isMain(versionId) && (!current || canAskFor(current))}
+                start={(paths, sets) => {
                   close();
-                  if (ctx) ctx.open(paths.map((path) => ({ kind: "file", path })));
-                  else void create({ paths });
+                  if (ctx && id) {
+                    rememberFileView(id, { picked: sets });
+                    ctx.open(paths.map((path) => ({ kind: "file", path })));
+                  } else void create({ paths, sets });
                 }}
               />
             </Panel>
@@ -4962,6 +4994,8 @@ type CanvasLayerProps = {
   pendingPlanMatches: boolean;
   canCreate: boolean;
   offerFiles: boolean;
+  fileView?: FileSetView;
+  rememberFileView: (canvas: string, view: FileSetView) => void;
   focusRoomHere: boolean;
   roomFocusHere: { canvasId: string; threadId?: string; messageId?: string } | null;
   questionHere: QuestionFocus | null;
@@ -5023,6 +5057,8 @@ const CanvasLayer = memo(function CanvasLayer({
   pendingPlanMatches,
   canCreate,
   offerFiles,
+  fileView,
+  rememberFileView,
   focusRoomHere,
   roomFocusHere,
   questionHere,
@@ -6058,6 +6094,53 @@ const CanvasLayer = memo(function CanvasLayer({
           />
         </QuestionGuide>
       </AgentLightsContext>
+      {canAsk &&
+        canLink &&
+        isMain(versionId) &&
+        !openVersion &&
+        !storyHere &&
+        !inkHere &&
+        !localThreads?.length &&
+        updateSlot &&
+        stageRef &&
+        cards.length === record.layout.cards.length && (
+          <CanvasFileSets
+            key={`sets:${toolKey}`}
+            suppressed={
+              !toolsHere ||
+              sheetOpenHere ||
+              !!tool ||
+              threadsError ||
+              threadsPending ||
+              lookupError ||
+              cards.some((card) => lookupUnread?.has(card.reference))
+            }
+            view={fileView}
+            remember={(view) => rememberFileView(canvas, view)}
+            layout={record.layout}
+            root={root}
+            sources={resolved}
+            slot={updateSlot}
+            stage={stageRef}
+            ctx={contextForCard}
+            deletedFolders={deletedFolders}
+            arrange={(plan) => {
+              const stage = stageRef.current;
+              if (!stage || stage.moving()) return false;
+              const d = deskRef.current;
+              const { changed, step } = flushSync(() =>
+                d.change(canvas, (now) => applyLineUp(now, record.layout, plan), {
+                  view: d.position.current,
+                }),
+              );
+              if (!changed) return false;
+              stageRef.current?.fit();
+              stageRef.current?.focusStage();
+              d.announce("Lined up the widgets. Files stayed in their folders.", canvas, step);
+              return true;
+            }}
+          />
+        )}
       {visible && threadsError && (
         <button
           className="cv-btn cv-thread-retry"
