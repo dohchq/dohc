@@ -163,3 +163,129 @@ test("@canvas-examples a private follow-up stays off the ballot when a plan chan
     expect(await guest.text("body")).not.toContain("Pack the birthday present");
   });
 });
+
+test("@canvas-examples another canvas recovers the on-time rehearsal and its crew note", async () => {
+  await tryExample("rehearsal", "app", async (desktop) => {
+    const show = await openApp(desktop, "rehearsal/app");
+    await expect.poll(() => show.text(".jump")).toContain("Jump to decision");
+    await show.click(".jump");
+    await show.click('[aria-label="Wait it out"]');
+    await expect.poll(() => show.text(".summary strong")).toContain("19:55 · 10 min over");
+    await show.click(".direction > .secondary");
+    await show.click('[aria-label="Bring forward Shadow ballet"]');
+    await expect.poll(() => show.text(".comparison strong")).toBe("10 min shorter");
+    await show.click(".controls > .secondary");
+    const note = "Have the paper boats ready before the story.";
+    // The first input on this desk is the playhead. Only edit the open take note.
+    await show.fill('dialog[open] input[type="text"]', note);
+    await show.click("dialog[open] .primary");
+    await expect.poll(() => show.text(".controls > .secondary")).toBe("Kept #1");
+
+    await createCanvas(desktop.page);
+    const widget = await placeCanvasApp(desktop.page, "rehearsal/app");
+    const view = widget.getByTestId("app-view-webview");
+    const crew = appFrame(view, desktop.app);
+    await expect.poll(() => crew.text("header .secondary")).toBe("Kept takes");
+    await crew.click("header .secondary");
+    const saved = 'dialog[open] [aria-label="Open take 1"]';
+    await expect.poll(() => crew.text(saved)).toBe("Open");
+    await crew.click(saved);
+    await expect.poll(() => crew.text(".summary strong")).toBe("Finish 19:45 · On time");
+    await crew.click(".controls > .quiet");
+    const sheet = await runInApp(
+      desktop.app,
+      view,
+      `document.querySelector('dialog[open] textarea[aria-label="Cue sheet"]').value`,
+    );
+    expect(sheet).toContain(note);
+    expect(sheet).toContain("18:57–19:07  Bring forward · Shadow ballet");
+    expect(sheet).toContain("19:11–19:19  Resume · Keeper’s tale");
+  });
+});
+
+test("@canvas-examples a friend adds their own passage to a pocket book without the original archive", async () => {
+  await tryExample("second-look", "app", async (desktop) => {
+    const press = await openApp(desktop, "second-look/app", false);
+    const paste = async (text: string) => {
+      await press.click("#pasteButton");
+      await press.fill("#paste", text);
+      await press.click("#make");
+    };
+    const edition = async () => {
+      await press.click("#finish");
+      return String(
+        await runInApp(desktop.app, press.view, 'document.querySelector("#output").value'),
+      );
+    };
+    await expect.poll(() => press.text("#example .stack svg:last-child")).toContain("Crossings");
+    await paste(
+      "## 2025-02-04\nA lantern came back over the hill.\nPrivate address.\n## 2024-11-18\nWe lit a lantern.",
+    );
+    await press.click('#cuts button[aria-label*="lantern"]');
+    const first = await edition();
+    expect(first).toContain("We lit a lantern.");
+    expect(first).toContain("A lantern came back over the hill.");
+    expect(first).not.toContain("Private address");
+
+    await press.click("#edit");
+    await press.click("#new");
+    await paste(first);
+    await expect.poll(() => press.text("#origin")).toContain("Reopened edition");
+    await press.click("#add");
+    await paste("# 2026-01-03\nI could see it from the boat.\nKeep this line private.");
+    await press.click("#swap");
+    await press.click("#results button");
+    const reply = await edition();
+    expect(reply).toContain(first.trim());
+    expect(reply).toContain("## 03 · 2026-01-03");
+    expect(reply).toContain("I could see it from the boat.");
+    expect(reply).not.toContain("Keep this line private");
+  });
+});
+
+test("@canvas-examples a third hand unlocks a screening and stepping back reopens it", async () => {
+  await tryExample("when-we-can", "host", async (desktop) => {
+    const host = await openApp(desktop, "when-we-can/host");
+    await expect.poll(() => host.text(".actions .primary:enabled")).toBe("Open invitation");
+    await host.click(".actions .primary");
+    await expect.poll(() => host.text(".row h2")).toBe("3 more hands");
+    const guest = await openApp(desktop, "when-we-can/guest", false);
+    async function offer(name: string, jobs: number[]) {
+      await expect.poll(() => guest.text(".response:enabled legend")).toBe("What could you do?");
+      for (const job of jobs) await guest.click(`.choice:nth-child(${job}) input`);
+      await runInApp(
+        desktop.app,
+        guest.view,
+        `{
+          const field = document.querySelector(".name input");
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, ${JSON.stringify(name)});
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        }`,
+      );
+      await expect.poll(() => guest.text(".primary:enabled")).toBe("Count me in if we can");
+      await guest.click(".primary");
+      await expect.poll(() => guest.text(".local .quiet:enabled")).toBe("Pass the device");
+    }
+    await offer("Bo", [1, 2]);
+    await guest.click(".local .quiet");
+    await offer("Kai", [2, 3]);
+    await guest.click(".local .quiet");
+    await host.click(".bar button");
+    await expect.poll(() => host.text(".flow")).toContain("Every job would fit.");
+    expect(await host.text(".flow")).toContain("Bo could switch to Hang a sheet");
+    expect(await host.text(".flow")).toContain("Kai could switch to Make popcorn");
+
+    await offer("Jo", [1]);
+    await host.click(".bar button");
+    await expect.poll(() => host.text(".confirm:enabled")).toBe("Confirm these jobs");
+    await host.click(".confirm");
+    await expect.poll(() => host.text(".row h2")).toBe("It’s on!");
+    await guest.click(".refresh");
+    await expect.poll(() => guest.text(".receipt h2")).toBe("Bring a projector");
+    expect(await guest.text("body")).not.toContain("Kai");
+    await guest.click(".receipt .quiet");
+    await expect.poll(() => guest.text(".status strong")).toBe("One more hand");
+    await host.click(".bar button");
+    await expect.poll(() => host.text(".notice")).toContain("All assignments are on hold");
+  });
+});

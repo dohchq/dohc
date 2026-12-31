@@ -18,21 +18,55 @@ export const pier = {
   at: 18 * 60 + 57,
   minutes: 14,
   cues: [
-    { name: "Light the pier", minutes: 6, cover: true, note: "Ushers lead the audience down the jetty." },
-    { name: "Keeper’s tale", minutes: 14, cover: false, note: "Mara marks her page if the engines drown her out." },
-    { name: "Shadow ballet", minutes: 10, cover: true, note: "Backlight the paper boats. Dancers follow the lamp." },
-    { name: "Harbour choir", minutes: 17, cover: false, note: "Two taps from Mara, then voices from the balcony." },
-    { name: "Lantern parade", minutes: 9, cover: true, note: "House lights up. Lead everyone back to shore." },
+    {
+      name: "Light the pier",
+      minutes: 6,
+      cover: true,
+      note: "Ushers lead the audience down the jetty.",
+    },
+    {
+      name: "Keeper’s tale",
+      minutes: 14,
+      cover: false,
+      note: "Mara marks her page if the engines drown her out.",
+    },
+    {
+      name: "Shadow ballet",
+      minutes: 10,
+      cover: true,
+      note: "Backlight the paper boats. Dancers follow the lamp.",
+    },
+    {
+      name: "Harbour choir",
+      minutes: 17,
+      cover: false,
+      note: "Two taps from Mara, then voices from the balcony.",
+    },
+    {
+      name: "Lantern parade",
+      minutes: 9,
+      cover: true,
+      note: "House lights up. Lead everyone back to shore.",
+    },
   ],
 };
 
 // Blank shows accept a pasted running order. Only a trailing duration with a
 // unit counts, so titles like "Act 2" survive.
 export function parseCues(text) {
-  return text.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
-    const match = line.match(/^(.+?)\s+(\d+)\s*(?:m|min|minutes?)$/i);
-    return { name: match ? match[1].trim() : line, minutes: match ? Number(match[2]) : 10, cover: false, note: "" };
-  });
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const match = line.match(/^(.+?)\s+(\d+)\s*(?:m|min|minutes?)$/i);
+      return {
+        name: match ? match[1].trim() : line,
+        minutes: match ? Number(match[2]) : 10,
+        cover: false,
+        note: "",
+      };
+    });
 }
 
 // Shade every possible minute when simply waiting would miss the deadline.
@@ -89,18 +123,34 @@ export function run({ plan, choice }) {
     }
     play(index, left, left === cue.minutes ? "play" : "resume");
   }
-  if (choice != null && (!fork || (choice !== "wait" && choice !== "cut" && !fork.covers.includes(choice)))) {
+  if (
+    choice != null &&
+    (!fork || (choice !== "wait" && choice !== "cut" && !fork.covers.includes(choice)))
+  ) {
     throw new Error("This response is unavailable.");
   }
-  const waited = parts.reduce((n, part) => n + (part.kind === "wait" ? part.end - part.start : 0), 0);
+  const waited = parts.reduce(
+    (n, part) => n + (part.kind === "wait" ? part.end - part.start : 0),
+    0,
+  );
   const pending = !!fork && choice == null;
-  return { plan, parts, choice, fork, waited, pending, finish: time, stop: pending ? fork.time : time };
+  return {
+    plan,
+    parts,
+    choice,
+    fork,
+    waited,
+    pending,
+    finish: time,
+    stop: pending ? fork.time : time,
+  };
 }
 
 export function call(score, part) {
   if (!part) return "Finished";
   if (part.kind === "wait") return "Hold · " + score.plan.hold;
-  const lead = part.kind === "cover" ? "Bring forward · " : part.kind === "resume" ? "Resume · " : "";
+  const lead =
+    part.kind === "cover" ? "Bring forward · " : part.kind === "resume" ? "Resume · " : "";
   return lead + score.plan.cues[part.index].name;
 }
 
@@ -121,7 +171,9 @@ export function sheet(score, ghost, note) {
   const lines = [
     `${plan.name} — rehearsal only`,
     `Start ${clock(plan.start)} · Finish by ${clock(plan.limit)}`,
-    plan.minutes ? `Possible hold · ${plan.hold} (${clock(plan.at)}–${clock(plan.at + plan.minutes)}). Only cover cues can run.` : "No hold scheduled.",
+    plan.minutes
+      ? `Possible hold · ${plan.hold} (${clock(plan.at)}–${clock(plan.at + plan.minutes)}). Only cover cues can run.`
+      : "No hold scheduled.",
     "",
   ];
   if (note) lines.push("Take note · " + note, "");
@@ -134,8 +186,11 @@ export function sheet(score, ghost, note) {
   }
   lines.push(`${clock(finish)}  Finish · ${margin(plan.limit - finish)}`);
   if (ghost) {
-    lines.push("", `Compared with ${ghost.plan.name} · ${decision(ghost)}`,
-      `Finish ${clock(ghost.finish)} · ${margin(ghost.plan.limit - ghost.finish)}`);
+    lines.push(
+      "",
+      `Compared with ${ghost.plan.name} · ${decision(ghost)}`,
+      `Finish ${clock(ghost.finish)} · ${margin(ghost.plan.limit - ghost.finish)}`,
+    );
   }
   return lines.join("\n");
 }

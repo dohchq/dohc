@@ -25,7 +25,7 @@ function* pieces(text) {
     return;
   }
   const letters = chars(text);
-  for (let start = 0; start < letters.length; ) {
+  for (let start = 0; start < letters.length;) {
     let end = Math.min(letters.length, start + limits.text);
     if (end < letters.length) {
       for (let i = end; i > start + limits.text / 2; i--) {
@@ -116,11 +116,13 @@ function* readNote({ name, text }) {
 }
 
 const skip = new Set(
-  ("about after again also always another around back been before both came come could down each " +
+  (
+    "about after again also always another around back been before both came come could down each " +
     "even every first from going good have here into just last like made make many more most much " +
     "never once only other over really said same some still such than that their them then there " +
     "these they this those through time today very want well went were what when where which while " +
-    "will with would your").split(" "),
+    "will with would your"
+  ).split(" "),
 );
 const lower = (s) => s.normalize("NFC").toLowerCase();
 
@@ -185,8 +187,9 @@ export function select(hits) {
   function spread(rows, count) {
     if (rows.length <= count) return rows;
     if (count === 1) return [rows[Math.floor(rows.length / 2)]];
-    return Array.from({ length: count }, (_, i) =>
-      rows[Math.round((i * (rows.length - 1)) / (count - 1))],
+    return Array.from(
+      { length: count },
+      (_, i) => rows[Math.round((i * (rows.length - 1)) / (count - 1))],
     );
   }
   const days = new Map();
@@ -233,7 +236,10 @@ export function markdown(book) {
 // Accept only a complete edition. A partial match must not quietly throw
 // away the rest of someone's ordinary journal when they paste it.
 export function reopen(text) {
-  const lines = text.trim().split(/\r?\n/).filter((s) => s.trim());
+  const lines = text
+    .trim()
+    .split(/\r?\n/)
+    .filter((s) => s.trim());
   const ink = inks.find((name) => lines[1] === `*Second Look · ${name}*`);
   if (!ink || !lines[0]?.startsWith("# ")) return null;
   const title = unquote(lines[0].slice(2));

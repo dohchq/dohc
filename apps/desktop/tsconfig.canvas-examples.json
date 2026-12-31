@@ -13,6 +13,7 @@
     "../../examples/trip/trip-planner/*",
     "../../examples/print-shop/sales-dashboard/*",
     "../../examples/wayfarer/**/*.ts",
-    "../../examples/wayfarer/**/*.tsx"
+    "../../examples/wayfarer/**/*.tsx",
+    "../../examples/when-we-can/**/*.tsx"
   ]
 }

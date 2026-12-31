@@ -62,13 +62,17 @@ function field(label, node) {
 }
 
 function accept(label, controls, save) {
-  return button(label, () => {
-    for (const control of controls) {
-      if (control.type === "text") control.value = control.value.trim();
-      if (!control.reportValidity()) return;
-    }
-    save();
-  }, "primary");
+  return button(
+    label,
+    () => {
+      for (const control of controls) {
+        if (control.type === "text") control.value = control.value.trim();
+        if (!control.reportValidity()) return;
+      }
+      save();
+    },
+    "primary",
+  );
 }
 
 function minutes(node) {
@@ -108,19 +112,33 @@ export function showEditor(plan, apply, focusRule = false) {
   const update = () => {
     const next = draft();
     const bad = next.cues.find((c) => c.minutes < 1 || c.minutes > 1440);
-    order.setCustomValidity(bad ? `Each cue takes 1–1440 minutes. ${bad.name} has ${bad.minutes}.` : "");
+    order.setCustomValidity(
+      bad ? `Each cue takes 1–1440 minutes. ${bad.name} has ${bad.minutes}.` : "",
+    );
     preview.textContent = "";
-    if (!next.cues.length || !order.validity.valid || fields.slice(1).some((n) => !n.validity.valid)) return;
+    if (
+      !next.cues.length ||
+      !order.validity.valid ||
+      fields.slice(1).some((n) => !n.validity.valid)
+    )
+      return;
     const result = run({ plan: next });
     preview.textContent = `${result.pending ? "If you wait" : "Finish"} · ${clock(result.finish)} · ${margin(next.limit - result.finish)}`;
   };
-  box.body.append(field("Show title", name), el("div", "pair", field("Start", start), field("Finish by", limit)));
+  box.body.append(
+    field("Show title", name),
+    el("div", "pair", field("Start", start), field("Finish by", limit)),
+  );
   if (!plan) {
     // Follow a new start until the user sets a specific end or hold.
     let followLimit = true;
     let followHold = true;
-    limit.oninput = () => { followLimit = false; };
-    at.oninput = () => { followHold = false; };
+    limit.oninput = () => {
+      followLimit = false;
+    };
+    at.oninput = () => {
+      followHold = false;
+    };
     start.oninput = () => {
       if (!start.value) return;
       if (followLimit) limit.value = clock((minutes(start) + 60) % 1440);
@@ -128,13 +146,23 @@ export function showEditor(plan, apply, focusRule = false) {
     };
     order.required = true;
     fields.push(order);
-    box.body.append(field("Paste or type one cue per line", order),
-      el("small", null, "Add minutes like 5m, or leave them off for 10 minutes. You can edit each cue later."));
+    box.body.append(
+      field("Paste or type one cue per line", order),
+      el(
+        "small",
+        null,
+        "Add minutes like 5m, or leave them off for 10 minutes. You can edit each cue later.",
+      ),
+    );
   }
   box.body.append(
     field("What might interrupt you?", hold),
     el("div", "pair", field("Hold starts", at), field("Minutes on hold", duration)),
-    el("small", null, "Only cover cues can run during a hold. Use 0 to turn it off. Earlier clock times roll into the next day."),
+    el(
+      "small",
+      null,
+      "Only cover cues can run during a hold. Use 0 to turn it off. Earlier clock times roll into the next day.",
+    ),
     preview,
     accept(plan ? "Apply changes" : "Start rehearsing", fields, () => {
       if (!draft().cues.length) {
@@ -176,11 +204,17 @@ export function cueEditor(plan, index, apply) {
     el("div", "pair", field("Minutes", duration), field("Position", position)),
     el("label", "check", cover, "Can cover a hold"),
     field("Call for the crew (optional)", note),
-    el("div", "row",
+    el(
+      "div",
+      "row",
       cue && others.length ? button("Remove cue", () => save(others), "quiet danger") : null,
       accept(cue ? "Apply cue" : "Add cue", [name, duration], () => {
-        others.splice(Number(position.value), 0, { name: name.value, minutes: Number(duration.value),
-          cover: cover.checked, note: note.value.trim() });
+        others.splice(Number(position.value), 0, {
+          name: name.value,
+          minutes: Number(duration.value),
+          cover: cover.checked,
+          note: note.value.trim(),
+        });
         save(others);
       }),
     ),
@@ -194,17 +228,21 @@ export function handoff(store, score, ghost, note) {
   text.rows = 14;
   text.value = sheet(score, ghost, note);
   text.setAttribute("aria-label", "Cue sheet");
-  const copy = button("Copy cue sheet", async () => {
-    try {
-      await store.copy(text.value);
-      copy.textContent = "Copied";
-      error.textContent = "";
-    } catch {
-      text.focus();
-      text.select();
-      error.textContent = "Copy is unavailable here. Copy the selected text manually.";
-    }
-  }, "primary");
+  const copy = button(
+    "Copy cue sheet",
+    async () => {
+      try {
+        await store.copy(text.value);
+        copy.textContent = "Copied";
+        error.textContent = "";
+      } catch {
+        text.focus();
+        text.select();
+        error.textContent = "Copy is unavailable here. Copy the selected text manually.";
+      }
+    },
+    "primary",
+  );
   body.append(text, copy);
 }
 
@@ -213,28 +251,54 @@ export function keepTake(store, score, onSaved) {
   const summary = `${clock(score.finish)} · ${decision(score)}`;
   const note = input("text", summary);
   let key = store.key();
-  note.oninput = () => { key = store.key(); };
+  note.oninput = () => {
+    key = store.key();
+  };
   const save = accept("Save to kept takes", [note], async () => {
     save.disabled = note.disabled = true;
     box.error.textContent = "";
     try {
-      const { id } = await store.keep({ plan: score.plan, choice: score.choice ?? null, note: note.value }, key);
+      const { id } = await store.keep(
+        { plan: score.plan, choice: score.choice ?? null, note: note.value },
+        key,
+      );
       if (!box.dialog.open) return;
       box.close();
       onSaved(id, note.value);
     } catch (e) {
-      box.error.textContent = e.refusal?.message ?? "Save unconfirmed. Retry here or check Kept takes before saving again.";
+      box.error.textContent =
+        e.refusal?.message ??
+        "Save unconfirmed. Retry here or check Kept takes before saving again.";
       save.disabled = note.disabled = false;
     }
   });
-  box.body.append(field("Take note", note), el("small", null, "This note goes on the cue sheet. The new take keeps your plan and decision without the ghost."), save);
+  box.body.append(
+    field("Take note", note),
+    el(
+      "small",
+      null,
+      "This note goes on the cue sheet. The new take keeps your plan and decision without the ghost.",
+    ),
+    save,
+  );
 }
 
 export function shelf(store, open, demo) {
   const box = panel("Kept takes");
   const list = el("div", "shelf");
   const more = button("Load more", () => load(), "quiet");
-  box.body.append(list, more, button("Open pier example", () => { box.close(); demo(); }, "secondary"));
+  box.body.append(
+    list,
+    more,
+    button(
+      "Open pier example",
+      () => {
+        box.close();
+        demo();
+      },
+      "secondary",
+    ),
+  );
   let before;
   async function read(input, done) {
     box.error.textContent = "";
@@ -259,14 +323,24 @@ export function shelf(store, open, demo) {
   }
   function load() {
     return read(before ? { before } : {}, ({ rows, more: hasMore }) => {
-      if (!before && !rows.length) list.append(el("p", null, "Your first saved plan or take will appear here."));
+      if (!before && !rows.length)
+        list.append(el("p", null, "Your first saved plan or take will appear here."));
       for (const row of rows) {
         before = row.id;
-        list.append(el("div", "saved",
-          el("div", null, el("strong", null, `#${row.id} · ${row.name}`), el("small", null, row.note)),
-          button("Open", () => pick(row.id, false), "secondary", `Open take ${row.id}`),
-          button("Ghost", () => pick(row.id, true), "quiet", `Compare with take ${row.id}`),
-        ));
+        list.append(
+          el(
+            "div",
+            "saved",
+            el(
+              "div",
+              null,
+              el("strong", null, `#${row.id} · ${row.name}`),
+              el("small", null, row.note),
+            ),
+            button("Open", () => pick(row.id, false), "secondary", `Open take ${row.id}`),
+            button("Ghost", () => pick(row.id, true), "quiet", `Compare with take ${row.id}`),
+          ),
+        );
       }
       more.hidden = !hasMore;
     });

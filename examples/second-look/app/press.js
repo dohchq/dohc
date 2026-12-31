@@ -45,7 +45,11 @@ Before I saw the ferry I heard the bell.`,
 };
 
 const sample = archive([example]);
-const preview = { ...firstEdition(sample), title: "Crossings", dedication: "For the early risers." };
+const preview = {
+  ...firstEdition(sample),
+  title: "Crossings",
+  dedication: "For the early risers.",
+};
 for (const i of [3, 1, 0]) el("example").firstElementChild.append(renderPage(preview, i));
 
 let data;
@@ -160,8 +164,12 @@ async function load(files, paste = "") {
   el("importStatus").textContent = "Reading notes…";
   try {
     const bad = files.find((file) => !/\.(md|markdown|txt)$/i.test(file.name));
-    if (bad) throw Error(`${bad.name} isn’t a .md, .markdown or .txt file. Choose text files only.`);
-    const bytes = files.reduce((sum, file) => sum + file.size, new TextEncoder().encode(paste).length);
+    if (bad)
+      throw Error(`${bad.name} isn’t a .md, .markdown or .txt file. Choose text files only.`);
+    const bytes = files.reduce(
+      (sum, file) => sum + file.size,
+      new TextEncoder().encode(paste).length,
+    );
     const maxBytes = 16 * 1024 * 1024;
     if (bytes > maxBytes) {
       throw Error(`Selected ${bytes} bytes. Choose up to ${maxBytes} bytes of notes at once.`);
@@ -180,17 +188,27 @@ async function load(files, paste = "") {
     const edition = notes.length === 1 && reopen(notes[0].text);
     if (edition) {
       if (adding) throw Error("That’s another book. Choose notes to add to this one.");
-      openBook({ passages: [], topics: [] }, edition, "Reopened edition · The original notes stay with the maker.");
+      openBook(
+        { passages: [], topics: [] },
+        edition,
+        "Reopened edition · The original notes stay with the maker.",
+      );
       return;
     }
     const source = archive(notes);
     const n = source.passages.length;
     if (!n) throw Error("No passages found. Try notes with text below the headings.");
     if (adding) {
-      openBook(source, book, "Your notes are ready. Pick a passage for this page or choose another.");
+      openBook(
+        source,
+        book,
+        "Your notes are ready. Pick a passage for this page or choose another.",
+      );
       return;
     }
-    const hint = source.topics.length ? "Choose a word to remake the book." : "Choose a page to edit.";
+    const hint = source.topics.length
+      ? "Choose a word to remake the book."
+      : "Choose a page to edit.";
     openBook(source, firstEdition(source), `${n} passage${n === 1 ? "" : "s"} · ${hint}`);
   } catch (error) {
     el("warning").textContent = error.message;
@@ -213,7 +231,11 @@ function cut(hits, term) {
   const pages = select(hits);
   const patch = { pages };
   if (term) patch.title = term;
-  change(patch, 1, `New selection from ${hits.length} passages. Undo to return to the previous book.`);
+  change(
+    patch,
+    1,
+    `New selection from ${hits.length} passages. Undo to return to the previous book.`,
+  );
 }
 
 on("undo", () => {
@@ -261,7 +283,10 @@ function draw() {
     tile.replaceChildren(renderPage(proof, i, scenery));
     tile.classList.toggle("pair", Math.floor(active / 2) === Math.floor(i / 2));
     tile.setAttribute("aria-pressed", String(i === active));
-    tile.setAttribute("aria-label", [label(i), date, text || "Illustration"].filter(Boolean).join(", "));
+    tile.setAttribute(
+      "aria-label",
+      [label(i), date, text || "Illustration"].filter(Boolean).join(", "),
+    );
   });
   const count = chars(tidy(content(active))).length;
   const max = limits[field(active)];
@@ -269,7 +294,9 @@ function draw() {
   el("writing").setAttribute("aria-invalid", String(problem));
   el("count").classList.toggle("problem", problem);
   el("count").textContent =
-    active === 0 && !count ? "Give your book a title." : `${count} / ${max} characters${count > max ? " · Shorten to fit" : ""}`;
+    active === 0 && !count
+      ? "Give your book a title."
+      : `${count} / ${max} characters${count > max ? " · Shorten to fit" : ""}`;
   el("clear").disabled = !content(active) && !book.pages[active - 1]?.source;
 }
 
@@ -421,7 +448,8 @@ on("edit", () => screen("studio", "pageHeading"));
 on("copy", async () => {
   try {
     await copyText(el("output").value);
-    el("copyStatus").textContent = "Copied. Paste into a page to keep it, or into Second Look to edit.";
+    el("copyStatus").textContent =
+      "Copied. Paste into a page to keep it, or into Second Look to edit.";
   } catch {
     el("copyStatus").textContent = "Copy was unavailable. Copy the selected text below manually.";
     el("output").focus();

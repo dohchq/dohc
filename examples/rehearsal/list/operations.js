@@ -31,8 +31,13 @@ function keep(ctx, input) {
     !number(plan.minutes, 0, 1440) ||
     !Array.isArray(plan.cues) ||
     !plan.cues.length ||
-    plan.cues.some((c) => !text(c?.name) || !number(c.minutes, 1, 1440) ||
-      typeof c.cover !== "boolean" || (c.note !== "" && !text(c.note)))
+    plan.cues.some(
+      (c) =>
+        !text(c?.name) ||
+        !number(c.minutes, 1, 1440) ||
+        typeof c.cover !== "boolean" ||
+        (c.note !== "" && !text(c.note)),
+    )
   )
     ctx.refuse("invalid_show", "Check the show, times and cues.");
   if (choice !== null) {
@@ -43,14 +48,21 @@ function keep(ctx, input) {
       start = end;
       return hit;
     });
-    if (!plan.minutes || index < 0 ||
-      (choice !== "wait" && choice !== "cut" &&
-        !(number(choice, index + 1, plan.cues.length - 1) && plan.cues[choice].cover)))
+    if (
+      !plan.minutes ||
+      index < 0 ||
+      (choice !== "wait" &&
+        choice !== "cut" &&
+        !(number(choice, index + 1, plan.cues.length - 1) && plan.cues[choice].cover))
+    )
       ctx.refuse("invalid_choice", "Choose a response to this hold.");
   }
   const [{ id }] = ctx.db.query("SELECT COALESCE(MAX(id), 0) + 1 AS id FROM takes");
   ctx.db.execute("INSERT INTO takes(id, name, note, score) VALUES(?, ?, ?, ?)", [
-    id, plan.name, note, JSON.stringify({ plan, choice }),
+    id,
+    plan.name,
+    note,
+    JSON.stringify({ plan, choice }),
   ]);
   return { id };
 }

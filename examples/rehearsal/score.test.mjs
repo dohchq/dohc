@@ -11,15 +11,18 @@ test("the ferry splits the story, and a moved cue runs once without rewriting th
   assert.equal(before.finish - pier.limit, 10);
   assert.equal(other.finish, pier.limit);
   assert.equal(other.waited, 4);
-  assert.deepEqual(other.parts.map(({ index, kind, start, end }) => [index, kind, clock(start), clock(end)]), [
-    [0, "play", "18:45", "18:51"],
-    [1, "play", "18:51", "18:57"],
-    [2, "cover", "18:57", "19:07"],
-    [null, "wait", "19:07", "19:11"],
-    [1, "resume", "19:11", "19:19"],
-    [3, "play", "19:19", "19:36"],
-    [4, "play", "19:36", "19:45"],
-  ]);
+  assert.deepEqual(
+    other.parts.map(({ index, kind, start, end }) => [index, kind, clock(start), clock(end)]),
+    [
+      [0, "play", "18:45", "18:51"],
+      [1, "play", "18:51", "18:57"],
+      [2, "cover", "18:57", "19:07"],
+      [null, "wait", "19:07", "19:11"],
+      [1, "resume", "19:11", "19:19"],
+      [3, "play", "19:19", "19:36"],
+      [4, "play", "19:36", "19:45"],
+    ],
+  );
   assert.deepEqual(run({ plan: structuredClone(pier), choice: "wait" }), before);
   assert.match(sheet(other, before), /19:11–19:19  Resume · Keeper’s tale/);
   assert.match(sheet(other, before), /19:55 · 10 min over/);
@@ -35,7 +38,10 @@ test("pressure uses half-open intervals, ignores cover work and changes with the
       const plan = { ...pier, at: pier.start + offset, minutes };
       const waiting = run({ plan });
       const { late } = holdMap(plan);
-      assert.equal(late.some(([start, end]) => start <= plan.at && plan.at < end), waiting.finish > plan.limit);
+      assert.equal(
+        late.some(([start, end]) => start <= plan.at && plan.at < end),
+        waiting.finish > plan.limit,
+      );
       for (const choice of waiting.fork ? ["wait", "cut", ...waiting.fork.covers] : [null]) {
         const score = run({ plan, choice });
         const played = plan.cues.map(() => 0);
@@ -65,7 +71,14 @@ test("pressure uses half-open intervals, ignores cover work and changes with the
 
 test("pasted cues retain numbers in names, and the crew sheet marks midnight", () => {
   const cues = parseCues("  Act 2  \r\n\nQ&A 15 min\nEncore 3m ");
-  assert.deepEqual(cues.map(({ name, minutes }) => [name, minutes]), [["Act 2", 10], ["Q&A", 15], ["Encore", 3]]);
+  assert.deepEqual(
+    cues.map(({ name, minutes }) => [name, minutes]),
+    [
+      ["Act 2", 10],
+      ["Q&A", 15],
+      ["Encore", 3],
+    ],
+  );
   const score = run({ plan: { ...pier, start: 1430, limit: 1460, at: 1440, minutes: 0, cues } });
   assert.ok(sheet(score).includes("00:00 +1–00:15 +1  Q&A"));
   assert.equal(score.finish, 1458);
@@ -76,7 +89,10 @@ const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 test("the owner-only binding keeps separate, pageable takes in SQLite and refuses invalid choices", (t) => {
   const binding = JSON.parse(source("./app/app.publish.json"));
   const collection = JSON.parse(source("./list/dataset.json"));
-  assert.deepEqual(binding.dataset.operations, collection.operations.map((o) => o.name));
+  assert.deepEqual(
+    binding.dataset.operations,
+    collection.operations.map((o) => o.name),
+  );
   assert.ok(collection.operations.every((o) => o.access === "owner"));
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
@@ -86,7 +102,9 @@ test("the owner-only binding keeps separate, pageable takes in SQLite and refuse
       query: (sql, args = []) => db.prepare(sql).all(...args),
       execute: (sql, args) => db.prepare(sql).run(...args),
     },
-    refuse: (code) => { throw new Error(code); },
+    refuse: (code) => {
+      throw new Error(code);
+    },
   };
   const { keep, takes } = runInNewContext(source("./list/operations.js") + "\noperations");
   const take = { plan: pier, choice: 2, note: "Use the boats." };

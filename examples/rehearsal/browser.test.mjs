@@ -9,7 +9,10 @@ import { pathToFileURL } from "node:url";
 // recursively and supply only the four host calls at its mount point.
 const read = (file) => readFileSync(join(import.meta.dirname, "app", file), "utf8");
 function inline(file) {
-  const source = read(file).replace(/from "\.\/(.*?)"/g, (_, name) => 'from "' + inline(name) + '"');
+  const source = read(file).replace(
+    /from "\.\/(.*?)"/g,
+    (_, name) => 'from "' + inline(name) + '"',
+  );
   return "data:text/javascript;base64," + Buffer.from(source).toString("base64");
 }
 
@@ -21,12 +24,15 @@ async function exercise(mount) {
     if (!condition) throw new Error(message);
   };
   const click = async (name) => {
-    const target = [...document.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") || b.textContent) === name);
+    const target = [...document.querySelectorAll("button")].find(
+      (b) => (b.getAttribute("aria-label") || b.textContent) === name,
+    );
     check(target && !target.disabled, "Unavailable button " + name);
     target.click();
     await new Promise((resolve) => setTimeout(resolve, 10));
   };
-  const has = (selector, value) => check(document.querySelector(selector)?.textContent.includes(value), "Expected " + value);
+  const has = (selector, value) =>
+    check(document.querySelector(selector)?.textContent.includes(value), "Expected " + value);
   const scrub = (value) => {
     const input = document.querySelector(".scrub");
     input.value = value;
@@ -43,8 +49,13 @@ async function exercise(mount) {
       check(key === attempt, "Retry changed the request key");
       return { id: 1 };
     },
-    read: async ({ id }) => id ? rows[id - 1] : { rows: rows.map((r, i) => ({ name: r.plan.name, note: r.note, id: i + 1 })) },
-    copy: async () => { throw new Error("Clipboard unavailable"); },
+    read: async ({ id }) =>
+      id
+        ? rows[id - 1]
+        : { rows: rows.map((r, i) => ({ name: r.plan.name, note: r.note, id: i + 1 })) },
+    copy: async () => {
+      throw new Error("Clipboard unavailable");
+    },
   });
   await click("Play tomorrow");
   await new Promise((resolve) => setTimeout(resolve, 2600));
@@ -111,18 +122,30 @@ async function exercise(mount) {
   await click("Copy cue sheet");
   const text = document.querySelector("dialog textarea");
   check(text.value.includes("Have the boats ready"), "Kept note missing from handoff");
-  check(text.selectionEnd === text.value.length && text.value.includes("Resume · Keeper’s tale"), "Select the handoff when copying fails");
+  check(
+    text.selectionEnd === text.value.length && text.value.includes("Resume · Keeper’s tale"),
+    "Select the handoff when copying fails",
+  );
   await click("Close");
-  check(document.documentElement.scrollWidth <= document.documentElement.clientWidth, "Horizontal overflow");
+  check(
+    document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+    "Horizontal overflow",
+  );
 }
 
-test("offline playback, branch, undo, editable running order, reopening and handoff", {
-  skip: !process.env.REHEARSAL_CHROMIUM && "Set REHEARSAL_CHROMIUM to a local Chromium executable",
-}, (t) => {
-  const temp = mkdtempSync(join(import.meta.dirname, ".browser-"));
-  t.after(() => rmSync(temp, { recursive: true, force: true, maxRetries: 3 }));
-  const page = join(temp, "offline.html");
-  writeFileSync(page, `<!doctype html><meta charset="utf-8">
+test(
+  "offline playback, branch, undo, editable running order, reopening and handoff",
+  {
+    skip:
+      !process.env.REHEARSAL_CHROMIUM && "Set REHEARSAL_CHROMIUM to a local Chromium executable",
+  },
+  (t) => {
+    const temp = mkdtempSync(join(import.meta.dirname, ".browser-"));
+    t.after(() => rmSync(temp, { recursive: true, force: true, maxRetries: 3 }));
+    const page = join(temp, "offline.html");
+    writeFileSync(
+      page,
+      `<!doctype html><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src data: 'unsafe-inline'; style-src 'unsafe-inline'">
     <style>${read("stage.css")}</style><div id="root"></div>
     <script type="module">
@@ -131,14 +154,25 @@ test("offline playback, branch, undo, editable running order, reopening and hand
         await (${exercise})(mount);
         document.body.textContent = "Rehearsal passed";
       } catch (error) { document.body.textContent = error.stack; }
-    </script>`);
-  for (const size of ["360,720", "960,760"]) {
-    const html = execFileSync(process.env.REHEARSAL_CHROMIUM, [
-      "--headless", "--no-first-run", "--disable-background-networking",
-      "--user-data-dir=" + join(temp, "profile"), "--window-size=" + size,
-      "--virtual-time-budget=6000", "--dump-dom", pathToFileURL(page).href,
-    ], { encoding: "utf8", timeout: 20000, windowsHide: true });
-    const result = html.split("<body>")[1]?.split("</body>")[0];
-    assert.equal(result?.slice(0, 500), "Rehearsal passed", size + " " + result?.slice(0, 500));
-  }
-});
+    </script>`,
+    );
+    for (const size of ["360,720", "960,760"]) {
+      const html = execFileSync(
+        process.env.REHEARSAL_CHROMIUM,
+        [
+          "--headless",
+          "--no-first-run",
+          "--disable-background-networking",
+          "--user-data-dir=" + join(temp, "profile"),
+          "--window-size=" + size,
+          "--virtual-time-budget=6000",
+          "--dump-dom",
+          pathToFileURL(page).href,
+        ],
+        { encoding: "utf8", timeout: 20000, windowsHide: true },
+      );
+      const result = html.split("<body>")[1]?.split("</body>")[0];
+      assert.equal(result?.slice(0, 500), "Rehearsal passed", size + " " + result?.slice(0, 500));
+    }
+  },
+);

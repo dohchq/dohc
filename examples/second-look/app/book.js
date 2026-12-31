@@ -88,9 +88,19 @@ function coast(root, colors, seed, index, top) {
       const u = 9 + i * 20;
       const h = Math.round(35 + 14 * Math.sin(i * 13 + seed * 80 + index));
       const bloom = svg("g", { transform: `translate(${u},${190 - h})` });
-      bloom.append(svg("path", { d: "M0 0Q-3 38 2 53L4 53Q0 42 0 22Q8 21 9 11Q1 13 0 21Z", fill: paper }));
+      bloom.append(
+        svg("path", { d: "M0 0Q-3 38 2 53L4 53Q0 42 0 22Q8 21 9 11Q1 13 0 21Z", fill: paper }),
+      );
       for (let k = 0; k < 5; k++) {
-        bloom.append(svg("ellipse", { cy: -5, rx: 3, ry: 5, fill: i % 3 ? light : sun, transform: `rotate(${k * 72 + i * 11})` }));
+        bloom.append(
+          svg("ellipse", {
+            cy: -5,
+            rx: 3,
+            ry: 5,
+            fill: i % 3 ? light : sun,
+            transform: `rotate(${k * 72 + i * 11})`,
+          }),
+        );
       }
       bloom.append(svg("circle", { r: 2.6, fill: dark }));
       scene.append(bloom);
