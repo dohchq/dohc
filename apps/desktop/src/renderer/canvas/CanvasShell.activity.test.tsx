@@ -91,14 +91,15 @@ afterEach(() => {
 const reference = "a".repeat(43);
 const setAside = () => renderHook(() => useAllOrphanedDrafts()).result.current;
 
-/** A home of three canvases behind main's real activity path: callbacks, listing cache, batching and payload. */
+/** A home behind main's real activity path: callbacks, listing cache, batching and payload. */
 async function openHome(
   cards: Card[] = [],
   firstLookupError?: Error,
   versionName?: string,
   workspace = HOME,
+  titles = ["Fair", "Shop", "Notes"],
 ) {
-  const layouts = ["Fair", "Shop", "Notes"].map((title, index) => ({
+  const layouts = titles.map((title, index) => ({
     ...newCanvas(title),
     roomId: `room-${index}`,
     cards,
@@ -1067,6 +1068,16 @@ it("keeps the expanded widget per tab until the person returns to the canvas", a
   });
   fireEvent.click(tab(1));
   expect(expanded()).toBeUndefined();
+
+  // Returning to a now empty canvas should hand the keys to the paper.
+  expand(card.id);
+  fireEvent.click(tab(0));
+  await home.after(() => {
+    home.clearCanvases();
+    home.notifyRenderer({ workspaceId: HOME.workspaceId });
+  });
+  fireEvent.click(tab(1));
+  expect(document.activeElement).toBe(paper());
 });
 
 it("does not resurrect an old expansion after landing on a canvas by settling another", async () => {
@@ -1297,7 +1308,10 @@ function allowCreation(home: Awaited<ReturnType<typeof openHome>>) {
   }: {
     relativePath: string;
     initialText: string;
-  }) => home.texts.set(relativePath, initialText);
+  }) => {
+    home.texts.set(relativePath, initialText);
+    return { path: relativePath };
+  };
   home.named.createChatChannel = async () => ({ channel: { id: "new-room" } });
   return folder;
 }
@@ -1759,6 +1773,270 @@ const tabs = () => [...document.querySelectorAll("[data-cv-tab]")].map((tab) => 
 const shownCanvas = () =>
   document.querySelector("[data-current-canvas]")?.getAttribute("aria-label");
 const settledSign = () => screen.queryByRole("status", { name: "Settled canvas" });
+const paper = () => document.querySelector("[data-current-canvas] .cv-stage");
+
+it("keeps the first words typed straight after clicking a blank canvas tab", async () => {
+  const home = await openHome([], undefined, undefined, LOCAL);
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const next = document.querySelector<HTMLElement>("[data-cv-tab]:not([aria-current])")!;
+  const threads = Promise.withResolvers<[]>();
+  home.named.listCanvasThreads = () => threads.promise;
+  let place!: () => void;
+  home.held.place = new Promise((resolve) => (place = resolve));
+  const { editor } = (opened.page = page(""));
+  await user.click(next);
+  expect(document.activeElement).toBe(paper());
+  fireEvent.keyDown(paper()!, { key: "a", isComposing: true });
+  fireEvent.keyDown(paper()!, { key: "k", keyCode: 229 });
+  fireEvent.keyDown(paper()!, { key: "r", repeat: true });
+  await user.keyboard("zerx{Backspace}o ");
+  const notes = () => [...home.texts.keys()].filter((path) => path.endsWith(".md"));
+  expect(notes()).toEqual([]);
+  await act(async () => threads.resolve([]));
+  expect(notes()).toHaveLength(1);
+  await user.keyboard("minutes");
+  place();
+  await home.settle();
+  expect(editor.insertTypedText.mock.calls).toEqual([["zero minutes", 12, "end"]]);
+  expect(notes()).toEqual([canvasFolder(next.dataset.cvTab!) + "/Untitled.md"]);
+});
+
+it("keeps the first words on return only if the last expanded thread was unlinked", async () => {
+  const home = await openHome([], undefined, undefined, LOCAL);
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const tab = (name: string) => user.click(screen.getByRole("button", { name }));
+  const link = { id: card.id, bounds: card.bounds, title: "Ideas" };
+  let fair = Promise.resolve([link]);
+  home.named.listCanvasThreads = ({ canvasId }: { canvasId: string }) =>
+    canvasId === home.ids[0] ? fair : Promise.resolve([]);
+  const thread = () => document.querySelector('[data-current-canvas] [data-cv-id^="thread:"]');
+  const notes = () => [...home.texts.keys()].filter((path) => path.endsWith(".md"));
+
+  await tab("Shop");
+  await tab("Fair");
+  await home.settle();
+  fireEvent.doubleClick(thread()!.querySelector(".cv-grip")!);
+  expect(thread()!.hasAttribute("data-cv-expanded")).toBe(true);
+  const returnWhileLoading = async () => {
+    await tab("Shop");
+    const read = Promise.withResolvers<(typeof link)[]>();
+    fair = read.promise;
+    await tab("Fair");
+    expect(document.activeElement).toBe(paper());
+    expect(notes()).toEqual([]);
+    return read;
+  };
+
+  const kept = await returnWhileLoading();
+  await user.keyboard("wait");
+  expect(notes()).toEqual([]);
+  await home.after(() => kept.resolve([link]));
+  expect(thread()!.hasAttribute("data-cv-expanded")).toBe(true);
+  expect(notes()).toEqual([]);
+
+  const pasting = await returnWhileLoading();
+  await user.paste("for the private thread");
+  await home.settle();
+  expect(notes()).toEqual([]);
+  await home.after(() => pasting.resolve([link]));
+  expect(thread()!.hasAttribute("data-cv-expanded")).toBe(true);
+  expect(notes()).toEqual([]);
+
+  const { editor } = (opened.page = page(""));
+  const unlinked = await returnWhileLoading();
+  await user.keyboard("see you at six");
+  expect(notes()).toEqual([]);
+  await home.after(() => unlinked.resolve([]));
+  expect(thread()).toBeNull();
+  expect(notes()).toEqual([home.folders[0] + "/Untitled.md"]);
+  expect(editor.insertTypedText.mock.calls).toEqual([["see you at six", 14, "end"]]);
+});
+
+it("drops pending words even if the old read finishes after switching back", async () => {
+  const home = await openHome([], undefined, undefined, LOCAL);
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const first = Promise.withResolvers<[]>();
+  const back = Promise.withResolvers<[]>();
+  home.named.listCanvasThreads = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce([])
+    .mockReturnValueOnce(back.promise);
+  const create = vi.fn();
+  home.named.createWorkspaceFile = create;
+  await user.click(screen.getByRole("button", { name: "Fair" }));
+  await user.keyboard("first visit");
+  await press("Digit1", { ctrlKey: true });
+  expect(shownCanvas()).not.toBe("Fair");
+  await user.click(screen.getByRole("button", { name: "Fair" }));
+  await home.after(() => first.resolve([]));
+  expect(create).not.toHaveBeenCalled();
+  await home.after(() => back.resolve([]));
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("never starts a note if private threads arrive, fail to load, or typing is paused", async () => {
+  const home = await openHome([], undefined, undefined, LOCAL);
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const create = vi.fn();
+  home.named.createWorkspaceFile = create;
+  const switchAndType = async (name: string) => {
+    const threads = Promise.withResolvers<unknown[]>();
+    home.named.listCanvasThreads = () => threads.promise;
+    await user.click(screen.getByRole("button", { name }));
+    await user.keyboard("busy");
+    return threads;
+  };
+  const found = await switchAndType("Shop");
+  await home.after(() => found.resolve([{ id: card.id, bounds: card.bounds, title: "Ideas" }]));
+  expect(document.querySelector('[data-current-canvas] [data-cv-id^="thread:"]')).toBeTruthy();
+  const failed = await switchAndType("Fair");
+  await home.after(() => failed.reject(Error("Unavailable")));
+  expect(screen.getByText("Retry loading private threads")).toBeTruthy();
+  home.named.listCanvasThreads = async () => [];
+  fireEvent.click(screen.getByText("Retry loading private threads"));
+  await home.settle();
+  const left = await switchAndType("Shop");
+  await user.tab();
+  const target = document.activeElement;
+  expect(target).not.toBe(paper());
+  await home.after(() => left.resolve([]));
+  expect(document.activeElement).toBe(target);
+  const hidden = await switchAndType("Fair");
+  const visibility = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  try {
+    await home.after(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      hidden.resolve([]);
+    });
+    await user.keyboard("hidden");
+  } finally {
+    visibility.mockRestore();
+  }
+  const paused = await switchAndType("Notes");
+  await home.showWorkspace({ ...HOME, sync: "paused" });
+  await home.after(() => paused.resolve([]));
+  await user.keyboard("still paused");
+  expect(create).not.toHaveBeenCalled();
+  expect(setAside()).toEqual([]);
+});
+
+it("wraps on canvas rows without a filter and opens Settled ready to type", async () => {
+  await openHome([], undefined, undefined, LOCAL);
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  await settleCanvas("Fair");
+  await user.click(screen.getByRole("button", { name: "All canvases" }));
+  const list = within(screen.getByRole("group", { name: "All canvases" }));
+  expect(list.queryByRole("searchbox")).toBeNull();
+  await user.keyboard("{ArrowDown}{ArrowUp}");
+  expect(document.activeElement).toBe(list.getByRole("button", { name: tabs().at(-1)! }));
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(list.getByRole("button", { name: tabs()[0]! }));
+  await user.click(list.getByRole("button", { name: /^Settled/ }));
+  await user.keyboard("{ArrowDown}{Enter}");
+  expect(shownCanvas()).toBe("Fair");
+  expect(settledSign()).not.toBeNull();
+  expect(document.activeElement).toBe(paper());
+});
+
+it("hands focus from Search and Workspace menu to the blank canvas they open", async () => {
+  const home = await openHome([], undefined, undefined, LOCAL);
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  await user.click(screen.getByRole("button", { name: "Search" }));
+  await user.type(await screen.findByRole("textbox"), "Fair");
+  await user.click(within(screen.getByRole("dialog")).getByText("Fair"));
+  expect(shownCanvas()).toBe("Fair");
+  expect(document.activeElement).toBe(paper());
+
+  // Opening a new canvas from an expanded thread must give the new paper its own keys.
+  home.named.listCanvasThreads = async () => [{ id: card.id, bounds: card.bounds, title: "Ideas" }];
+  await user.click(screen.getByRole("button", { name: "Shop" }));
+  await home.settle();
+  const thread = document.querySelector('[data-current-canvas] [data-cv-id^="thread:"]')!;
+  fireEvent.doubleClick(thread.querySelector(".cv-grip")!);
+  expect(thread.hasAttribute("data-cv-expanded")).toBe(true);
+
+  allowCreation(home);
+  const threads = Promise.withResolvers<[]>();
+  home.named.listCanvasThreads = () => threads.promise;
+  await user.click(screen.getByRole("button", { name: "Workspace menu" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "New canvas", hidden: true }));
+  await home.settle();
+  expect(tabs()).toHaveLength(4);
+  expect(shownCanvas()).toBe("Canvas");
+  expect(document.activeElement).toBe(paper());
+  const canvas = document.querySelector<HTMLElement>("[data-cv-tab][aria-current]")!;
+  const { editor } = (opened.page = page(""));
+  await user.keyboard("new paper");
+  const notes = () => [...home.texts.keys()].filter((path) => path.endsWith(".md"));
+  expect(notes()).toEqual([]);
+  await home.after(() => threads.resolve([]));
+  expect(notes()).toEqual([canvasFolder(canvas.dataset.cvTab!) + "/Untitled.md"]);
+  expect(editor.insertTypedText.mock.calls).toEqual([["new paper", 9, "end"]]);
+});
+
+it("accepts a link on a synced canvas and asks before pasting into a shared Room", async () => {
+  const home = await openHome();
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const create = vi.fn();
+  home.named.createWorkspaceFile = create;
+  await user.click(screen.getByRole("button", { name: "Fair" }));
+  expect(document.activeElement).toBe(paper());
+  await user.keyboard("hello");
+  await user.paste("https://example.com");
+  expect(await screen.findByDisplayValue("https://example.com")).toBeTruthy();
+  await user.keyboard("{Escape}");
+
+  home.held.shared = "room-1";
+  await home.showWorkspace(LOCAL);
+  await home.restart();
+  await user.click(screen.getByRole("button", { name: "Shop" }));
+  expect(document.activeElement).toBe(paper());
+  await user.keyboard("private");
+  await user.paste("my draft");
+  expect(await screen.findByRole("dialog", { name: "Paste into Shop?" })).toBeTruthy();
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("opens a filtered canvas by keyboard without renumbering the tabs or visiting Pin", async () => {
+  const titles = Array.from({ length: 12 }, (_, i) => "Studio " + String(i + 1).padStart(2, "0"));
+  const home = await openHome([], undefined, undefined, LOCAL, titles);
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const target = tabs()[7]!;
+  const picker = screen.getByRole("button", { name: "All canvases" });
+  await user.click(picker);
+  const list = within(screen.getByRole("group", { name: "All canvases" }));
+  const filter = list.getByRole("searchbox");
+  const last = list.getByRole("button", { name: tabs()[11] });
+  expect(last.getAttribute("aria-keyshortcuts")).toBeNull();
+  await user.keyboard("{ArrowUp}");
+  expect(document.activeElement).toBe(last);
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(filter);
+  await user.keyboard("{ArrowDown}{ArrowDown}");
+  expect(document.activeElement).toBe(list.getByRole("button", { name: tabs()[1] }));
+  await user.keyboard("{ArrowUp}{ArrowUp}");
+  expect(document.activeElement).toBe(filter);
+  await user.keyboard("missing{Enter}");
+  expect(list.getByRole("status").textContent).toContain("No matching canvases");
+  await user.clear(filter);
+  await user.keyboard(target);
+  expect(list.getByRole("button", { name: target }).textContent).toContain("Ctrl+8");
+  fireEvent.keyDown(filter, { key: "Enter", isComposing: true });
+  expect(document.activeElement).toBe(filter);
+  await user.keyboard("{Enter}");
+  await home.settle();
+  expect(shownCanvas()).toBe(target);
+  expect(document.activeElement).toBe(document.querySelector("[data-current-canvas] .cv-stage"));
+  expect(tabs()[7]).toBe(target);
+
+  // The shortcut on the current row also closes the picker and lands on the canvas.
+  await user.click(picker);
+  fireEvent.keyDown(screen.getByRole("searchbox"), { key: "8", code: "Digit8", ctrlKey: true });
+  expect(screen.queryByRole("group", { name: "All canvases" })).toBeNull();
+  expect(document.activeElement).toBe(document.querySelector("[data-current-canvas] .cv-stage"));
+});
+
 async function settleCanvas(title: string) {
   fireEvent.contextMenu(screen.getByRole("button", { name: title }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Settle canvas", hidden: true }));
@@ -1832,6 +2110,7 @@ it("keeps a settled canvas settled when its deletion is undone", async () => {
   await home.settle();
   expect(settledSign()).not.toBeNull();
   expect(tabs()).not.toContain("Fair");
+  expect(document.activeElement).toBe(paper());
 });
 
 it("says when agents go on, or wait for the person, on the canvas being settled", async () => {

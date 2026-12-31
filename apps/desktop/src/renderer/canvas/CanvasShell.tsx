@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
   type Dispatch,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
   type SetStateAction,
@@ -110,6 +111,7 @@ import {
 } from "./seen";
 import { compareClosedPages, SeenGone } from "./seenFile";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
+import { isComposingKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { closeTopMenu, useDismiss } from "../ui/useDismiss";
 import { ErrorBoundary } from "../ErrorBoundary";
@@ -319,6 +321,7 @@ import {
 } from "./stageGeometry";
 import {
   endTypeAhead,
+  holdFirstWords,
   holdTypeAhead,
   isTypingAhead,
   refuseTypeAhead,
@@ -844,6 +847,39 @@ function bump(set: Dispatch<SetStateAction<Record<string, number>>>, paths: read
     });
 }
 
+// Keep normal Tab access to Pin, Delete and Restore. Arrows visit only destinations,
+// and Enter in the filter must never perform an action on a deleted canvas.
+function canvasListKey(event: ReactKeyboardEvent<HTMLDivElement>) {
+  const { key, target, currentTarget: list } = event;
+  if (
+    (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Enter") ||
+    event.defaultPrevented ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    event.shiftKey ||
+    isComposingKey(event)
+  )
+    return;
+  const filter = list.querySelector("input");
+  if (key === "Enter") {
+    if (target !== filter || !filter?.value.trim() || event.repeat) return;
+    const first = list.querySelector<HTMLButtonElement>("[data-cv-open]");
+    if (!first) return;
+    event.preventDefault();
+    first.click();
+    return;
+  }
+  const rows = [...list.querySelectorAll<HTMLButtonElement>("[data-cv-open]")];
+  const index = rows.findIndex((row) => row === target);
+  if (!rows.length || (index < 0 && target !== filter && target !== list)) return;
+  event.preventDefault();
+  const down = key === "ArrowDown";
+  const edge = down ? rows[0] : rows.at(-1);
+  const next = index < 0 ? edge : rows[index + (down ? 1 : -1)];
+  (next ?? filter ?? edge)?.focus();
+}
+
 // The All canvases filter keeps its text here, so typing in it re-renders only
 // the list and never the desk, its stage or its drawing.
 export function CanvasListFilter<T extends { title: string }>({
@@ -856,6 +892,11 @@ export function CanvasListFilter<T extends { title: string }>({
   const [filter, setFilter] = useState("");
   const needle = foldCase(filter.trim());
   const filtered = group.filter((tab) => foldCase(tab.title).includes(needle));
+  const results = useRef<HTMLElement>(null);
+  // Enter's destination must be visible after scrolling down or using ArrowUp.
+  function showFirst() {
+    if (results.current) results.current.scrollTop = 0;
+  }
   return (
     <>
       {(group.length > 6 || filter) && (
@@ -864,10 +905,17 @@ export function CanvasListFilter<T extends { title: string }>({
           aria-label="Filter canvases"
           placeholder="Find a canvas"
           value={filter}
-          onChange={(e) => setFilter(e.target.value)}
+          onFocus={showFirst}
+          onChange={(e) => {
+            showFirst();
+            setFilter(e.target.value);
+          }}
         />
       )}
-      <section>{filtered.map(children)}</section>
+      <section ref={results} data-filtered={needle ? "" : undefined}>
+        {filtered.map(children)}
+        {needle && !filtered.length && <p role="status">No matching canvases</p>}
+      </section>
     </>
   );
 }
@@ -2214,7 +2262,7 @@ function Desk({
     if (dialogs.some((dialog) => dialog.checkVisibility({ visibilityProperty: true }))) return;
     const tab = tabs[number - 1];
     if (!tab) return;
-    if (tab.id === id) return setExpanded(null);
+    if (tab.id === id && !list) return setExpanded(null);
     // What a press on the tab does before it switches: menus close, typing held
     // for a new note ends, and focus leaves the note, app or page it was in.
     closeTopMenu();
@@ -2338,12 +2386,29 @@ function Desk({
     if (expanded !== "thread:" + link.id) stage.current?.reveal(link.bounds, "read");
   }, [threadReveal, id, localThreads, threads.pending, threads.error]);
 
+  // Wait for the destination (possibly just created or restored) and for the
+  // picker's focus return. Even where typing is off, paper can receive a paste.
+  const focusBlank = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const canvas = focusBlank.current;
+    focusBlank.current = null;
+    if (!canvas || canvas !== id || current?.layout.cards.length) return;
+    if (
+      expanded &&
+      (!expanded.startsWith("thread:") || localThreads?.length || !opensDirectly(current))
+    )
+      return;
+    if (!hasBlockingModal()) stage.current?.focusStage();
+  });
+  function openCanvas(canvas: string, resume: string | null = null) {
+    focusBlank.current = canvas;
+    select(canvas, resume);
+  }
   // Tab switches and Back resume the expanded view. Links and search take you to their own target.
   function selectTab(canvas: string) {
-    const saved = expandedTabs.current.get(canvas);
-    if (!saved || canvas === id) return select(canvas);
-    const tab = tabs.find((t) => t.id === canvas);
-    select(canvas, resumeWidget(tab?.record.layout, saved));
+    const saved = canvas === id ? undefined : expandedTabs.current.get(canvas);
+    const record = records.find((r) => r.layout.id === canvas);
+    openCanvas(canvas, resumeWidget(record?.layout, saved));
   }
   // Only `reopen` takes a canvas out of Settled. Looking at one, or editing it, leaves it there.
   function select(canvas: string, resume: string | null = null) {
@@ -2528,7 +2593,7 @@ function Desk({
       }
       setPrefs((p) => ({ ...p, order: [...(p.order ?? []), plan.id] }));
       if (navigateOnCreate.current) {
-        select(plan.id);
+        openCanvas(plan.id);
         if (room) {
           setActive(room.id);
           setFocusRoom(plan.id);
@@ -2603,7 +2668,7 @@ function Desk({
         settledWords({ working, waiting: waits }),
         () => {
           reopen(canvas);
-          if (id === canvas) select(canvas);
+          if (id === canvas) openCanvas(canvas);
         },
         {
           identity: "settled:" + canvas,
@@ -2646,7 +2711,7 @@ function Desk({
         notice(`Moved “${title}” to Deleted.`, () =>
           deskCallbackRef.current.retryDeletion(canvas, false),
         );
-      } else select(canvas);
+      } else openCanvas(canvas);
     } catch (cause) {
       if (!live.current) return;
       report(`Couldn’t ${deleting ? "delete" : "restore"} “${title}”.`, cause, () =>
@@ -3509,8 +3574,18 @@ function Desk({
     archive === "Settled" && !settledCount
       ? "Unavailable canvases"
       : (archive ?? "All") + " canvases";
+  const mac = bridge().platform === "darwin";
+  // Numbers follow the strip, even when only one filtered row remains.
+  const numbered = list && !archive ? tabs.slice(0, 9) : [];
   const canvasList = list && (
-    <div className="cv-pop cv-glass" ref={picker} tabIndex={-1} role="group" aria-label={listTitle}>
+    <div
+      className="cv-pop cv-glass"
+      ref={picker}
+      tabIndex={-1}
+      role="group"
+      aria-label={listTitle}
+      onKeyDown={canvasListKey}
+    >
       <div className="cv-list-heading">
         {archive && current && (
           <button
@@ -3545,13 +3620,22 @@ function Desk({
                 </button>
               </div>
             );
+          const slot = numbered.findIndex((tab) => tab.id === layout.id);
           return (
             <div key={layout.id} className="cv-option" data-active={layout.id === id}>
-              <button className="cv-row" onClick={() => selectTab(layout.id)}>
+              <button
+                className="cv-row"
+                data-cv-open=""
+                aria-keyshortcuts={slot < 0 ? undefined : (mac ? "Meta+" : "Control+") + (slot + 1)}
+                onClick={() => selectTab(layout.id)}
+              >
                 {pinned ? <Pin size={14} /> : <span className="cv-disc" />}
-                <span>{layout.title}</span>
-                <CanvasActivity activity={activity} />
+                <span className="cv-canvas-name">
+                  {layout.title}
+                  <CanvasActivity activity={activity} />
+                </span>
                 {id === layout.id && <Check size={14} />}
+                {slot >= 0 && <kbd aria-hidden>{(mac ? "⌘" : "Ctrl+") + (slot + 1)}</kbd>}
               </button>
               {archive ? (
                 <button
@@ -4012,6 +4096,7 @@ function Desk({
             loading={visible && localThreads === undefined && threads.error === null}
             threadsPending={visible ? threads.pending : false}
             threadsError={visible ? threads.error !== null : false}
+            typingPaused={visible && (versionMoves || !!recovery?.active || unreadable)}
             offerThreads={visible ? Boolean(offerThreads) : false}
             pendingPlanMatches={pendingPlan?.id === canvas}
             canCreate={visible && !creating && !pendingPlan}
@@ -4204,7 +4289,8 @@ function Desk({
             <>
               <button
                 className="cv-icon"
-                title="Search  Ctrl+K"
+                title={mac ? "Search  ⌘K" : "Search  Ctrl+K"}
+                aria-keyshortcuts={mac ? "Meta+K" : "Control+K"}
                 aria-label="Search"
                 onPointerEnter={() => void LazyCanvasAdd.preload()}
                 onFocus={() => void LazyCanvasAdd.preload()}
@@ -4529,7 +4615,7 @@ function Desk({
               }}
               onOpenWidget={jump}
               deletedFolders={deletedFolders}
-              onOpenCanvas={(folder) => select(folder.slice("canvas-".length))}
+              onOpenCanvas={(folder) => openCanvas(folder.slice("canvas-".length))}
               {...(relink ? {} : { onBrowseFiles: browseFiles })}
               filePath={file || undefined}
               preview={(path, match, landed) => (
@@ -4990,6 +5076,7 @@ type CanvasLayerProps = {
   loading: boolean;
   threadsPending: boolean;
   threadsError: boolean;
+  typingPaused: boolean;
   offerThreads: boolean;
   pendingPlanMatches: boolean;
   canCreate: boolean;
@@ -5053,6 +5140,7 @@ const CanvasLayer = memo(function CanvasLayer({
   loading,
   threadsPending,
   threadsError,
+  typingPaused,
   offerThreads,
   pendingPlanMatches,
   canCreate,
@@ -5200,23 +5288,21 @@ const CanvasLayer = memo(function CanvasLayer({
   const [opened, setOpened] = useState<{ tool: Tool; epoch?: number } | null>(null);
   const [story, setStory] = useState<{ paths: string[]; endings: boolean; epoch?: number }>();
   const tool = opened?.tool;
-  const toolsHere =
-    visible &&
-    drawHere &&
-    isMain(versionId) &&
-    !openVersion &&
-    !expandedId &&
-    !drawingHere &&
-    !loading &&
-    !pendingPlanMatches;
-  const canType =
-    toolsHere &&
+  const paperHere =
+    visible && drawHere && isMain(versionId) && !openVersion && !drawingHere && !pendingPlanMatches;
+  const toolsHere = paperHere && !expandedId && !loading;
+  // While a remembered thread is loading, hold keystrokes but leave the
+  // stage expanded. Paste, drops and double-click must not create files.
+  const blankPaper =
+    paperHere &&
+    (!expandedId || expandedId.startsWith("thread:")) &&
+    !typingPaused &&
     !sheetOpenHere &&
     canAsk &&
     !inkHere &&
-    !threadsPending &&
     !threadsError &&
     !placements.length;
+  const canType = blankPaper && !expandedId && !loading && !threadsPending;
   const offerStory = canType && canLinkInRoom(record.channel);
   // An optional shortcut through the five files we just placed. Leave no
   // marker or lesson state behind in the canvas or in the files.
@@ -5228,12 +5314,30 @@ const CanvasLayer = memo(function CanvasLayer({
           placements.filter((p) => p.source?.kind === "file" && p.source.path === path),
         )
       : [];
+  // The thread query belongs to the visible canvas. Let its committed answer
+  // decide whether to create a note, with the same editor hold as a ready canvas.
+  const waiting = blankPaper && !tool && !canType;
+  const takeWords = useRef<(() => string) | null>(null);
+  useLayoutEffect(() => {
+    return () => {
+      takeWords.current?.();
+      takeWords.current = null;
+    };
+  }, [contextForCard.versionEpoch]);
   const firstLetter = useCallback(
-    (firstLetter: string) => {
-      void createMarkdown(contextForCard, { firstLetter });
+    (text: string) => {
+      if (waiting) takeWords.current = holdFirstWords(text);
+      else void createMarkdown(contextForCard, { firstLetter: text });
     },
-    [contextForCard],
+    [contextForCard, waiting],
   );
+  useLayoutEffect(() => {
+    if (waiting || !takeWords.current) return;
+    const text = takeWords.current();
+    takeWords.current = null;
+    if (!canType || tool || !text.trim() || !root.current) return;
+    if (!root.current.closest("[inert], [hidden]")) firstLetter(text);
+  }, [waiting, canType, tool, firstLetter]);
   // A sleeping layer stays mounted. Never resume its dialog or a draft for a replaced file.
   const selectedFiles = tool && typeof tool !== "string" ? tool : null;
   const images = selectedFiles && canCompareImages(selectedFiles);
@@ -6086,7 +6190,7 @@ const CanvasLayer = memo(function CanvasLayer({
                 ? contextForCard
                 : undefined
             }
-            onFirstLetter={canType && !tool ? firstLetter : undefined}
+            onFirstLetter={blankPaper && !tool ? firstLetter : undefined}
             onPaste={onPaste}
             dropLabel={"Copy to " + record.layout.title}
             renderTitle={renderTitle}
@@ -6165,26 +6269,17 @@ const CanvasLayer = memo(function CanvasLayer({
             </button>
           )}
           <h2>{record.layout.title}</h2>
+          {!openVersion && (
+            <span className="cv-paste-hint">
+              {canType
+                ? "Start typing a note, drop files or paste a link"
+                : "Double-click to write a note, drop files or paste a link"}
+            </span>
+          )}
           <div className="cv-welcome-actions">
-            {offerThreads && (
-              <>
-                <button className="cv-btn" onClick={() => deskRef.current.show("new-thread")}>
-                  <SquarePen size={15} />
-                  New thread
-                </button>
-                <button className="cv-btn" onClick={() => deskRef.current.show("link-thread")}>
-                  <Link2 size={15} />
-                  Link thread
-                </button>
-              </>
-            )}
             <button className="cv-btn" onClick={() => void createMarkdown(contextForCard)}>
               <FileText size={15} />
               Note
-            </button>
-            <button className="cv-btn" onClick={() => contextForCard.open({ kind: "room" })}>
-              <MessageCircle size={15} />
-              Room
             </button>
             {offerFiles && (
               <button className="cv-btn" onClick={() => deskRef.current.show("start-with-files")}>
@@ -6196,13 +6291,22 @@ const CanvasLayer = memo(function CanvasLayer({
               <Plus size={15} />
               Library
             </button>
+            <button className="cv-btn" onClick={() => contextForCard.open({ kind: "room" })}>
+              <MessageCircle size={15} />
+              Room
+            </button>
           </div>
-          {!openVersion && (
-            <span className="cv-paste-hint">
-              {canType
-                ? "Start typing, drop files or paste a link"
-                : "Double-click to write a note, drop files or paste a link"}
-            </span>
+          {offerThreads && (
+            <div className="cv-welcome-threads">
+              <button className="cv-btn" onClick={() => deskRef.current.show("new-thread")}>
+                <SquarePen size={15} />
+                New thread
+              </button>
+              <button className="cv-btn" onClick={() => deskRef.current.show("link-thread")}>
+                <Link2 size={15} />
+                Link thread
+              </button>
+            </div>
           )}
         </div>
       )}

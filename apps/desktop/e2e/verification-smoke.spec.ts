@@ -213,7 +213,14 @@ test("@verification-smoke New canvas opens Room on demand and keeps each convers
     await expect(tabs).toHaveText(["Canvas 2", "Canvas", "Canvas 3"]);
     await expect(button("Canvas 3")).toHaveAttribute("aria-current", "page");
     await button("All canvases").click();
-    await expect(page.locator(".cv-option .cv-row")).toHaveText(["Canvas 2", "Canvas", "Canvas 3"]);
+    await expect(page.locator(".cv-option .cv-canvas-name")).toHaveText([
+      "Canvas 2",
+      "Canvas",
+      "Canvas 3",
+    ]);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await expect(page.locator(".cv-option [data-cv-open]").nth(1)).toBeFocused();
     await page.keyboard.press("Escape");
     await button("Canvas").click();
     await expect(page.getByText("Nova will reply")).toHaveCount(0);

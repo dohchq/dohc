@@ -8,6 +8,8 @@ import {
   notifyPendingEditorDraftSettled,
   registerPendingEditorDraft,
 } from "../pendingEditorDrafts";
+import { hasBlockingModal } from "../modalFocus";
+import { isComposingKey } from "../ui/keys";
 import type { TypeAheadHold } from "./types";
 
 // What someone types between asking for a new note and its editor taking
@@ -29,6 +31,46 @@ let held: TypeAheadHold | null = null;
 // The newest note, even after a press ended its typing.
 let newest: TypeAheadHold | null = null;
 
+function typedText(text: string, key: string) {
+  if (key === "Backspace") return text.replace(/.$/su, "");
+  if (key === "Enter") return text + "\n";
+  if ([...key].length === 1) return text + key;
+}
+
+// A private thread may still turn up on apparently blank paper. There is no
+// note or path to recover yet. Only the same uninterrupted visit can take it.
+export function holdFirstWords(first: string) {
+  let text = first;
+  const focus = document.activeElement;
+  const listeners = new window.AbortController();
+  const options = { capture: true, signal: listeners.signal };
+  const cancel = () => {
+    text = "";
+    listeners.abort();
+  };
+  const left = () =>
+    document.hidden || document.activeElement !== focus || hasBlockingModal() || held !== null;
+  function onKey(event: KeyboardEvent) {
+    if (isComposingKey(event)) return;
+    if (left() || event.key === "Escape" || event.key === "Tab" || event.key === "F6")
+      return cancel();
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+    const next = typedText(text, event.key);
+    if (next === undefined) return;
+    text = next;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  window.addEventListener("keydown", onKey, options);
+  for (const type of ["blur", "focusin", "pointerdown", "paste"] as const)
+    window.addEventListener(type, cancel, options);
+  document.addEventListener("visibilitychange", cancel, options);
+  return () => {
+    listeners.abort();
+    return left() ? "" : text;
+  };
+}
+
 export function holdTypeAhead(note: TypeAheadHold["note"], blank = true): TypeAheadHold {
   if (newest) newest.replaced = true;
   held?.end();
@@ -48,10 +90,9 @@ export function holdTypeAhead(note: TypeAheadHold["note"], blank = true): TypeAh
     // The control these move to gets its own keys.
     if (event.key === "Tab" || event.key === "F6") return end();
     if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.key === "Backspace") hold.text = hold.text.replace(/.$/su, "");
-    else if (event.key === "Enter") hold.text += "\n";
-    else if ([...event.key].length === 1) hold.text += event.key;
-    else return;
+    const next = typedText(hold.text, event.key);
+    if (next === undefined) return;
+    hold.text = next;
     clearTimeout(timer);
     timer = setTimeout(end, HOLD_MS);
     event.preventDefault();
