@@ -4,7 +4,7 @@ Try a show against a hard finish time. Stop the clock when a cue gets interrupte
 
 ## Open in dohc
 
-Copy [app](app) and [list](list) to `rehearsal/app` and `rehearsal/list` at the root of a local home. On a private canvas add **Rehearsal** from the Library. In App access review **Rehearsal takes** and the two owner actions **Read kept rehearsals** and **Keep a new rehearsal**. Approve and open if those match your intent.
+Copy the whole `rehearsal` folder into the top level of a local home. Keep [app](app/) and [list](list/) together inside it. On a private canvas, choose **Add** and search the Library for **Rehearsal** (`rehearsal/app`). In **Widget settings → App access**, review **Rehearsal takes** and the two owner actions **Read kept rehearsals** and **Keep a new rehearsal**. Choose **Approve and open** if they match.
 
 The rehearsal works offline. All times and interruptions are your inputs. The app checks no conditions, controls no equipment, sends no invitations and makes no bookings. Nothing is published or shared by this example.
 

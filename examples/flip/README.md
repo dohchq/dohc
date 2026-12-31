@@ -6,7 +6,7 @@ The picture records the side you chose. **Full** means you marked the bowl full.
 
 ## Open in dohc
 
-Copy the `app/` and `list/` folders into a local home as `flip/app/` and `flip/list/`. Keep those paths relative to the home root. In a private canvas, use **Add** to place **Flip** (`flip/app`). Open **App access**. Review the **Flip cards** list and its two owner actions, **Read my cards** and **Draw, turn or undo a card**. Choose **Approve and open** if they match.
+Copy the whole `flip` folder into the top level of a local home. Keep [app](app/) and [list](list/) together inside it. On a private canvas, choose **Add** and search the Library for **Flip** (`flip/app`). In **Widget settings → App access**, review the **Flip cards** list and its two owner actions, **Read my cards** and **Draw, turn or undo a card**. Choose **Approve and open** if they match.
 
 Try Miso first, then **Undo**. Undo restores the previous mark and its time, even after reopening. No account, server, agent, package install or notification permission is needed.
 

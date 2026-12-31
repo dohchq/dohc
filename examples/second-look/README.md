@@ -4,7 +4,7 @@ Make an eight-page pocket book from old notes. Pick a word you keep coming back 
 
 ## Open the press
 
-Copy [app](app/) into a local dohc home as `second-look`. On a private canvas, open **+ → Apps** and choose **Second Look**. If dohc asks, review **App access**. This copy has no Collection bindings, outside calls or agent actions. All seven files in the folder travel together. You can send someone just that folder.
+Copy the whole `second-look` folder into the top level of a local home. On a private canvas, choose **Add** and search the Library for **Second Look** (`second-look/app`). In **Widget settings → App access**, check that it requests no lists or outside connections. Choose **Approve and open**. The [app](app/) folder contains everything the press needs.
 
 Choose **Try the example**. Follow **blue** instead of **ferry**. The book gets three passages and three illustrated pages. On page 4, choose **Pick a passage**, search for `oranges` and pick the line about the wind. Use **Earlier** to move it. On the cover, choose an ink or add a dedication. **Undo** reverses the last edit or selection.
 

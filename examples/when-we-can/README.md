@@ -4,8 +4,8 @@
 
 ## Try it around one table
 
-1. Copy this directory into an empty local dohc home as `when-we-can/`. Keep the paths intact. No account or network is needed. Keep dohc open.
-2. On a private canvas, choose **Add → Library → When we can** (`when-we-can/host`). In **App access**, review **Gatherings** and the five host actions. **Approve and open** creates a private rooftop cinema draft with no offers. Change the wording or try it as written. **Save privately** keeps a draft. **Open invitation** makes it visible in **Count me in**. It creates no link.
+1. Copy the whole `when-we-can` folder into the top level of a local home. Keep [host](host/), [guest](guest/) and [list](list/) together inside it. No account or network is needed.
+2. On a private canvas, choose **Add** and search the Library for **When we can** (`when-we-can/host`). In **Widget settings → App access**, review **Gatherings** and the five host actions. **Approve and open** creates a private rooftop cinema draft with no offers. Change the wording or try it as written. **Save privately** keeps a draft. **Open invitation** makes it visible in **Count me in**. It creates no link.
 3. Add **Count me in** (`when-we-can/guest`) from the Library. Approve just the invitation, offer and withdrawal actions. Use **App access → Open in browser** for a separate window on this computer. Keep the host view private. Each friend should choose only jobs they can really do and enter a nickname the host will recognize.
 4. Try a chain with three friends. The first can bring a projector or hang a sheet. They tick both and choose **Count me in if we can**. After each offer, open **Show my private ticket**, write down the code privately, then **Pass the device**. The second can hang a sheet or make popcorn. At two lights, try **Bring a projector** under **Who could help?** in the host view. Both people could switch. **Copy message** copies a request without adding their names. Nothing is sent.
 5. The third can only bring a projector. All three lanterns light. The host checks the proposed match and chooses **Confirm these jobs**. The first friend now hangs the sheet, the second makes popcorn and the third brings the projector. Each can see their own job using **Already offered here? Find my ticket**. Use **Refresh** if needed.
@@ -28,8 +28,8 @@ The offline checks use Node 24.16+ with in-memory SQLite. They exercise the real
 node --test examples/when-we-can/operations.test.mjs
 ```
 
-With the workspace dependencies installed and the app backend runtime built, the [staged test](staged.test.mts) compiles both app folders, approves them in a temporary home, and exercises a local ticket and a link visitor preview through dohc.
+With the workspace dependencies installed, the [staged test](staged.test.mts) compiles both app folders, approves them in a temporary home, and exercises a local ticket and a link visitor preview through dohc.
 
 ```sh
-pnpm exec vitest run examples/when-we-can/staged.test.mts --maxWorkers=1
+pnpm test examples/when-we-can/staged.test.mts
 ```
