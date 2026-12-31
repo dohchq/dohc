@@ -1351,6 +1351,12 @@ export function registerChatsIpcHandlers<
       channel: {
         ...chatChannelForIpc({ ...channel, threadCount: 0, unreadCount: 0 }),
         wireId: channel.id,
+        // A new canvas uses this record until the next listing. The folder
+        // can already be in a share even though the Room was just created.
+        fileLinks: chatFileLinkScope(workspace, channel, channel.id),
+        ...(sharedRoom(dependencies.roomHome(workspace.workspaceId), channel, channel.id)
+          ? { roomShared: true }
+          : {}),
       },
     });
     activity.queueCloudSync(workspace.workspaceId);
