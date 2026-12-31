@@ -48,6 +48,12 @@
   }
   & .slip-desk,
   & .slip-sheet {
+    & + .slip-sheet { border-left: 1px solid var(--dohc-line); background: var(--desk); }
+    & .slip-position {
+      display: block;
+      color: var(--thread);
+      font: 500 12px/1.5 var(--font-mono);
+    }
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
     min-width: 0;
