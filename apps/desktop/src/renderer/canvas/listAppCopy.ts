@@ -171,6 +171,8 @@ export async function listAppChoices(
   const declaration: Record<string, unknown> = JSON.parse(raw.replace(/^\uFEFF/, ""));
   const data = parseAppDatasetReference(declaration.dataset);
   const { entryPath, packageMap, version } = declaration;
+  const included = (path: unknown) =>
+    typeof path === "string" && inputs.includes(path.replace(/^(?:\.\/)+/, ""));
   if (
     !data.fieldNames ||
     data.datasetPath !== original.datasetPath ||
@@ -178,9 +180,8 @@ export async function listAppChoices(
     data.operations.length !== names.length ||
     !names.every((name) => data.operations.includes(name)) ||
     data.createFields ||
-    typeof entryPath !== "string" ||
-    !inputs.includes(entryPath) ||
-    Object.values(packageMap ?? {}).some((path) => !inputs.includes(String(path)))
+    !included(entryPath) ||
+    Object.values(packageMap ?? {}).some((path) => !included(path))
   )
     throw Error(unsupported);
   const choices = local.filter(
@@ -264,13 +265,14 @@ export async function copyListApp(
   const copyTitle = cutText(title, 64) + " · " + cutText(target.name, 64);
   const json = (value: unknown) => JSON.stringify(value, null, 2) + "\n";
   files.set("dohc.json", json({ version: 1, type: "app", title: copyTitle }));
-  // Install the manifest last. Keep the original app level, operation names and
-  // field convention, and pin the copy to the exact rules the person picked.
+  // Install the manifest last. Inspection below checks the exact rules and
+  // approval pins them. Don't strand the copy when the list owner adds a field.
+  const { revision: _revision, revisionSha256: _hash, ...dataset } = declaration.dataset;
   files.set(
     manifest,
     json({
       ...declaration,
-      dataset: { ...declaration.dataset, datasetPath, revision, revisionSha256 },
+      dataset: { ...dataset, datasetPath },
     }),
   );
   // Even a missing folder can have an earlier approval on this computer.
@@ -287,6 +289,7 @@ export async function copyListApp(
     workspaceId,
     relativePath: root,
     exclusive: true,
+    expectedVersionId: "main",
   });
   if (created.path !== root) throw Error("Couldn’t reserve a new folder for the copy.");
   try {

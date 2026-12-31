@@ -290,6 +290,22 @@ describe("WorkspaceFileMutationOwner", () => {
     expect(test.requireWorkspace).not.toHaveBeenCalled();
   });
 
+  it("reserves an app folder only while the requested version is open", async () => {
+    const test = await harness();
+    const reserve = () =>
+      test.owner.createFolder(trustedEvent, {
+        workspaceId: test.workspace.workspaceId,
+        relativePath: "tickets",
+        exclusive: true,
+        expectedVersionId: "main",
+      });
+    test.setCapture({ withOpenVersion: async (work) => work("draft") });
+    await expect(reserve()).rejects.toThrow();
+    await expect(access(join(test.rootPath, "tickets"))).rejects.toMatchObject({ code: "ENOENT" });
+    test.setCapture({ withOpenVersion: async (work) => work("main") });
+    await expect(reserve()).resolves.toEqual({ path: "tickets" });
+  });
+
   it("creates files and folders, writes text, and writes assets locally", async () => {
     const test = await harness();
 

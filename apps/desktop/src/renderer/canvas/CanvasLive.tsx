@@ -385,9 +385,7 @@ function CanvasApp({
   onTitle,
 }: LiveProps & { appRoot: string; versionId?: string }) {
   const { workspaceId, report } = ctx;
-  const [review, setReview] = useState<
-    "current" | "choose" | { root: string; title: string } | null
-  >(null);
+  const [review, setReview] = useState<"current" | "choose" | null>(null);
   function showReview() {
     cancelAppOpen?.();
     setReview("current");
@@ -396,7 +394,7 @@ function CanvasApp({
   // directOpen is limited to a private canvas in a local home on Main.
   const privateMain = !!ctx.directOpen && !ctx.openVersion && isMain(versionId);
   const site = useWorkspaceQuery(useWorkspaceSession(), {
-    key: JSON.stringify([appRoot, privateMain]),
+    key: JSON.stringify([appRoot, privateMain, approvals]),
     load: () =>
       bridge().getSitePackage({
         workspaceId,
@@ -671,30 +669,30 @@ function CanvasApp({
             onClose={() => setReview(null)}
             onCopy={(copy) => {
               cancelAppOpen?.();
+              setReview(null);
               ctx.refresh();
+              // Only the new widget presents the request. A failed placement
+              // can be retried without asking for access or making another copy.
               ctx.open({ kind: "app", path: copy.root });
-              setReview(copy);
             }}
           />,
           document.body,
         )}
-      {review &&
-        review !== "choose" &&
-        (review === "current" || privateMain) &&
+      {review === "current" &&
         createPortal(
           <LazyOwnerAppReviewDialog
             // A review belongs to one version's app. Another version starts over, and this one's is cancelled.
-            key={review === "current" ? appRoot : review.root}
+            key={appRoot}
             workspaceId={workspaceId}
-            appRoot={review === "current" ? appRoot : review.root}
-            version={review === "current" ? appVersion(versionId, ctx.openVersion) : undefined}
-            title={review === "current" ? title : review.title}
+            appRoot={appRoot}
+            version={appVersion(versionId, ctx.openVersion)}
+            title={title}
             reportError={report}
             onLocalChange={() => changed((count) => count + 1)}
             onCollectionsChange={ctx.refresh}
             visible={visible}
             onClose={() => setReview(null)}
-            onReopen={review === "current" ? showReview : () => setReview(review)}
+            onReopen={showReview}
           />,
           document.body,
         )}

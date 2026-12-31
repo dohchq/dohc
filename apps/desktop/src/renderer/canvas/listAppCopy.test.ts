@@ -137,7 +137,28 @@ function setup() {
   return { api, choices, copy, controller, files, from, source, state, to };
 }
 
-it("pins the new list and resolves the same edit to its own field", async () => {
+it("lets a fresh approval review new rules, even when the original manifest pinned its own rules", async () => {
+  const { copy, files, from, source, to } = setup();
+  Object.assign(source.dataset, { revision: 1, revisionSha256: from.revision.revisionSha256 });
+  const { root } = await copy();
+  const { dataset } = JSON.parse(files.get(root + "/app.publish.json")!);
+  const next = describeDatasetRevision({
+    definition: to.revision.definition,
+    revision: 2,
+    schemaSql: generateDatasetSchema(to.revision.definition),
+    operationSource: generateDatasetOperations(to.revision.definition),
+  });
+  assert.equal(capability(dataset, next).revision, 2);
+});
+
+it("accepts folder-relative inputs in approved entry and package paths", async () => {
+  const { copy, source } = setup();
+  source.entryPath = "./src/index.tsx";
+  Object.assign(source, { packageMap: { ticket: "./src/index.tsx" } });
+  await copy();
+});
+
+it("binds the new list and resolves the same edit to its own field", async () => {
   const { copy, files, from, source, to } = setup();
   const { root } = await copy();
   assert.deepEqual(
@@ -152,11 +173,9 @@ it("pins the new list and resolves the same edit to its own field", async () => 
     dataset: {
       ...source.dataset,
       datasetPath: to.description.datasetPath,
-      revision: 1,
-      revisionSha256: to.revision.revisionSha256,
     },
   });
-  assert.throws(() => capability(manifest.dataset, from.revision));
+  assert.notEqual(manifest.dataset.datasetPath, from.description.datasetPath);
   const cap = capability(manifest.dataset, to.revision);
   const call = nameAppDatasetCall(
     to.revision.definition,

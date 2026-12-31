@@ -76,14 +76,14 @@ export function UseWithList({
       panelProps={{
         ...dialogPanel("Use with another list"),
         className:
-          "dohc-pop-in dohc-elevated grid w-[min(480px,calc(100vw-32px))] gap-4 rounded-xl border border-line bg-panel p-5 text-[13px] wrap-anywhere text-ink",
+          "dohc-pop-in dohc-elevated flex max-h-[calc(100dvh-80px)] w-[min(480px,calc(100vw-32px))] flex-col gap-4 overflow-auto rounded-xl border border-line bg-panel p-5 text-[13px] wrap-anywhere text-ink",
       }}
     >
       <header>
         <h2 className="m-0 text-base font-semibold">Use with another list</h2>
         <p className="m-0 mt-1 text-muted">
           Copy <strong className="text-ink">{title}</strong> to this canvas. The original keeps its
-          list. You’ll review access before the copy can use any records.
+          list. Review access on the new widget before it can use any records.
         </p>
       </header>
       {query.error ? (
@@ -110,7 +110,10 @@ export function UseWithList({
                       type="radio"
                       name="copy-list"
                       checked={target === list}
-                      onChange={() => select(list.datasetId)}
+                      onChange={() => {
+                        setFailure(undefined);
+                        select(list.datasetId);
+                      }}
                       className="accent-accent"
                     />
                     <span className="grid flex-1">
@@ -123,7 +126,7 @@ export function UseWithList({
               </div>
             ) : (
               <p className="m-0 text-muted">
-                No other list has the same fields, field types and actions.
+                No other list matches the fields, their settings and the requested actions.
               </p>
             )}
           </fieldset>

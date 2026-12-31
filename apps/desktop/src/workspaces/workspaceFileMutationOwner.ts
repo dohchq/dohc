@@ -398,13 +398,24 @@ export function createWorkspaceFileMutationOwner<
       return await runAdmittedMutation(
         event,
         request,
-        async ({ input, workspace, receivedShare }) => {
+        async ({ input, workspace, receivedShare, capture }) => {
           if (receivedShare) throw new Error(SHARE_VIEW_EMPTY_FOLDER_REFUSAL);
           assertWritableWorkspace(workspace);
           return withStaleSensitiveWorkspaceOperation(workspace.rootPath, async () => {
-            const path = await createFolder(workspace.rootPath, input.relativePath, {
-              exclusive: input.exclusive,
-            });
+            const create = () =>
+              createFolder(workspace.rootPath, input.relativePath, {
+                exclusive: input.exclusive,
+              });
+            const reserve = () => {
+              if (input.expectedVersionId === undefined) return create();
+              if (!capture) throw historyUnavailable();
+              return capture.withOpenVersion(async (open) => {
+                if (open === null) throw historyUnavailable();
+                if (open !== input.expectedVersionId) throw new AuthoredVersionChangedError();
+                return create();
+              });
+            };
+            const path = await reserve();
             dependencies.onPathSetChanged?.(workspace.workspaceId);
             return CreateWorkspaceFileResult.parse({ path });
           });
