@@ -56,10 +56,9 @@ export function nextTitle(ctx: Pick<CanvasContext, "title" | "canvasTitles">) {
   }
 }
 
-export async function readRound(
+export async function readRoundSources(
   { ctx, layout, visibility, deletedFolders }: RoundSource,
   signal: AbortSignal,
-  choices?: ReadonlyMap<string, Choice>,
 ) {
   const { workspaceId } = ctx;
   const [{ channels }, { activeVersionId }, { sources, missed }] = await Promise.all([
@@ -82,7 +81,7 @@ export async function readRound(
     !canLinkInRoom(room) ||
     visibility.status !== "ready"
   )
-    throw new NoteUnavailable("Next round needs a private local canvas in Main.");
+    throw new NoteUnavailable("This needs a private local canvas in Main.");
   if (missed)
     throw new NoteUnavailable("Couldn’t check every widget. Refresh the preview to try again.");
 
@@ -113,7 +112,16 @@ export async function readRound(
     if (group) group.cards.push(card);
     else groups.set(key, { key: card.reference, source, cards: [card] });
   }
-  const items = [...groups.values()];
+  return [...groups.values()];
+}
+
+export async function readRound(
+  input: RoundSource,
+  signal: AbortSignal,
+  choices?: ReadonlyMap<string, Choice>,
+) {
+  const { ctx } = input;
+  const items = await readRoundSources(input, signal);
   // As in Compare, settle only the live page being read and verify its reference
   // again afterwards. Keep just the proposed text, never the original document.
   for (const item of items) {
