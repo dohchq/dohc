@@ -55,6 +55,202 @@ beforeEach(async () => {
 
 afterEach(() => vi.useRealTimers());
 
+it("keeps checked lines across tabs, previews the exact file with Ctrl+S and resets the list", () => {
+  const dialog = get<HTMLDialogElement>(".take-file");
+  dialog.showModal = vi.fn();
+  const fetch = vi.fn();
+  const share = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("navigator", { share, canShare: () => false });
+  const revokeObjectURL = vi.fn();
+  vi.stubGlobal("URL", { createObjectURL: () => "blob:list", revokeObjectURL });
+  try {
+    click(".demo-foot [data-start-list]");
+    const input = get<HTMLTextAreaElement>(".cx-checklist textarea");
+    expect(document.activeElement).toBe(input);
+    input.value = "Keys\nKeys\n<img src=x>";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(document.querySelector(".cx-tasks img")).toBeNull();
+    click('[data-line="1"]');
+    click(`${card("checklist")} [data-more]`);
+    click(".cx-pop [data-remove]");
+    click(".demo-foot [data-start-list]");
+    expect(get(".cx-checklist textarea")).toBe(input);
+    expect(get<HTMLInputElement>('[data-line="1"]').checked).toBe(true);
+    expect(document.querySelector(".cx-toast button")).toBeNull();
+    click('[data-tab="fair"]');
+    click(".demo-foot [data-start-list]");
+    const shortcut = new KeyboardEvent("keydown", {
+      key: "s",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(shortcut);
+    expect(shortcut.defaultPrevented).toBe(true);
+    expect(dialog.showModal).toHaveBeenCalledOnce();
+    const preview = get<HTMLTextAreaElement>(".take-file textarea");
+    const text = "- [ ] Keys\n- [x] Keys\n- [ ] <img src=x>\n";
+    expect(preview.value).toBe(text);
+    expect(get<HTMLAnchorElement>(".take-file a").download).toBe("My list.md");
+    expect(get("[data-share]").textContent).toBe("Share text");
+    expect(share).not.toHaveBeenCalled();
+    click("[data-share]");
+    expect(share).toHaveBeenCalledWith({ text });
+    dialog.dispatchEvent(new Event("close"));
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:list");
+    expect(preview.value).toBe("");
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    vi.stubGlobal("confirm", confirm);
+    click('[data-do="reset"]');
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(get(".cx-checklist textarea")).toBe(input);
+    click('[data-do="reset"]');
+    click('[data-tab="mine"]');
+    expect(get<HTMLTextAreaElement>(".cx-checklist textarea").value).toBe("");
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("opens private copies beside a draft and can restore each after Undo is gone", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("URL", { createObjectURL: () => "blob:list", revokeObjectURL: vi.fn() });
+  const dialog = get<HTMLDialogElement>(".take-file");
+  dialog.showModal = vi.fn();
+  const picker = get<HTMLInputElement>('input[type="file"]');
+  get("[data-open-status]").scrollIntoView = vi.fn();
+  const pick = async (text: string, wait?: Promise<void>) => {
+    const bytes = new TextEncoder().encode(text);
+    const file = {
+      name: "My list.md",
+      size: bytes.length,
+      arrayBuffer: async () => {
+        await wait;
+        return bytes.buffer;
+      },
+    };
+    Object.defineProperty(picker, "files", { value: [file], configurable: true });
+    picker.dispatchEvent(new Event("change"));
+    await wait;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  const active = ".cx-plane:not([hidden])";
+  const field = () => get<HTMLTextAreaElement>(`${active} .cx-checklist textarea`);
+  try {
+    expect(picker.closest("[data-demo]")).toBeTruthy();
+    const choose = vi.spyOn(picker, "click").mockImplementation(() => {});
+    click(".demo-foot [data-open-list]");
+    click(".demo-foot [data-start-list]");
+    const draft = field();
+    draft.value = "Unfinished";
+    draft.dispatchEvent(new Event("input", { bubbles: true }));
+    click(`${active} [data-open-list]`);
+    expect(choose).toHaveBeenCalledTimes(2);
+    await pick("Just a note");
+    expect(field()).toBe(draft);
+    expect(get("[data-open-status]").textContent).toContain("- [ ]");
+    const delayed = Promise.withResolvers<void>();
+    const older = pick("- [ ] Older choice", delayed.promise);
+    const text = "# Café\n- [x] Keys\n  - [ ] Keys\n- [ ] <img src=x>\n";
+    await pick(text);
+    delayed.resolve();
+    await older;
+    expect(document.querySelectorAll("[data-tab]")).toHaveLength(canvases.length + 1);
+    expect(field().value).toBe(text);
+    expect(get(`${active} .cx-progress`).textContent).toBe("1 of 3 done");
+    expect(document.querySelector(".cx-tasks img")).toBeNull();
+    click(`${active} [data-line="2"]`);
+    const first = get('[data-tab][aria-current="true"]');
+    expect(first.textContent).not.toBe("My list");
+    click(`${active} [data-more]`);
+    click(".cx-pop [data-remove]");
+    await pick(text);
+    expect(field().value).toBe(text);
+    expect(get('[data-tab][aria-current="true"]').textContent).not.toBe(first.textContent);
+    click(`${active} [data-more]`);
+    click(".cx-pop [data-remove]");
+    first.click();
+    click(".cx-restore");
+    const edited = text.replace("  - [ ]", "  - [x]");
+    expect(field().value).toBe(edited);
+    click(".cx-save");
+    expect(get<HTMLTextAreaElement>(".take-file textarea").value).toBe(edited);
+    expect(document.querySelector(".cx-toast button")).toBeTruthy();
+    click(".cx-toast button");
+    expect(field().value).toBe(text);
+    click(`${active} [data-add-task]`);
+    expect(field().value).toBe(text + "- [ ] ");
+    expect(document.activeElement).toBe(field());
+    click('[data-tab="mine"]');
+    expect(field().value).toBe("Unfinished");
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps a cancelled share and offers text on a new tap after Chrome refuses .md", async () => {
+  const share = vi
+    .fn()
+    .mockRejectedValueOnce(new DOMException("Cancelled", "AbortError"))
+    .mockRejectedValueOnce(new DOMException("Blocked", "NotAllowedError"))
+    .mockResolvedValueOnce(undefined);
+  vi.stubGlobal("navigator", { share, canShare: () => true });
+  vi.stubGlobal("URL", { createObjectURL: () => "blob:list", revokeObjectURL: vi.fn() });
+  get<HTMLDialogElement>(".take-file").showModal = vi.fn();
+  const download = vi.spyOn(get<HTMLAnchorElement>(".take-file a"), "click");
+  try {
+    click("[data-save-note]");
+    const button = get("[data-share]");
+    button.click();
+    await Promise.resolve();
+    expect(share).toHaveBeenCalledWith({
+      files: [expect.objectContaining({ name: "Launch notes.md" })],
+    });
+    expect(button.textContent).toBe("Share file");
+    button.click();
+    await Promise.resolve();
+    expect(share).toHaveBeenCalledTimes(2);
+    expect(download).not.toHaveBeenCalled();
+    expect(button.textContent).toBe("Share text");
+    expect(get(".take-file a").classList.contains("btn-primary")).toBe(true);
+    button.click();
+    expect(share).toHaveBeenLastCalledWith({
+      text: get<HTMLTextAreaElement>(".take-file textarea").value,
+    });
+    get(".take-file").dispatchEvent(new Event("close"));
+    click("[data-save-note]");
+    expect(button.textContent).toBe("Share text");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("leaves the text selectable when the browser blocks downloads and the clipboard", async () => {
+  const dialog = get<HTMLDialogElement>(".take-file");
+  dialog.showModal = vi.fn();
+  vi.stubGlobal("navigator", { clipboard: { writeText: () => Promise.reject() } });
+  vi.stubGlobal("URL", {});
+  try {
+    const launch = get<HTMLTextAreaElement>(".work-note textarea");
+    launch.focus();
+    launch.value = "Bring the frames";
+    click("[data-save-note]");
+    expect(get(".take-file a").hidden).toBe(true);
+    expect(get("[data-share]").hidden).toBe(true);
+    click("[data-copy]");
+    await Promise.resolve();
+    const preview = get<HTMLTextAreaElement>(".take-file textarea");
+    expect(document.activeElement).toBe(preview);
+    expect(preview.value.slice(preview.selectionStart, preview.selectionEnd)).toBe(launch.value);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("fits the canvas when the window changed size while the page loaded", () => {
   vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(720);
   for (const report of resized) report();

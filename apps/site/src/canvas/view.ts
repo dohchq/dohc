@@ -213,7 +213,21 @@ function room(canvas: Canvas, place: string) {
   return `<div class="cx-room" data-state="${talkOf(canvas)?.[1].state ?? ""}"><ul tabindex="0" aria-label="Messages">${messagesHtml(canvas, place)}</ul>${ask ? `<section class="cx-ask" aria-label="${esc(words.ask)}"><h3>${icon("agent", 16)}${esc(words.ask)}</h3><p>${esc(ask.question)}</p><div aria-live="polite" data-place="${place}">${askHtml(ask, place)}</div></section>` : ""}${composerHtml(canvas, place)}</div>`;
 }
 
-function note(widget: Widget) {
+function note(widget: Widget, place: string) {
+  if (widget.checklist) {
+    const opened = widget.checklist === "markdown";
+    return `<div class="cx-checklist"${opened ? " data-markdown" : ""}>
+      <div class="cx-list-head">
+        <label for="${place}">${opened ? "Edit Markdown" : "One item per line"}</label>
+        ${opened ? '<button type="button" data-add-task>+ Add item</button>' : '<button type="button" data-open-list>Open .md</button>'}
+      </div>
+      <textarea id="${place}" rows="3" autocomplete="off" spellcheck="false" placeholder="${opened ? "- [ ] Pack a charger" : "Book the train&#10;Pack a charger&#10;Water the basil"}"></textarea>
+      <div class="cx-progress"><span>Checklist</span><progress value="0" max="1" aria-label="Completed items"></progress></div>
+      <div class="cx-tasks"></div>
+      <p>${opened ? "Use + Add item to start a task." : "Type or paste your list here. Open .md puts a saved list on its own canvas. Nothing is uploaded."}</p>
+      <small>${opened ? "Editing a copy. Save before reloading." : "Reloading clears this list. Save a copy."}</small>
+    </div>`;
+  }
   const [title, ...lines] = widget.lines ?? [];
   const body =
     widget.html ??
@@ -249,7 +263,7 @@ export function bodyHtml(widget: Widget, canvas: Canvas, lists: Lists): string {
     case "web":
       return webHtml(widget, canvas, place);
     case "note":
-      return note(widget);
+      return note(widget, place);
     case "photo":
       return `<img class="cx-photo" src="${widget.image!.src}" alt="${esc(widget.image!.alt)}" width="544" height="344" decoding="async" draggable="false">`;
   }

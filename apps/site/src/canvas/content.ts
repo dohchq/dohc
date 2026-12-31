@@ -1,5 +1,4 @@
-// What the demo canvases hold when the page opens. Nothing here is saved: a
-// reload starts over.
+// The demo starts over on reload. A file the visitor took away is independent.
 
 export type PaperStyle = "Paper" | "Mint" | "Dusk" | "Lakeside";
 export type ListView = "table" | "board" | "calendar";
@@ -60,6 +59,8 @@ export interface Widget {
   /** A note's first line and its list, or the whole page as HTML. */
   lines?: readonly string[];
   html?: string;
+  /** A new list turns lines into tasks. An opened page keeps the original Markdown. */
+  checklist?: "lines" | "markdown";
   image?: { src: string; dark?: string; alt: string };
   /** The page about a pictured app. */
   href?: string;
@@ -409,6 +410,23 @@ const canvases: Canvas[] = [
         title: "Room",
         box: [890, 0, 296, 618],
         phone: [0, 0, 272, 462],
+      },
+    ],
+  },
+  {
+    id: "mine",
+    name: "My list",
+    paper: "Mint",
+    arrows: [],
+    room: [],
+    widgets: [
+      {
+        id: "checklist",
+        kind: "note",
+        checklist: "lines",
+        title: "My list",
+        box: [0, 0, 590, 410],
+        phone: [0, 0, 300, 476],
       },
     ],
   },

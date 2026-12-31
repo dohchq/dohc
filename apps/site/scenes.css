@@ -141,11 +141,10 @@
 .files ul { padding: 9px 9px 0; list-style: none; }
 .files li { display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 6px 12px; border-radius: 9px; font-size: 15.5px; font-weight: 520; letter-spacing: -.015em; }
 .files li img { width: 28px; height: 35px; object-fit: cover; border-radius: 3px; image-rendering: auto; }
-.files small { margin-left: auto; font-size: 13.5px; font-weight: 600; color: #a9e5bd; white-space: nowrap; }
+.files [data-save-note] { margin-left: auto; padding: 0 10px; min-height: 44px; border: 0; border-radius: 10px; font-size: 14px; font-weight: 600; background: #ffffff12; color: #a9e5bd; white-space: nowrap; }
 .files [data-saved] { background: #2a3350; }
 .files [data-saved='now'] { animation: saved 1.4s; }
 @keyframes saved { 0%, 45% { background: #2f7a58; } }
-.folder[data-before] small { visibility: hidden; }
 .folder[data-before] .files li { background: none; }
 .type-hint { margin-top: 30px; font-size: 15px; color: #ffe9d3; text-align: center; }
 .type-hint a { color: #ffd08a; font-weight: 600; text-underline-offset: 4px; }
@@ -167,7 +166,7 @@
 @media (max-width: 360px) {
   .files { width: 100%; }
   .files li { gap: 9px; padding-inline: 8px; font-size: 14px; }
-  .files small { font-size: 12px; }
+  .files [data-save-note] { padding-inline: 6px; font-size: 13px; }
 }
 @media (max-width: 760px) {
   .folder .window { height: 200px; object-fit: cover; object-position: 78% 50%; }

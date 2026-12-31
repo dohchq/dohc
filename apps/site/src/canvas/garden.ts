@@ -28,7 +28,7 @@ export function threadHtml(widget: Widget, { threads }: Canvas, place: string) {
   return `<div class="cx-thread" data-state="${thread.state}"><p class="cx-thread-top">${STATES[thread.state]}</p>${said}${asks ? `<p class="cx-question">${esc(thread.question!)}</p>${choicesHtml(id, thread, place)}` : ""}${thread.answer ? `<p class="cx-yours">${esc(thread.answer)}</p>` : ""}${thread.reply ? `<p>${esc(thread.reply)}</p>` : ""}</div>`;
 }
 
-const PLANTS = [
+export const PLANTS = [
   { name: "Basil", due: "Water today" },
   { name: "Monstera", due: "In 2 days" },
   { name: "Cactus", due: "In 9 days" },

@@ -1,4 +1,5 @@
 import { matchesBuild, releaseAssets } from "./release-assets.ts";
+import { isHandheld } from "./src/handheld.ts";
 
 const RELEASES_URL = "https://github.com/dohchq/dohc/releases";
 
@@ -46,9 +47,7 @@ const downloadBuilds = {
 
 function detectedDesktopPlatform() {
   const fingerprint = `${navigator.userAgentData?.platform ?? ""} ${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`;
-  if (/Android|iPhone|iPad|iPod|Mobile|CrOS/i.test(fingerprint)) return "unknown";
-  if (/Macintosh|MacIntel|Mac OS/i.test(fingerprint) && navigator.maxTouchPoints > 1)
-    return "unknown";
+  if (isHandheld() || /CrOS/i.test(fingerprint)) return "unknown";
   if (/Windows|Win32|Win64/i.test(fingerprint)) return "windows";
   if (/Macintosh|MacIntel|Mac OS/i.test(fingerprint)) return "mac";
   return "unknown";
