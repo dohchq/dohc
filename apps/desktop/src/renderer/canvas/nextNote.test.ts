@@ -2,6 +2,12 @@ import { markdownVerdict } from "@dohc/ydoc-projection/lossy-markdown";
 import { expect, it } from "vitest";
 import { nextNote } from "./nextNote";
 
+it("handles supplier URLs whose auto-linked parts have no source positions", () => {
+  const task = '- [ ] Order from "www.flour.com" today';
+  expect(nextNote(task)).toBe('- [ ] Order from "www\\.flour.com" today\n');
+  expect(nextNote("Supplier:www.flour.com\n\n- [ ] Bake")).toBe("- [ ] Bake\n");
+});
+
 it("keeps indented detail in wrapped tasks without absorbing a later conversation", () => {
   const note = [
     "- [ ] Pack the nut-free boxes, but",
