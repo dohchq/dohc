@@ -1,0 +1,7 @@
+CREATE TABLE takes (
+  id INTEGER PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  note TEXT NOT NULL,
+  score TEXT NOT NULL,
+  _record_version INTEGER NOT NULL DEFAULT 1
+) STRICT;

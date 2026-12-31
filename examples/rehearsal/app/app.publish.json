@@ -1,0 +1,10 @@
+{
+  "version": 8,
+  "entryPath": "index.js",
+  "inputs": ["index.js", "score.js", "desk.js", "panels.js", "pier.js", "stage.css"],
+  "dataset": {
+    "kind": "dataset",
+    "datasetPath": "rehearsal/list/dataset.json",
+    "operations": ["takes", "keep"]
+  }
+}

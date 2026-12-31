@@ -46,6 +46,7 @@ const EXAMPLE_TESTS = [
   "../../examples/shortlist/browser.test.mts",
   "../../examples/wayfarer/wayfarer.test.mts",
   "../../examples/wayfarer/browser.test.mts",
+  "../../examples/when-we-can/staged.test.mts",
 ];
 
 const common = {

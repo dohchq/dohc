@@ -1,0 +1,10 @@
+{
+  "version": 8,
+  "entryPath": "index.tsx",
+  "inputs": ["index.tsx", "model.ts", "Paper.tsx", "Miso.tsx", "Editor.tsx", "Ink.tsx", "flip.css"],
+  "dataset": {
+    "kind": "dataset",
+    "datasetPath": "flip/list/dataset.json",
+    "operations": ["readCards", "saveCard"]
+  }
+}

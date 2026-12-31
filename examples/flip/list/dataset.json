@@ -1,0 +1,29 @@
+{
+  "formatVersion": 2,
+  "datasetId": "6040f28c-1919-467d-afff-cb72e6429759",
+  "name": "Flip cards",
+  "tables": [
+    {
+      "name": "Cards",
+      "sqlName": "cards",
+      "primaryKey": "id",
+      "fields": [
+        { "sqlColumn": "id", "name": "ID", "type": "text", "required": true, "unique": true },
+        { "sqlColumn": "title", "name": "Title", "type": "text", "required": true },
+        { "sqlColumn": "front", "name": "Front", "type": "text", "required": true },
+        { "sqlColumn": "back", "name": "Back", "type": "text", "required": true },
+        { "sqlColumn": "side", "name": "Last side", "type": "text", "required": true },
+        { "sqlColumn": "marked", "name": "Marked (UTC ms)", "type": "number" },
+        { "sqlColumn": "morning", "name": "Reset at 8 am", "type": "checkbox", "required": true },
+        { "sqlColumn": "expires", "name": "Reset (UTC ms)", "type": "number" },
+        { "sqlColumn": "art", "name": "Drawings", "type": "text", "required": true },
+        { "sqlColumn": "prior", "name": "Previous mark", "type": "text" },
+        { "sqlColumn": "updated", "name": "Changed (UTC ms)", "type": "number", "required": true }
+      ]
+    }
+  ],
+  "operations": [
+    { "name": "readCards", "label": "Read my cards", "table": "cards", "kind": "action", "access": "owner", "readOnly": true, "fields": [] },
+    { "name": "saveCard", "label": "Draw, turn or undo a card", "table": "cards", "kind": "action", "access": "owner", "readOnly": false, "fields": [] }
+  ]
+}
