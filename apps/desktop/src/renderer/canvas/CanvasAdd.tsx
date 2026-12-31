@@ -1070,6 +1070,26 @@ export function CanvasAdd({
     }
     return twice;
   }, [list]);
+  const folderDetails = useMemo(() => {
+    const details = new Map<string, string>();
+    if (!browsing || spotlight || !repeated.size) return details;
+    const folders = list.filter((item) => "folder" in item);
+    for (const group of Map.groupBy(folders, ({ title }) => foldCase(title)).values()) {
+      if (group.length < 2) continue;
+      const byPlace = Map.groupBy(group, ({ folder }) => {
+        const parent = dirnameOf(folder);
+        if (!parent) return ctx.canvasTitles?.has(folder) ? "Canvas folder" : "Home folder";
+        const canvas = canvasFolderLabel(parent, ctx.canvasTitles);
+        return canvas ? "Canvas · " + canvas : "In " + parent;
+      });
+      // Even two canvases can share a name. Keep their folder ids out of the label.
+      for (const [place, matches] of byPlace)
+        matches.forEach(({ folder }, index) => {
+          details.set(folder, matches.length === 1 ? place : `${index + 1} · ${place}`);
+        });
+    }
+    return details;
+  }, [browsing, spotlight, list, repeated, ctx.canvasTitles]);
   // Where an item is kept, with a canvas folder shown by its canvas's name.
   function place(item: LibraryItem) {
     const path = containingFolder(item);
@@ -1451,11 +1471,13 @@ export function CanvasAdd({
             >
               {!needle && creation}
               {list.slice(0, limit).map((item) => {
-                if ("folder" in item)
+                if ("folder" in item) {
+                  const detail = folderDetails.get(item.folder);
                   return (
                     <button
                       key={`folder:${item.folder}`}
                       title={item.folder}
+                      aria-label={detail && `${item.title}, ${detail}`}
                       className="cv-add-entry"
                       onClick={() => {
                         if (item.canvas) {
@@ -1471,8 +1493,10 @@ export function CanvasAdd({
                       )}
                       <span>{item.title}</span>
                       {item.canvas ? <small>Canvas</small> : <ChevronRight size={14} />}
+                      {detail && <small>{detail}</small>}
                     </button>
                   );
+                }
                 if ("conversation" in item)
                   return (
                     <button

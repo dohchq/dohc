@@ -298,7 +298,7 @@
       &:has(> [data-art=folder]) {
         display:grid;grid-template-columns:minmax(0,max-content) 1fr;
         align-content:start;align-items:center;
-        & > .cv-art {grid-column:1/-1}
+        & > :is(.cv-art,small) {grid-column:1/-1}
         & > svg {margin:9px 6px 0 0}
       }
     }
