@@ -1361,6 +1361,14 @@ function View(props: SharedWorkspaceViewProps) {
                 refreshCauses={causes}
                 accessEnded={ended}
                 allowsFor={allowsFor}
+                canPlay={
+                  live &&
+                  !changing &&
+                  !cloud.pending &&
+                  !accountUnverified &&
+                  !otherAccount &&
+                  !files.error
+                }
                 canArrange={!view.savedVersion && editable(marker(canvasId))}
                 pull={pullQuietly}
                 onOpenFile={selectFile}

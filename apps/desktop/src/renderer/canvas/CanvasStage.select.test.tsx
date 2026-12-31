@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { card, mockStageBounds, renderStage, type StageProps } from "./CanvasStage.testSupport";
+import { fileDetails } from "./fileScope";
 import { fitCamera } from "./stageGeometry";
 import type { Bounds } from "./types";
 import { playSound } from "../sound";
@@ -108,6 +109,49 @@ it("adds one widget from its menu without a Shift key", () => {
   fireEvent.click(screen.getByRole("button", { name: "Widget settings" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Ask in Room", hidden: true }));
   expect(onAskInRoom).toHaveBeenCalledExactlyOnceWith([reference]);
+});
+
+it("offers distinct pictures in canvas order only in the open menu, keeping the Shift selection", () => {
+  const photo = (id: string, path: string, x: number, expectedObjectId = id) => ({
+    ...card(id, x),
+    source: { kind: "file" as const, path, expectedObjectId },
+  });
+  const left = photo("left", "Archive/Light.png", 0);
+  const right = photo("right", "canvas-42/Light.png", 300);
+  // The original sits exactly on the left picture. Layout order decides which is A.
+  const start = photo("start", "Original.png", 0);
+  const alias = photo("alias", "Other.png", 900, "start");
+  const note = { ...a, source: { kind: "file" as const, path: "Memo.md" } };
+  const compareDetails = fileDetails(
+    [left.source.path, right.source.path],
+    new Map([["canvas-42", "Winter walk"]]),
+  );
+  const lookup = vi.spyOn(compareDetails, "get");
+  const onCompare = vi.fn();
+  const { grip, selected, show } = setup({
+    placements: [right, note, left, start, alias],
+    compareDetails,
+    onCompare,
+  });
+  const original = within(screen.getByRole("article", { name: "start" }));
+  const open = () => fireEvent.click(original.getByRole("button", { name: "Widget settings" }));
+  const compare = () => screen.queryByRole("menuitem", { name: "Compare with…", hidden: true });
+  for (const id of ["start", "right"]) fireEvent.keyDown(grip(id), { key: "Enter", ...shift });
+  expect(lookup).not.toHaveBeenCalled();
+  open();
+  fireEvent.click(compare()!);
+  const rows = screen.getAllByRole("menuitem", { hidden: true });
+  expect(rows.slice(1).map((row) => row.getAttribute("aria-label"))).toEqual([
+    "Light.png · Archive",
+    "Light.png · Winter walk",
+  ]);
+  fireEvent.click(rows[1]!);
+  expect(onCompare).toHaveBeenCalledExactlyOnceWith([left, start]);
+  expect(selected()).toEqual(["right", "start"]);
+  show({ placements: [start, alias, note] });
+  open();
+  expect(screen.getByRole("menu", { hidden: true })).toBeTruthy();
+  expect(compare()).toBeNull();
 });
 
 it("fits and tidies the box selection even when another widget is active", () => {

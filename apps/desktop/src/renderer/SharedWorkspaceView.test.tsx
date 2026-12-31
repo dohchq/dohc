@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { cloneElement, useContext, useLayoutEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { bridgeMock } from "./workbench/chatBridgeMock.testHarness";
+import { arrowMark } from "./canvas/drawingScene.fixture";
+import { ResizeObserverStub } from "./layout.testSupport";
 import type {
   NoticeRow,
   RefreshSharedViewPayload,
@@ -1180,6 +1182,112 @@ it("shows a received canvas's background picture and runs its page only once the
   expect(within(canvas).queryByTitle("Canvas background")).toBeNull();
 });
 
+function shareWithArrows() {
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const id = crypto.randomUUID();
+  const folder = `canvas-${id}`;
+  const drawing = `${folder}/Drawing-${id}.excalidraw`;
+  const marker = `${folder}/canvas.dohc.json`;
+  const card = (letter: string, x: number) => ({
+    id: crypto.randomUUID(),
+    reference: letter.repeat(43),
+    z: 1,
+    bounds: { x, y: 0, width: 400, height: 300 },
+  });
+  const start = card("S", 500);
+  const finish = card("F", 0);
+  const missing = card("M", 1000);
+  const layout = canvasLayout(id, [finish, start, missing]);
+  const arrow = (from: string, to: string) =>
+    arrowMark([500, 150], [400, 150], {
+      customData: {
+        dohc: {
+          version: 1,
+          folder,
+          start: { id: from, u: 0, v: 0.5 },
+          end: { id: to, u: 1, v: 0.5 },
+        },
+      },
+    });
+  // A stale reference points into the route, but its file is no longer in the share.
+  const scene = canvasText({
+    type: "excalidraw",
+    elements: [arrow(missing.id, start.id), arrow(start.id, finish.id)],
+  });
+  files = [
+    marker,
+    drawing,
+    `${folder}/Start.md`,
+    `${folder}/Finish.md`,
+    `${folder}/canvas.background.html`,
+  ];
+  const read = vi.fn(async () => scene);
+  fake("readWorkspaceText").mockImplementation(async ({ relativePath }: { relativePath: string }) =>
+    relativePath === drawing ? read() : canvasText(layout),
+  );
+  fake("describeWorkReferences").mockResolvedValue({
+    links: [
+      { reference: start.reference, open: { to: "file", path: `${folder}/Start.md` } },
+      { reference: finish.reference, open: { to: "file", path: `${folder}/Finish.md` } },
+      { reference: missing.reference, open: { to: "file", path: `${folder}/Gone.md` } },
+    ],
+  });
+  return { drawing, read, scene };
+}
+
+it("follows received arrows offline, skips missing files and never starts the background", async () => {
+  const { drawing, read } = shareWithArrows();
+  render(show(VIEW_SHARE));
+  const launch = await screen.findByRole("button", { name: "Play canvas" });
+  const start = screen.getByRole("article", { name: "Start" });
+  const finish = screen.getByRole("article", { name: "Finish" });
+  expect(read).not.toHaveBeenCalled();
+  launch.focus();
+  fireEvent.click(launch);
+  const dialog = await screen.findByRole("dialog", { name: "Play Print fair" });
+  expect(called("readWorkspaceText")).toContainEqual([{ workspaceId: ID, relativePath: drawing }]);
+  expect(start.hasAttribute("data-cv-active")).toBe(true);
+  fireEvent.keyDown(dialog, { key: "ArrowRight" });
+  expect(finish.hasAttribute("data-cv-active")).toBe(true);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Route map" }));
+  expect(dialog.textContent).not.toContain("Gone");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Exit Play" }));
+  await waitFor(() => expect(document.activeElement).toBe(launch));
+  expect(read).toHaveBeenCalledTimes(1);
+  for (const name of ["drawingRead", "visualPreview", "moveSharedWidgets", "writeWorkspaceText"])
+    expect(called(name)).toEqual([]);
+});
+
+it("drops a late drawing on account change and uses layout order if the next read fails", async () => {
+  const { read, scene } = shareWithArrows();
+  const held = Promise.withResolvers<typeof scene>();
+  read.mockReturnValueOnce(held.promise).mockRejectedValueOnce(new Error("unreadable drawing"));
+  const view = render(show(VIEW_SHARE));
+  const launch = () => screen.queryByRole("button", { name: "Play canvas" });
+  fireEvent.click(await screen.findByRole("button", { name: "Play canvas" }));
+  await waitFor(() => expect(read).toHaveBeenCalledOnce());
+  sessionChanged("changing");
+  expect(launch()).toBeNull();
+  fake("cloudStatus").mockResolvedValue(ANOTHER);
+  sessionChanged();
+  await waitFor(() => expect(banner()).toContain("other@dohc.test"));
+  expect(launch()).toBeNull();
+  await act(async () => held.resolve(scene));
+  expect(screen.queryByRole("dialog", { name: "Play Print fair" })).toBeNull();
+  fake("cloudStatus").mockResolvedValue(RECIPIENT);
+  sessionChanged();
+  fireEvent.click(await screen.findByRole("button", { name: "Play canvas" }));
+  const dialog = await screen.findByRole("dialog", { name: "Play Print fair" });
+  expect(dialog.textContent).toContain("Following the layout");
+  expect(document.querySelector("[data-cv-active]")?.textContent).toContain("Finish");
+  view.rerender(show(withShare({ ended: true })));
+  expect(dialog.isConnected).toBe(false);
+  expect(launch()).toBeNull();
+});
+
 it("shows a received canvas as arranged, moves only its open widgets and runs none of the owner's content", async () => {
   const canvasId = crypto.randomUUID();
   const folder = `canvas-${canvasId}`;
@@ -1387,6 +1495,7 @@ it("opens only the selected shared build, and closes it when the grant disappear
   render(show(withShare({ access: "view" })));
   const card = await screen.findByRole("article", { name: "Shared app" });
   expect(card.querySelector("webview")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Play canvas" })).toBeNull();
   fireEvent.click(within(card).getByRole("button", { name: "Open app" }));
   await waitFor(() =>
     expect(card.querySelector("webview")?.getAttribute("partition")).toBe("isolated"),

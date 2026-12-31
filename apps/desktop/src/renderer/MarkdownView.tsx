@@ -83,6 +83,7 @@ import {
   parseFrontmatter,
 } from "./markdown/frontmatter";
 import type { BlockNavigationTarget, MarkdownEditorHandle } from "./editor/MarkdownEditor";
+import { useSlipHost } from "./editor/useSlipHost";
 import { scrollToPlace } from "./editor/scrollToPlace";
 import {
   noteBlocks,
@@ -1071,6 +1072,7 @@ export function MarkdownView(props: {
     if (displayDoc) return prepareArtifactSource(displayDoc);
   }, [displayDoc]);
   const [showSource, setShowSource] = useState(false);
+  const slips = useSlipHost(props.workspaceId, props.path, engine.versionId);
   const [sourceProjection, setSourceProjection] = useState<{
     documentKey: string;
     doc: Y.Doc;
@@ -1597,6 +1599,7 @@ export function MarkdownView(props: {
   if (displayDoc) {
     return (
       <div ref={viewRef} className="flex min-h-0 flex-1 flex-col">
+        {slips.desk}
         {changeMarksReader}
         <ViewActions
           onShare={onShareCurrentPath}
@@ -1764,6 +1767,7 @@ export function MarkdownView(props: {
               ref={attachEditor}
               value={props.body}
               onDirty={() => undefined}
+              pullApart={showSource || opening ? undefined : slips.open}
               workspaceId={props.workspaceId}
               path={props.path}
               comments
@@ -1794,6 +1798,7 @@ export function MarkdownView(props: {
 
   return (
     <div ref={viewRef} className="flex min-h-0 flex-1 flex-col">
+      {slips.desk}
       {changeMarksReader}
       <ViewActions
         onShare={onShareCurrentPath}

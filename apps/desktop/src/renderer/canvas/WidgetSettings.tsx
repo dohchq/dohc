@@ -1,4 +1,4 @@
-import { Ellipsis, Minimize2, Plus, Undo2 } from "lucide-react";
+import { Columns2, Ellipsis, Minimize2, Plus, Undo2 } from "lucide-react";
 import {
   createContext,
   useCallback,
@@ -137,12 +137,14 @@ export function WidgetFrame({
   onRestore,
   actions,
   alsoOn,
+  compareWith,
   children,
 }: {
   title: ReactNode;
   onRestore?: () => void;
   actions: MenuEntry[];
   alsoOn?: () => MenuItem[];
+  compareWith?: () => MenuItem[];
   children: ReactNode;
 }) {
   const [list, setList] = useState<ListControls | null>(null);
@@ -159,7 +161,19 @@ export function WidgetFrame({
   const [own, setOwn] = useState<readonly MenuEntry[]>([]);
   const [open, setOpen] = useState(false);
   const items: MenuEntry[] = own.length ? [...own, "separator"] : [];
-  // Only look through other layouts when a person opens this menu.
+  // Only the open menu looks through other widgets and layouts.
+  const matches = open && compareWith?.();
+  if (matches && matches.length)
+    items.push(
+      {
+        id: "compare-with",
+        label: "Compare with…",
+        icon: <Columns2 size={15} />,
+        items: matches,
+        onSelect: () => {},
+      },
+      "separator",
+    );
   const places = open && alsoOn?.();
   if (places && places.length)
     items.push(

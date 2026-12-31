@@ -146,6 +146,9 @@ export function takeTypeAhead(
     if (draft !== undefined && aside !== undefined)
       void dismissOrphanedDraft(note.workspaceId, aside, draft);
   }
+  // A dialog may have returned focus to its opener since the hold began.
+  // Only release it while this note still owns typing. A click or Tab wins.
+  releaseFocus(hold);
   hold.end();
   return taken;
 }

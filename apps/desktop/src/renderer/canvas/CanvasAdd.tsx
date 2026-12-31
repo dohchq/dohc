@@ -1,4 +1,5 @@
 import { isCanvasBackground } from "@dohc/workspace-contracts/canvas";
+import { insideFolders } from "./fileScope";
 import { Link2 } from "lucide-react";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import {
@@ -96,14 +97,6 @@ const relinkSections = [
   { name: "Calendar", icon: CalendarDays },
 ] as const;
 const sections = [...relinkSections, { name: "Browser", icon: Globe }] as const;
-// Whether `path` is one of `folders` or inside one: a lookup per ancestor
-// rather than a scan of every folder for every path.
-export function insideFolders(folders: ReadonlySet<string> | undefined, path: string): boolean {
-  if (!folders?.size) return false;
-  for (let end = path.length; end > 0; end = path.lastIndexOf("/", end - 1))
-    if (folders.has(end === path.length ? path : path.slice(0, end))) return true;
-  return false;
-}
 
 // A search's last answer, while the next words are searched. It goes when a
 // search fails, the box is emptied, or the home changes.

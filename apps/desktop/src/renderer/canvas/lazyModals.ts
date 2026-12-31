@@ -11,6 +11,26 @@ export const LazyCanvasTablePaste = preloadableDialog(
 export const LazyCanvasHistory = preloadableDialog(() =>
   import("./CanvasHistory").then((mod) => mod.CanvasHistory),
 );
+export const LazyCanvasPlay = preloadableDialog(
+  () => import("./CanvasPlay").then((mod) => mod.CanvasPlay),
+  "Play canvas",
+);
+export const LazyCanvasStory = preloadableDialog(
+  () => import("./CanvasStory").then((mod) => mod.CanvasStory),
+  "Table for Two",
+);
+export const LazyCanvasTimeLens = preloadableDialog(
+  () => import("./CanvasTimeLens").then((mod) => mod.CanvasTimeLens),
+  "Time lens",
+);
+export const LazyCanvasTakes = preloadableDialog(
+  () => import("./CanvasTakes").then((mod) => mod.CanvasTakes),
+  "Note versions",
+);
+export const LazyCanvasImageCompare = preloadableDialog(
+  () => import("./CanvasImageCompare").then((mod) => mod.CanvasImageCompare),
+  "Compare images",
+);
 export const LazyCanvasPublish = preloadableLazy(() =>
   import("./CanvasPublish").then((mod) => mod.CanvasPublish),
 );

@@ -37,6 +37,29 @@ it("closes a loading review before the panel under it", () => {
   expect(closeReview).toHaveBeenCalledOnce();
 });
 
+it("returns to the opener when a loading dialog was replaced by its contents", async () => {
+  const Dialog = preloadableDialog<Props>(
+    async () =>
+      ({ onClose }) => <Overlay onClose={onClose}>Choose a path</Overlay>,
+    "Opening…",
+  );
+  const button = <button>Play</button>;
+  const { rerender } = render(<>{button}</>);
+  const opener = screen.getByRole("button");
+  opener.focus();
+  rerender(
+    <>
+      {button}
+      <Dialog onClose={() => {}} />
+    </>,
+  );
+  expect(screen.getByText("Opening…")).toBeTruthy();
+  await screen.findByText("Choose a path");
+  rerender(<>{button}</>);
+  await act(async () => {});
+  expect(document.activeElement).toBe(opener);
+});
+
 it("shows a dialog that failed to load as a dialog to close or try again", async () => {
   const Dialog = preloadableDialog(loadsOnSecondTry());
   const onClose = vi.fn();

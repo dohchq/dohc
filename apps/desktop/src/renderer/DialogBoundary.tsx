@@ -1,8 +1,9 @@
-import type { ComponentType, ReactNode } from "react";
+import { useRef, type ComponentType, type ReactNode } from "react";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { dialogPanel, Overlay } from "./Overlay";
 import { PreloadableFallback, preloadableLazy } from "./preloadableLazy";
 import { SecondaryButton } from "./ui/controls";
+import { useFocusReturn } from "./ui/focusReturn";
 
 // Keeps a dialog that fails from taking the window with it. Its note shows
 // where the dialog's content would, or as a dialog of its own with `overlay`.
@@ -56,13 +57,21 @@ export function preloadableDialog<Props extends object>(
   const View = preloadableLazy(load);
   function Dialog(props: Props) {
     const { close, onClose = close, visible = true }: Closes = props;
+    // The loaded overlay can only remember the loading panel, which disappears
+    // in the same commit. Keep the original opener across that handoff.
+    const loadingPanel = useRef<HTMLDivElement>(null);
+    useFocusReturn(!!(loadingLabel && visible && onClose), loadingPanel);
     return (
       <DialogBoundary onClose={onClose} overlay={!!onClose} hidden={!visible}>
         {loadingLabel && visible && onClose ? (
           // Keep Close Tab and Escape on this dialog while its code loads over another panel.
           <PreloadableFallback
             fallback={
-              <Overlay onClose={onClose} panelProps={dialogPanel(loadingLabel)}>
+              <Overlay
+                panelRef={loadingPanel}
+                onClose={onClose}
+                panelProps={dialogPanel(loadingLabel)}
+              >
                 <div className="dohc-elevated flex items-center gap-4 rounded-xl border border-line bg-panel p-4 text-[13px]">
                   <span role="status">{loadingLabel}</span>
                   <SecondaryButton size="compact" onClick={onClose}>

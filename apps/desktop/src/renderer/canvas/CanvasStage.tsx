@@ -1,5 +1,7 @@
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import {
   Bot,
+  CopyPlus,
   FilePlus2,
   Globe,
   MessageCirclePlus,
@@ -9,7 +11,9 @@ import {
   X,
 } from "lucide-react";
 import {
+  lazy,
   memo,
+  Suspense,
   type Ref,
   useCallback,
   useEffect,
@@ -63,20 +67,28 @@ import { useCardMotion } from "./cardMotion";
 import { CanvasReadableProvider, openNow } from "./openNear";
 import { usePeek } from "./peek";
 import { flyToTab } from "./tabFlight";
-import type { Bounds, Camera, Move, MoveInput, Placement, Point } from "./types";
+import type { Bounds, Camera, CanvasContext, Move, MoveInput, Placement, Point } from "./types";
 import { isMain } from "../../canvasLayout";
 import { overlaps, widgetSize } from "./canvasPlacement";
 import { AgentLight } from "./AgentLight";
 import { roomLink, SelectionCanvas } from "./SelectionCanvas";
+import { canTakeNotes } from "./canvasTakesModel";
+import { keyboardPassage, startPassage, stillHere, type PassageDrag } from "./canvasPassage";
+import type { PassageCopy } from "./CopyPassage";
+import { canCompareImages } from "./canvasImageCompareModel";
+import { inCanvasOrder } from "./canvasPlayModel";
 import { isTypingAhead } from "./typeAhead";
 import { WidgetFrame } from "./WidgetSettings";
 import type { MenuEntry, MenuItem } from "../ui/Menu";
+import { NameLine } from "../ui/NameLine";
 import { CanvasInk, InkFailed, type InkProps } from "./CanvasInkLayer";
 import type { CameraLink } from "./types";
 import { CANVAS_MOVED } from "../editor/floatingMenuPosition";
 import { playSound } from "../sound";
 import { QuestionEdges, QuestionPin } from "./needsYou/QuestionGuide";
 import "./stage.css";
+
+const CopyPassage = lazy(() => import("./CopyPassage").then((m) => ({ default: m.CopyPassage })));
 
 export type CanvasPosition = { center: Point; zoom: number };
 
@@ -134,12 +146,17 @@ interface Props {
   onPeekJump?(): void;
   onTidy?(ids: readonly string[]): void;
   onNewCanvas?(ids: readonly string[]): void;
+  onTryNote?(note: Placement): void;
+  onCompare?(items: readonly Placement[]): void;
+  compareDetails?: ReadonlyMap<string, string>;
   onAskInRoom?(references: readonly string[]): void;
   onExpand(id: string): void;
   // A key gives no warning, so it leaves behind what the canvas mustn't close without one.
   onRemove?(ids: readonly string[], input?: "key"): void;
   onDropFiles?(files: File[], at: Point): void;
   onNewNote?(at: Point): void;
+  passageContext?: CanvasContext;
+  onFirstLetter?(letter: string): void;
   onPaste?(text: string, files: File[], spreadsheet: boolean, at?: Point): void;
   dropLabel?: string;
   // False where no canvas tabs show below the stage.
@@ -185,6 +202,10 @@ const LIFT_PX = 8;
 
 function client(event: { clientX: number; clientY: number }): Point {
   return { x: event.clientX, y: event.clientY };
+}
+
+function canCompare(items: readonly Placement[]) {
+  return items.length === 2 && (canTakeNotes(items) || canCompareImages(items));
 }
 
 // Focus on the paper, a widget's frame or a button around them leaves these keys to the canvas.
@@ -406,7 +427,16 @@ function CanvasStageInner(props: Props) {
   const lastHandle = useRef<string | null>(null);
   const cardElements = useRef(new Map<string, HTMLElement>());
   const [hand, setHand] = useState(false);
-  const [drop, setDrop] = useState<Point | null>(null);
+  const [drop, setDrop] = useState<(Point & { passage?: boolean }) | null>(null);
+  const passage = useRef<PassageDrag | null>(null);
+  const [copy, setCopy] = useState<PassageCopy>();
+  const ctx = props.passageContext;
+  if (copy && (!ctx || ctx.versionEpoch !== copy.epoch || !stillHere(copy.note, placements)))
+    setCopy(undefined);
+  useLayoutEffect(() => {
+    passage.current = null;
+    setDrop((previous) => (previous?.passage ? null : previous));
+  }, [ctx?.channel.id, ctx?.versionEpoch]);
   // Where the camera is going, and where it is on screen. They differ only during a motion.
   const live = useRef(camera);
   const shown = useRef(camera);
@@ -643,6 +673,36 @@ function CanvasStageInner(props: Props) {
     if (!active() || gesture.current || peek.shown() || !props.onAskInRoom) return;
     props.onAskInRoom(references);
     setPicked(NONE);
+  }
+
+  function compareWith(from: Placement) {
+    const matches = placements.filter(
+      (p) => p !== from && p.source?.kind === "file" && canCompare([from, p]),
+    );
+    const choices: MenuItem[] = [];
+    for (const p of inCanvasOrder(matches)) {
+      if (p.source?.kind !== "file") continue;
+      const name = fileDisplayName(p.source.path);
+      const detail = props.compareDetails?.get(p.source.path);
+      const title = detail ? name + " · " + detail : name;
+      choices.push({
+        id: "compare-" + p.id,
+        label: (
+          <>
+            <NameLine name={name} />
+            {detail && <NameLine name={detail} className="text-[12px] text-muted" />}
+          </>
+        ),
+        ariaLabel: title,
+        title,
+        onSelect: () => {
+          // Tied positions keep layout order, just as they do for a Shift selection.
+          const pair = placements.filter((item) => item === from || item === p);
+          props.onCompare?.(inCanvasOrder(pair));
+        },
+      });
+    }
+    return choices;
   }
 
   const cardMotion = useCardMotion({
@@ -1292,6 +1352,7 @@ function CanvasStageInner(props: Props) {
     interruptFlick(event);
     finish();
     setHand(false);
+    passage.current = null;
     setDrop(null);
   });
 
@@ -1361,6 +1422,23 @@ function CanvasStageInner(props: Props) {
       return event.preventDefault();
     }
     if (event.ctrlKey || event.metaKey) return;
+    // An empty desk has no widgets to peek at. Give even "z" to the new note.
+    // Buttons, editors, drawing mode and commands keep their keyboard behavior.
+    if (
+      props.onFirstLetter &&
+      paper &&
+      !placements.length &&
+      !hand &&
+      !props.ink?.active &&
+      !event.repeat &&
+      event.key.trim() &&
+      [...event.key].length === 1 &&
+      !(event.shiftKey && (event.code === "Digit1" || event.code === "Digit2"))
+    ) {
+      event.preventDefault();
+      props.onFirstLetter(event.key);
+      return;
+    }
     if (event.key === "Delete" || event.key === "Backspace") {
       const ids = selection.map((p) => p.id);
       if (!ids.length || !props.onRemove) {
@@ -1471,6 +1549,17 @@ function CanvasStageInner(props: Props) {
     )
       return;
     const target = event.target as HTMLElement;
+    if (ctx && !copy && event.shiftKey && onPaper(stage.current)) {
+      const selected = keyboardPassage(event.nativeEvent, placements);
+      if (selected) {
+        event.preventDefault();
+        event.stopPropagation();
+        const { x, y, width } = selected.note.bounds;
+        stage.current?.focus({ preventScroll: true });
+        setCopy({ ...selected, at: { x: x + width + 20, y }, epoch: ctx.versionEpoch });
+        return;
+      }
+    }
     if (event.key === "Escape") {
       if (target.closest(".cv-selection")) stage.current?.focus({ preventScroll: true });
       if (escape()) {
@@ -1616,6 +1705,33 @@ function CanvasStageInner(props: Props) {
     }
   }
   function paperFiles(event: DragEvent<HTMLDivElement>) {
+    const drag = passage.current;
+    if (
+      ctx &&
+      !copy &&
+      drag &&
+      event.nativeEvent.isTrusted &&
+      !event.defaultPrevented &&
+      (event.target === stage.current || event.target === plane.current) &&
+      onPaper(event.target) &&
+      !drag.view.isDestroyed &&
+      drag.view.editable &&
+      drag.view.state.doc === drag.selection.$from.doc &&
+      stillHere(drag.note, placements) &&
+      event.dataTransfer.types.includes(drag.marker) &&
+      !event.dataTransfer.types.includes("Files")
+    ) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      const at = local(client(event));
+      if (event.type !== "drop") return setDrop({ ...at, passage: true });
+      passage.current = null;
+      setDrop(null);
+      stage.current?.focus({ preventScroll: true });
+      const { note, selection } = drag;
+      setCopy({ note, selection, at: world(shown.current, at), epoch: ctx.versionEpoch });
+      return;
+    }
     if (!(event.target as Element).closest(".cv-draw")) files(event);
   }
 
@@ -1649,6 +1765,22 @@ function CanvasStageInner(props: Props) {
           return;
         props.onNewNote?.(world(shown.current, local(client(event))));
       }}
+      onDragStartCapture={(event) => {
+        passage.current = null;
+        if (
+          ctx &&
+          !copy &&
+          onPaper(stage.current) &&
+          event.currentTarget.contains(event.target as Node)
+        )
+          startPassage(event.nativeEvent, placements, (drag) => {
+            passage.current = drag;
+          });
+      }}
+      onDragEndCapture={() => {
+        passage.current = null;
+        setDrop(null);
+      }}
       onDragOverCapture={drawingFiles}
       onDropCapture={drawingFiles}
       onDragOver={paperFiles}
@@ -1663,6 +1795,11 @@ function CanvasStageInner(props: Props) {
       }}
     >
       {props.background}
+      {copy && ctx && (
+        <Suspense fallback={null}>
+          <CopyPassage ctx={ctx} copy={copy} done={() => setCopy(undefined)} />
+        </Suspense>
+      )}
       <div className="cv-peek-label cv-glass" ref={peekLabel} aria-hidden />
       {(props.onTidy || props.onNewCanvas || (props.onAskInRoom && selection.some(roomLink))) &&
         selection.length > 0 &&
@@ -1684,6 +1821,11 @@ function CanvasStageInner(props: Props) {
             askAction={askAction}
             onAsk={props.onAskInRoom && askInRoom}
             selected={selection}
+            onCompare={
+              props.onCompare && canCompare(selection)
+                ? () => props.onCompare?.(selection)
+                : undefined
+            }
             camera={cameraLink}
             ink={!!props.ink}
             onCreate={
@@ -1699,6 +1841,13 @@ function CanvasStageInner(props: Props) {
           const expanded = expandedId === p.id;
           const b = p.bounds;
           const actions: MenuEntry[] = [];
+          if (props.onTryNote && canTakeNotes([p]))
+            actions.push({
+              id: "try-note",
+              label: "Try another version",
+              icon: <CopyPlus size={15} />,
+              onSelect: () => props.onTryNote?.(p),
+            });
           const link = roomLink(p);
           if (link && props.onAskInRoom)
             actions.push({
@@ -1776,6 +1925,11 @@ function CanvasStageInner(props: Props) {
                     : (p.source?.kind ?? "unavailable")
               }
               aria-labelledby={`cv-title-${p.id}`}
+              aria-description={
+                ctx && canTakeNotes([p])
+                  ? `Drag text or a block onto the canvas to copy it to a new note. For selected text, press ${window.dohcDesktop?.platform === "darwin" ? "Command" : "Control"} plus Shift plus C.`
+                  : undefined
+              }
               tabIndex={-1}
               inert={!!expandedId && !expanded}
               data-cv-expanded={expanded ? "" : undefined}
@@ -1802,6 +1956,9 @@ function CanvasStageInner(props: Props) {
               <WidgetFrame
                 actions={actions}
                 alsoOn={props.alsoOn && (() => props.alsoOn!(p.id))}
+                compareWith={
+                  props.onCompare && p.source?.kind === "file" ? () => compareWith(p) : undefined
+                }
                 title={
                   <>
                     {(p.privateThread || p.decision || p.source?.kind === "room") && (
@@ -1923,7 +2080,14 @@ function CanvasStageInner(props: Props) {
             }}
           >
             <FilePlus2 size={16} />
-            {props.dropLabel ?? "Add to canvas"}
+            {drop.passage ? (
+              <>
+                Copy text to new note
+                <kbd>{window.dohcDesktop?.platform === "darwin" ? "⇧⌘C" : "Ctrl+Shift+C"}</kbd>
+              </>
+            ) : (
+              (props.dropLabel ?? "Add to canvas")
+            )}
           </span>
         </div>
       )}

@@ -16,13 +16,14 @@ import {
   type RefObject,
   type SetStateAction,
 } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import {
   Archive,
   ArchiveRestore,
   ArrowLeft,
   Images,
   ArrowUpRight,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -45,6 +46,7 @@ import {
   MessageCircle,
   Moon,
   PenLine,
+  Play,
   Pin,
   PinOff,
   Plus,
@@ -63,6 +65,7 @@ import {
   UserPlus,
   Trash2,
   RotateCcw,
+  ScanSearch,
   Zap,
 } from "lucide-react";
 import {
@@ -143,6 +146,7 @@ import {
   CanvasActivity,
   CanvasStyle,
   createMarkdown,
+  passageHolds,
   pasteOnCanvas,
   looksLikeCells,
   type QuickSection,
@@ -163,6 +167,8 @@ import { useSparks } from "./widgetSpark";
 import type { AgentLights } from "./agentLights";
 import { createAgentWatch } from "./agentWatch";
 import { CanvasFileIcon } from "./CanvasArtwork";
+import { StartWithFiles, startingFile } from "./StartWithFiles";
+import { fileDetails, insideFolders } from "./fileScope";
 import { CanvasThread, CanvasThreadPicker, type ThreadDrafts } from "./CanvasThreads";
 import { CollectionFieldMarksProvider } from "../collections/collectionFieldMarks";
 import { MessageDeleteRole } from "../workbench/messageDelete";
@@ -200,6 +206,9 @@ import {
 } from "./CanvasStage";
 import { CanvasZoom } from "./CanvasZoom";
 import { CanvasUpdates } from "./CanvasUpdates";
+import { isPlayable, type PlayEdge } from "./canvasPlayModel";
+import { ownedPage } from "./timeLens";
+import { canCompareImages } from "./canvasImageCompareModel";
 import { AskInRoom } from "../editor/askInRoom";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile, FileWidget } from "./CanvasFile";
@@ -210,6 +219,11 @@ import {
   LazyCanvasAgents,
   LazyCanvasData,
   LazyCanvasHistory,
+  LazyCanvasPlay,
+  LazyCanvasStory,
+  LazyCanvasTakes,
+  LazyCanvasImageCompare,
+  LazyCanvasTimeLens,
   LazyCanvasPublish,
   LazyCanvasSyncedPublishedApps,
   LazyOwnerAppReviewDialog,
@@ -335,6 +349,7 @@ const SETTINGS_ROWS = [
 ] as const;
 
 type Sheet =
+  | "start-with-files"
   | "link-thread"
   | "new-thread"
   | {
@@ -1461,10 +1476,10 @@ function Desk({
     stage.current?.restore(view);
     stage.current?.focusStage();
   }
-  const framePair = useRef<string | undefined>(undefined);
+  const frameNewWidgets = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
-    if (framePair.current === id && id && !position.current) stage.current?.fit();
-    framePair.current = undefined;
+    if (frameNewWidgets.current === id && id && !position.current) stage.current?.fit();
+    frameNewWidgets.current = undefined;
   }, [records, id]);
   const cameraFor = (canvas: string): Camera => cameras.current[canvas] ?? blankCamera;
   const camera = id ? cameraFor(id) : blankCamera;
@@ -2357,8 +2372,8 @@ function Desk({
     if (cards.length !== ids.length || !cards.some((card) => card.reference !== "room")) return;
     void create(undefined, cards);
   }
-  async function create(source?: Layout, cards?: Card[], file?: string) {
-    if (inFlight.current || !live.current || (file && (selected.current || creatingPlan.current)))
+  async function create(source?: Layout, cards?: Card[], paths?: readonly string[]) {
+    if (inFlight.current || !live.current || (paths && (selected.current || creatingPlan.current)))
       return;
     inFlight.current = true;
     setCreating(true);
@@ -2369,14 +2384,21 @@ function Desk({
     };
     const { plan, sourceId } = creation;
     try {
-      if (file) {
+      if (paths) {
         // Resolve before persisting the plan. A refused file must never leave
         // an empty canvas behind, and a retry must keep the original reference.
-        const item = { kind: "file" as const, path: file };
-        const reference = await referenceFor(workspaceId, item);
-        if (!live.current) return;
+        const items: { source: Source; reference: string }[] = [];
+        for (let i = 0; i < paths.length; i += 16) {
+          const batch = paths.slice(i, i + 16).map(async (path) => {
+            const source = { kind: "file" as const, path };
+            return { source, reference: await referenceFor(workspaceId, source) };
+          });
+          items.push(...(await Promise.all(batch)));
+          if (!live.current) return;
+        }
         const { center, size } = viewOf(plan.id);
-        plan.cards = placeCards(plan, [{ source: item, reference }], center, size).layout.cards;
+        plan.cards = placeCards(plan, items, center, size).layout.cards;
+        if (plan.cards.length > 1) plan.cards = tidyCards(plan.cards, size);
       }
       creatingPlan.current = creation;
       pauseSelectedApps(creation);
@@ -2401,7 +2423,12 @@ function Desk({
     } catch (cause) {
       if (!live.current) return;
       if (creatingPlan.current !== creation) {
-        report("Couldn’t start a canvas with this file.", cause);
+        report(
+          paths && paths.length > 1
+            ? "Couldn’t start a canvas with these files."
+            : "Couldn’t start a canvas with this file.",
+          cause,
+        );
         return;
       }
       if (cause instanceof OccupiedFolder) {
@@ -2409,7 +2436,7 @@ function Desk({
         setPending(undefined);
         localStorage.removeItem(pendingKey);
         report(
-          file
+          paths
             ? "Couldn’t use this folder. Open the file and try again."
             : "Couldn’t use this folder. Try New canvas again.",
           cause,
@@ -2802,6 +2829,19 @@ function Desk({
   const createLabel = pendingPlan ? "Resume creating " + pendingPlan.title : "New canvas";
   const starting = !current && (creating || activation?.target === "first-canvas");
   const firstCanvas = !allRecords.length && !unavailableIds.length;
+  const canStartWithFiles =
+    drawHere &&
+    !openVersion &&
+    !pendingPlan &&
+    !versionMoves &&
+    (firstCanvas || (!!current && !current.layout.cards.length && canLinkInRoom(current.channel)));
+  const starterFiles = useMemo(
+    () =>
+      canStartWithFiles
+        ? files.filter((f) => startingFile(f) && !insideFolders(deletedFolders, f.path))
+        : [],
+    [canStartWithFiles, files, deletedFolders],
+  );
   const hasFiles = files.some((entry) => !entry.path.endsWith("/canvas.dohc.json"));
   const group = archive ? ordered.filter((tab) => tab.archive === archive) : tabs;
   function moveCanvas(from: string, to: string) {
@@ -2924,7 +2964,7 @@ function Desk({
         intent !== "background" &&
         (visit === undefined || visit === openRequest.current) &&
         !(slow && departures.current !== departuresBefore);
-      const { changed: placedAll } = change(canvas, (now) => {
+      const { changed: placedAll, step } = change(canvas, (now) => {
         reached = true;
         const match = intent === "reference" ? intent : "view";
         // A single new card gets its own free space below. Don't shrink it to fit a stack.
@@ -2988,7 +3028,7 @@ function Desk({
           ) {
             const bounds = beside(now.cards[0]!.bounds, focus.bounds, size);
             if (bounds) {
-              framePair.current = canvas;
+              frameNewWidgets.current = canvas;
               return { ...now, cards: [...now.cards, { ...focus, bounds }] };
             }
           }
@@ -2996,6 +3036,18 @@ function Desk({
             const bounds = freeSpace([...now.cards, ...threads], focus.bounds, center, size, at);
             stage.current?.reveal(bounds, "nearest");
             return { ...now, cards: [...now.cards, { ...focus, bounds }] };
+          }
+          // Fill an empty paper in pick order. Stacking photos under one another
+          // would hide the next grip as soon as the first photo is selected.
+          if (
+            !at &&
+            !now.cards.length &&
+            !threads.length &&
+            placed.layout.cards.length > 1 &&
+            items.every(({ source }) => source.kind === "file")
+          ) {
+            frameNewWidgets.current = canvas;
+            return { ...now, cards: tidyCards(placed.layout.cards, size, center) };
           }
           const view = { x: center.x - size.width / 2, y: center.y - size.height / 2, ...size };
           const added = placed.layout.cards.slice(now.cards.length);
@@ -3006,6 +3058,8 @@ function Desk({
         }
         return placed.layout;
       });
+      if (placedAll && hold && passageHolds.has(hold))
+        announce("Copied text to a new note. Undo removes it from the canvas.", canvas, step);
       if (items.length && !reached) unplaced();
       if (appCard && (placedAll || alreadyPlaced) && !Array.isArray(input) && input.kind === "app")
         openApp(canvas, appCard, input.path, opensDirectly(record));
@@ -3678,7 +3732,7 @@ function Desk({
         if (current) desk.ctx?.open({ kind: "file", path });
         else {
           desk.close();
-          void desk.create(undefined, undefined, path);
+          void desk.create(undefined, undefined, [path]);
         }
       },
       importFiles: () => {
@@ -3785,6 +3839,7 @@ function Desk({
             offerThreads={visible ? Boolean(offerThreads) : false}
             pendingPlanMatches={pendingPlan?.id === canvas}
             canCreate={visible && !creating && !pendingPlan}
+            offerFiles={visible && starterFiles.length > 0}
             focusRoomHere={visible && focusRoom === canvas}
             roomFocusHere={visible && roomFocus?.canvasId === canvas ? roomFocus : null}
             questionHere={visible && questionFocus?.canvas === canvas ? questionFocus : null}
@@ -3826,6 +3881,11 @@ function Desk({
             <Plus size={16} />
             {createLabel}
           </button>
+          {firstCanvas && starterFiles.length > 0 && (
+            <button className="cv-btn" onClick={() => show("start-with-files")}>
+              <Layers size={16} /> Start with files
+            </button>
+          )}
           {hasFiles && (
             <button
               className="cv-btn"
@@ -4053,6 +4113,19 @@ function Desk({
       )}
       {!runtime.workspaceStopped && (
         <>
+          {sheet === "start-with-files" && sheetOwner === id && canStartWithFiles && (
+            <Panel title="Start with files" close={close} wide>
+              <StartWithFiles
+                files={starterFiles}
+                titles={canvasTitles}
+                start={(paths) => {
+                  close();
+                  if (ctx) ctx.open(paths.map((path) => ({ kind: "file", path })));
+                  else void create(undefined, undefined, paths);
+                }}
+              />
+            </Panel>
+          )}
           {targeted?.action === "paste" &&
             targeted.canvas === id &&
             ctx &&
@@ -4691,6 +4764,7 @@ type CanvasLayerProps = {
   offerThreads: boolean;
   pendingPlanMatches: boolean;
   canCreate: boolean;
+  offerFiles: boolean;
   focusRoomHere: boolean;
   roomFocusHere: { canvasId: string; threadId?: string; messageId?: string } | null;
   questionHere: QuestionFocus | null;
@@ -4749,6 +4823,7 @@ const CanvasLayer = memo(function CanvasLayer({
   offerThreads,
   pendingPlanMatches,
   canCreate,
+  offerFiles,
   focusRoomHere,
   roomFocusHere,
   questionHere,
@@ -4794,6 +4869,17 @@ const CanvasLayer = memo(function CanvasLayer({
     [resolved, sourcesRef],
   );
   const cards = useMemo(() => record.layout.cards.filter(desktopCard), [record.layout.cards]);
+  const fileLabels = useMemo(
+    () =>
+      fileDetails(
+        cards.flatMap((card) => {
+          const source = sourceFor(card);
+          return source?.kind === "file" ? [source.path] : [];
+        }),
+        contextForCard.canvasTitles,
+      ),
+    [cards, sourceFor, contextForCard.canvasTitles],
+  );
   const comparisons = useMemo(() => cards.filter(isDecisionCard), [cards]);
   const compare = useCallback(
     (decision: DecisionCard["decision"], inRoom?: boolean) =>
@@ -4872,6 +4958,72 @@ const CanvasLayer = memo(function CanvasLayer({
   // Once Draw has opened here, the drawing stays: its first file may still be on the way.
   const [drew, setDrew] = useState(drawingHere);
   if (drawingHere && !drew) setDrew(true);
+  const [edges, setEdges] = useState<readonly PlayEdge[]>([]);
+  type Tool = "play" | "lens" | "story" | readonly Placement[];
+  const [opened, setOpened] = useState<{ tool: Tool; epoch?: number } | null>(null);
+  const [story, setStory] = useState<{ paths: string[]; endings: boolean; epoch?: number }>();
+  const tool = opened?.tool;
+  const toolsHere =
+    visible &&
+    drawHere &&
+    isMain(versionId) &&
+    !openVersion &&
+    !expandedId &&
+    !drawingHere &&
+    !loading &&
+    !pendingPlanMatches;
+  const canType =
+    toolsHere &&
+    !sheetOpenHere &&
+    canAsk &&
+    !inkHere &&
+    !threadsPending &&
+    !threadsError &&
+    !placements.length;
+  const offerStory = canType && canLinkInRoom(record.channel);
+  // An optional shortcut through the five files we just placed. Leave no
+  // marker or lesson state behind in the canvas or in the files.
+  const storyHere = story && visible && canAsk && story.epoch === contextForCard.versionEpoch;
+  if (story && !storyHere) setStory(undefined);
+  const pair =
+    storyHere && toolsHere && !tool && !sheetOpenHere && placements.length === story.paths.length
+      ? (story.endings ? story.paths.slice(3) : story.paths.slice(1, 3)).flatMap((path) =>
+          placements.filter((p) => p.source?.kind === "file" && p.source.path === path),
+        )
+      : [];
+  const firstLetter = useCallback(
+    (firstLetter: string) => {
+      void createMarkdown(contextForCard, { firstLetter });
+    },
+    [contextForCard],
+  );
+  // A sleeping layer stays mounted. Never resume its dialog or a draft for a replaced file.
+  const selectedFiles = tool && typeof tool !== "string" ? tool : null;
+  const images = selectedFiles && canCompareImages(selectedFiles);
+  const available =
+    toolsHere &&
+    !sheetOpenHere &&
+    opened?.epoch === contextForCard.versionEpoch &&
+    (tool !== "story" || offerStory) &&
+    (!selectedFiles ||
+      selectedFiles.every((file) =>
+        placements.some(
+          (p) =>
+            p.id === file.id &&
+            p.reference === file.reference &&
+            p.source?.kind === "file" &&
+            file.source?.kind === "file" &&
+            p.source.path === file.source.path,
+        ),
+      ));
+  if (tool && !available) setOpened(null);
+  const playing = available && tool === "play";
+  const setTool = useCallback(
+    (tool: Tool) => setOpened({ tool, epoch: contextForCard.versionEpoch }),
+    [contextForCard.versionEpoch],
+  );
+  const tryNote = useCallback((p: Placement) => setTool([p]), [setTool]);
+  const closeTool = useCallback(() => setOpened(null), []);
   const ink = useMemo(
     () =>
       warmHere && drawHere && (inkHere || drew)
@@ -4879,11 +5031,13 @@ const CanvasLayer = memo(function CanvasLayer({
             ctx: contextForCard,
             active: drawingHere && !expandedId,
             exists: inkHere,
+            onEdges: setEdges,
             canAsk,
             dark: style === "Dusk",
             onReady: () => {
               const d = deskRef.current;
-              if (visible && !d.position.current && !expandedId) d.stage.current?.restore(null);
+              if (visible && !playing && !d.position.current && !expandedId)
+                d.stage.current?.restore(null);
             },
             close: () => deskRef.current.setDrawing(undefined),
             onUnsaved: (unsaved: boolean) => onUnsavedInk(record.layout.id, unsaved),
@@ -4895,6 +5049,7 @@ const CanvasLayer = memo(function CanvasLayer({
       drawHere,
       inkHere,
       drew,
+      playing,
       drawingHere,
       contextForCard,
       expandedId,
@@ -4915,9 +5070,10 @@ const CanvasLayer = memo(function CanvasLayer({
     (next: Camera, chosen: CanvasPosition | null) => {
       const d = deskRef.current;
       d.cameras.current[canvas] = next;
-      if (visible) d.position.current = chosen;
+      // A tour borrows the camera. Keep the person's reading position for the next visit.
+      if (visible && !playing) d.position.current = chosen;
     },
-    [canvas, visible, deskRef],
+    [canvas, visible, playing, deskRef],
   );
   const onFocus = useCallback(
     (key: string) => {
@@ -5119,10 +5275,15 @@ const CanvasLayer = memo(function CanvasLayer({
                 : Table2;
       const key = appKey(canvas, p.id);
       const name = cardHeading(source, runningKeys.has(key), canvasNames[key]);
+      const detail = source.kind === "file" && fileLabels.get(source.path);
       return (
-        <span className="cv-heading">
+        <span
+          className="cv-heading"
+          title={detail && source.kind === "file" ? source.path : undefined}
+        >
           {source.kind === "file" ? <CanvasFileIcon path={source.path} /> : <Icon size={16} />}
           <span>{name}</span>
+          {detail && <small className="cv-file-detail">{detail}</small>}
           {source.kind === "room" && roomRunning && <small>Running</small>}
         </span>
       );
@@ -5134,6 +5295,7 @@ const CanvasLayer = memo(function CanvasLayer({
       runningKeys,
       canvasNames,
       roomRunning,
+      fileLabels,
       cards,
       missingFiles,
       lookupError,
@@ -5432,6 +5594,17 @@ const CanvasLayer = memo(function CanvasLayer({
       report,
     ],
   );
+  const titleOf = (p: Placement) => {
+    const key = appKey(canvas, p.id);
+    const detail = p.source?.kind === "file" && fileLabels.get(p.source.path);
+    if (detail && p.source?.kind === "file") return fileDisplayName(p.source.path) + " · " + detail;
+    return p.source
+      ? cardHeading(p.source, runningKeys.has(key), canvasNames[key])
+      : (threadsByKey?.get(p.id)?.title ?? "Widget");
+  };
+  const focusCard = (id: string | null) =>
+    id === null ? deskRef.current.setActive(null) : onFocus(id);
+  const toolKey = JSON.stringify([workspaceId, canvas, contextForCard.versionEpoch]);
   return (
     <div
       ref={root}
@@ -5443,6 +5616,107 @@ const CanvasLayer = memo(function CanvasLayer({
       aria-label={record.layout.title}
       data-current-canvas={visible ? canvas : undefined}
     >
+      {toolsHere &&
+        updateSlot &&
+        createPortal(
+          <>
+            {placements.some(isPlayable) && (
+              <button
+                type="button"
+                className="cv-icon"
+                aria-label="Play canvas"
+                title="Play canvas · Follow arrows or move through widgets in order"
+                onClick={() => setTool("play")}
+              >
+                <Play size={17} />
+              </button>
+            )}
+            {placements.some((p) => p.source?.kind === "file" && ownedPage(p.source.path)) && (
+              <button
+                type="button"
+                className="cv-icon"
+                aria-label="Time lens"
+                title="Time lens · Look through earlier versions of your notes"
+                onClick={() => setTool("lens")}
+              >
+                <ScanSearch size={17} />
+              </button>
+            )}
+          </>,
+          updateSlot,
+        )}
+      {playing && stageRef && (
+        <LazyCanvasPlay
+          key={toolKey}
+          ctx={contextForCard}
+          placements={placements}
+          stage={stageRef}
+          position={deskRef.current.position}
+          active={activeId}
+          focus={focusCard}
+          title={titleOf}
+          edges={ink ? edges : []}
+          close={closeTool}
+        />
+      )}
+      {available && tool === "story" && (
+        <LazyCanvasStory
+          key={toolKey}
+          ctx={contextForCard}
+          close={closeTool}
+          added={(paths) => setStory({ paths, endings: false, epoch: contextForCard.versionEpoch })}
+        />
+      )}
+      {story && pair.length === 2 && (
+        <div className="cv-story-suggestion cv-glass">
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            onClick={() => {
+              setTool(pair);
+              setStory(story.endings ? undefined : { ...story, endings: true });
+            }}
+          >
+            {story.endings ? "Mix the endings" : "Compare the two shifts"}{" "}
+            <ChevronRight size={15} />
+          </button>
+          <button
+            type="button"
+            aria-label="Dismiss story suggestion"
+            onClick={() => setStory(undefined)}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+      {available && tool === "lens" && (
+        <LazyCanvasTimeLens
+          key={toolKey}
+          ctx={contextForCard}
+          placements={placements}
+          camera={deskRef.current.cameras.current[canvas] ?? camera}
+          title={titleOf}
+          activeId={activeId}
+          close={closeTool}
+        />
+      )}
+      {available &&
+        selectedFiles &&
+        (images ? (
+          <LazyCanvasImageCompare
+            key={toolKey}
+            ctx={contextForCard}
+            selected={selectedFiles}
+            close={closeTool}
+          />
+        ) : (
+          <LazyCanvasTakes
+            key={toolKey}
+            ctx={contextForCard}
+            selected={selectedFiles}
+            close={closeTool}
+          />
+        ))}
       {updateSlot && stageRef && seenIn && (
         <CanvasUpdates
           key={JSON.stringify([seenIn, versionId])}
@@ -5453,13 +5727,8 @@ const CanvasLayer = memo(function CanvasLayer({
           stage={stageRef}
           position={deskRef.current.position}
           active={activeId}
-          focus={(id) => (id === null ? deskRef.current.setActive(null) : onFocus(id))}
-          title={(p) => {
-            const key = appKey(canvas, p.id);
-            return p.source
-              ? cardHeading(p.source, runningKeys.has(key), canvasNames[key])
-              : (threadsByKey?.get(p.id)?.title ?? "Widget");
-          }}
+          focus={focusCard}
+          title={titleOf}
         />
       )}
       <AgentLightsContext value={lightsHere}>
@@ -5494,6 +5763,9 @@ const CanvasLayer = memo(function CanvasLayer({
             onPeekJump={visible ? onPeekJump : undefined}
             onReuse={onReuse}
             onNewCanvas={canCreate ? onNewCanvas : undefined}
+            onTryNote={toolsHere ? tryNote : undefined}
+            onCompare={toolsHere ? setTool : undefined}
+            compareDetails={fileLabels}
             onAskInRoom={canLink ? onAskInRoom : undefined}
             onExpand={onExpand}
             onRemove={onRemove}
@@ -5503,6 +5775,12 @@ const CanvasLayer = memo(function CanvasLayer({
             onRoomSettings={contextForCard.openSettings}
             onDropFiles={onDropFiles}
             onNewNote={onNewNote}
+            passageContext={
+              toolsHere && canAsk && canLink && !sheetOpenHere && !tool && !inkHere && !background
+                ? contextForCard
+                : undefined
+            }
+            onFirstLetter={canType && !tool ? firstLetter : undefined}
             onPaste={onPaste}
             dropLabel={"Copy to " + record.layout.title}
             renderTitle={renderTitle}
@@ -5520,6 +5798,19 @@ const CanvasLayer = memo(function CanvasLayer({
       )}
       {!placements.length && !threadsPending && !drawingHere && (
         <div className="cv-welcome">
+          {offerStory && (
+            <button
+              type="button"
+              className="cv-story-start"
+              aria-haspopup="dialog"
+              onClick={() => setTool("story")}
+            >
+              <span>
+                <BookOpen size={14} />
+                Try a story
+              </span>
+            </button>
+          )}
           <h2>{record.layout.title}</h2>
           <div className="cv-welcome-actions">
             {offerThreads && (
@@ -5542,6 +5833,12 @@ const CanvasLayer = memo(function CanvasLayer({
               <MessageCircle size={15} />
               Room
             </button>
+            {offerFiles && (
+              <button className="cv-btn" onClick={() => deskRef.current.show("start-with-files")}>
+                <Layers size={15} />
+                Start with files
+              </button>
+            )}
             <button className="cv-btn" onClick={() => deskRef.current.show("add")}>
               <Plus size={15} />
               Library
@@ -5549,8 +5846,9 @@ const CanvasLayer = memo(function CanvasLayer({
           </div>
           {!openVersion && (
             <span className="cv-paste-hint">
-              Paste spreadsheet cells with {bridge().platform === "darwin" ? "⌘V" : "Ctrl+V"} to
-              make a table
+              {canType
+                ? "Start typing, drop files or paste a link"
+                : "Double-click to write a note, drop files or paste a link"}
             </span>
           )}
         </div>
