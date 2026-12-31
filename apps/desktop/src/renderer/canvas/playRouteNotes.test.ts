@@ -185,6 +185,34 @@ it("turns a chosen lantern repair into the first half of a shadow show", async (
   }
 });
 
+it.each([
+  ["\\-18°C", "-18°C"],
+  ["Try C\\+\\+ cable. Check the \\+\\+ terminal.", "Try C++ cable. Check the ++ terminal."],
+  ["Ask ops\\@dock.example", "Ask ops@dock.example"],
+  ["See https\\://status.example", "See https://status.example"],
+  ["See www\\.dock.example", "See www.dock.example"],
+  ["Use \\&#35; for hash.", "Use &#35; for hash."],
+])("keeps literal directions through a second reading of %s", async (input, expected) => {
+  const stops = [piano, market];
+  const { first } = await compare(stops, ["- [[Piano]] → [[Fish Market]] " + input]);
+  expect(first.edges[0]?.reason).toBe(expected);
+  const path: PlayPath = {
+    sources: [vans.id, boats.id],
+    from: piano.id, destination: market.id, edges: first.edges,
+  };
+  const checked = await checkWalk(
+    canvasContext({ folder: "Bay" }),
+    { path, trail: [piano.id, market.id], cards: [vans, boats, ...stops] },
+    new AbortController().signal,
+  );
+  const kept = card("kept", "Bay/Kept.md");
+  const doc = markdownToYDoc(walkMarkdown(checked, kept.source.path), CURRENT_READING);
+  const saved = yDocToMarkdown(doc);
+  doc.destroy();
+  const reread = await compare(stops, [saved], [], [], [kept, boats]);
+  expect(reread.first.edges[0]?.reason).toBe(expected);
+});
+
 it("keeps delimiters in a filename and quoted link syntax in advice through a normal save", async () => {
   const lamp = card("lamp", "Store/100% [wax] #2.md");
   const longName = card("lamp", "Store/" + "#".repeat(165) + ".md");
