@@ -90,7 +90,7 @@ test("a late description cannot link a new home or send another batch for the ol
   fireEvent.click(screen.getByRole("button", { name: "Updates 1" }));
   expect(screen.getAllByRole("region")).toHaveLength(1);
   expect(screen.getByText("Unread in Room")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Now", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "Now" }));
   expect(onWidget).toHaveBeenCalledWith(
     expect.objectContaining({ canvas: canvases[1]!.layout.id }),
   );
