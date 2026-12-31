@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { getDohcProseMirrorSchema, parseRichdocMarkdown } from "@dohc/ydoc-projection";
 import { markdownVerdict } from "@dohc/ydoc-projection/lossy-markdown";
-import { TextSelection } from "@tiptap/pm/state";
+import { NodeSelection, TextSelection, type Selection } from "@tiptap/pm/state";
+import { CellSelection, TableMap } from "@tiptap/pm/tables";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { canvasContext } from "./canvasContext.testSupport";
+import { keyboardPassage } from "./canvasPassage";
 import { CopyPassage, passageNote, type PassageCopy } from "./CopyPassage";
 import { passageMarkdown } from "./paperText";
 import { endTypeAhead } from "./typeAhead";
@@ -61,6 +63,54 @@ function setup() {
     );
   return { room, link, ctx, show, done, createWorkspaceFile };
 }
+
+function keyboardCopy(selection: Selection) {
+  const card = document.createElement("div");
+  card.className = "cv-card";
+  card.dataset.cvId = copy.note.id;
+  const dom = card.appendChild(document.createElement("div"));
+  dom.className = "dohc-notion-editor";
+  const view = { dom, editable: true, state: { doc: selection.$from.doc, selection } };
+  Object.assign(dom, { editor: { view } });
+  const event = {
+    target: dom,
+    isTrusted: true,
+    code: "KeyC",
+    ctrlKey: true,
+    shiftKey: true,
+  } as KeyboardEvent;
+  const passage = keyboardPassage(event, [copy.note]);
+  return passage && passageNote(passage);
+}
+
+it("copies a full row, a blank final cell and a backwards rectangle in reading order", () => {
+  const tableDoc = schema.nodeFromJSON(
+    parseRichdocMarkdown("| Item | Qty | Cost |\n| --- | --- | --- |\n| Milk | 3 | $4 |\n| Tea | 5 | |"),
+  );
+  const table = tableDoc.child(0);
+  const map = TableMap.get(table);
+  const cell = (row: number, col: number) => tableDoc.resolve(1 + map.positionAt(row, col, table));
+  const row = (index: number) => keyboardCopy(CellSelection.rowSelection(cell(index, 0)));
+  expect(row(1)?.text).toBe("| Milk | 3 | $4 |");
+  expect(row(2)?.text).toBe("| Tea | 5 |  |");
+  const rectangle = keyboardCopy(new CellSelection(cell(2, 2), cell(1, 1)));
+  expect(rectangle?.text).toBe("| 3 | $4 |\n| 5 |  |");
+  expect(markdownVerdict(rectangle!.initialText)).toBe("clear");
+});
+
+it("keeps inline and display TeX literal in a block drag and a keyboard copy", () => {
+  const line = "The limit is $10$ kg.";
+  const formula = "$$\n\\frac{1}{2}\n$$";
+  const mathDoc = schema.nodeFromJSON(parseRichdocMarkdown(line + "\n\n" + formula));
+  const block = passageNote({ ...copy, selection: NodeSelection.create(mathDoc, 0) });
+  expect(block.text).toBe(line);
+  expect(block.initialText).toContain("The limit is \\$10\\$ kg");
+  const inline = keyboardCopy(TextSelection.create(mathDoc, 1, mathDoc.child(0).nodeSize - 1));
+  expect(inline?.text).toBe(line);
+  const display = keyboardCopy(NodeSelection.create(mathDoc, mathDoc.child(0).nodeSize));
+  expect(display?.text).toBe(formula);
+  expect(markdownVerdict(display!.initialText)).toBe("clear");
+});
 
 it("opens an editable copy with the whole source title linked to the repeated heading", () => {
   const markdown = passageMarkdown("Blue lantern", "Field notes/Harbor #2.md", {
