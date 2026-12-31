@@ -32,6 +32,8 @@ import {
 } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { dialogPanel, Overlay } from "../Overlay";
+import { useFocusSurface } from "../ui/focusReturn";
+import { isComposingKey } from "../ui/keys";
 import { foldCase } from "../workbench/quick-open-rank";
 import { CanvasActivity } from "./CanvasFooter";
 import type { Layout } from "./canvasStore";
@@ -85,6 +87,9 @@ const icons = {
   calendar: CalendarDays,
 };
 const label = (w: MapWidget) => (w.detail ? w.title + " · " + w.detail : w.title);
+const sourceLabel = (w: MapWidget) =>
+  w.kind === "file" || w.kind === "record" ? label(w) : w.title;
+const normalize = (text: string) => foldCase(text.trim()).replace(/\s+/g, " ");
 
 // Reuse the tab indicators even for canvases on later pages. A running
 // agent alone doesn't need attention. Looking at the map acknowledges nothing.
@@ -156,6 +161,31 @@ function Route() {
 }
 
 type Tile = Canvas & { id: string; title: string; widgets: MapWidget[] };
+
+// Pick one destination for the caption, the highlighted placement and Enter.
+// Ties keep canvas order, then prefer the frontmost placement on that canvas.
+function searchTile(tile: Tile, query: string, words: string[]) {
+  const canvas = normalize(tile.title);
+  const canvasHit = words.every((word) => canvas.includes(word));
+  const matches: MapWidget[] = [];
+  let exact: MapWidget | undefined;
+  for (const widget of tile.widgets) {
+    const title = normalize(widget.title);
+    const name = widget.detail ? title + " " + normalize(widget.detail) : title;
+    if (
+      !words.some((word) => name.includes(word)) ||
+      !words.every((word) => name.includes(word) || canvas.includes(word))
+    )
+      continue;
+    matches.push(widget);
+    if (title === query || name === query) exact = widget;
+  }
+  if (!canvasHit && !matches.length) return;
+  const hit = canvas === query ? undefined : (exact ?? (canvasHit ? undefined : matches.at(-1)));
+  const rank = canvas === query ? 0 : exact ? 1 : canvasHit ? 2 : 3;
+  return { tile, matches, rank, hit };
+}
+
 function MapTile({
   tile,
   here,
@@ -166,6 +196,8 @@ function MapTile({
   distance,
   follow,
   matches,
+  hit,
+  first,
   size,
   open,
   jump,
@@ -180,26 +212,33 @@ function MapTile({
   distance?: number;
   follow: (id: string) => void;
   matches: MapWidget[];
+  hit?: MapWidget;
+  first: boolean;
   size: { width: number; height: number };
   open: Props["onCanvas"];
   jump: Props["onWidget"];
-  preview: (reference?: string) => void;
+  preview: (sourceId?: string) => void;
 }) {
   const { title, id, widgets } = tile;
   const [index, setIndex] = useState(false);
   const [limit, setLimit] = useState(50);
   const [hover, setHover] = useState<string>();
-  const shared = (matches.length ? matches : widgets).findLast((w) => w.reference === trace);
+  const shared = trace
+    ? (matches.length ? matches : widgets).findLast((w) => w.sourceId === trace)
+    : undefined;
   const target =
-    stop?.enter ?? stop?.leave ?? shared ?? matches[0] ?? widgets.find((w) => w.card === active);
+    stop?.enter ?? stop?.leave ?? hit ?? shared ?? widgets.find((w) => w.card === active);
   const sequence = (w: MapWidget) => {
     if (w === shared) return 0;
     if (stop?.enter === w) return stop.index * 2 - 1;
     if (stop?.leave === w) return stop.index * 2;
   };
   const lit = (w: MapWidget) =>
-    sequence(w) !== undefined || w.reference === trace || matches.includes(w) || undefined;
-  const caption = widgets.find((w) => w.card === hover) ?? target ?? widgets.at(-1);
+    sequence(w) !== undefined ||
+    (trace && w.sourceId === trace) ||
+    matches.includes(w) ||
+    undefined;
+  const caption = hit ?? widgets.find((w) => w.card === hover) ?? target ?? widgets.at(-1);
   const { buttons, marks, view } = useMemo(
     () =>
       projectWidgets(
@@ -214,7 +253,7 @@ function MapTile({
   );
   const point = (w?: MapWidget) => {
     setHover(w?.card);
-    preview(w?.reference);
+    preview(w?.sourceId);
   };
   return (
     <section
@@ -229,12 +268,14 @@ function MapTile({
           title={title}
           aria-label={"Open canvas " + title}
           aria-current={here ? "page" : undefined}
+          data-map-first={(first && !hit) || undefined}
           onClick={() => open(id)}
         >
           {stop && <b>{stop.index + 1}</b>}
           {tile.pinned && <Pin size={13} />}
           {tile.drawing && <PenLine size={14} aria-label="Drawing" />}
           <strong>{title}</strong>
+          {first && !hit && <kbd aria-hidden>Enter</kbd>}
           {here && <small>Here</small>}
           {tile.settled && (
             <small>
@@ -256,9 +297,16 @@ function MapTile({
         )}
       </div>
       <div className="hm-caption">
-        {caption && !index ? (
-          <button className="cv-btn" title={label(caption)} onClick={() => jump(caption)}>
+        {caption && (!index || hit) ? (
+          <button
+            className="cv-btn"
+            title={label(caption)}
+            aria-label={label(caption)}
+            data-map-first={(first && !!hit) || undefined}
+            onClick={() => jump(caption)}
+          >
             <WidgetLabel widget={caption} />
+            {first && hit && <kbd aria-hidden>Enter</kbd>}
           </button>
         ) : (
           <span>{index ? "All widgets" : tile.drawing ? "Drawing" : "No mapped widgets"}</span>
@@ -298,6 +346,7 @@ function MapTile({
               title={label(w)}
               data-kind={w.kind}
               data-map-stop={sequence(w)}
+              data-hit={w === hit || undefined}
               data-lit={lit(w)}
               data-active={w.card === active || undefined}
               onPointerEnter={() => point(w)}
@@ -322,6 +371,7 @@ function MapTile({
                 key={w.card}
                 className="cv-btn"
                 title={label(w)}
+                aria-label={label(w)}
                 data-lit={lit(w)}
                 onClick={() => jump(w)}
               >
@@ -355,6 +405,9 @@ export function HomeMap(props: Props) {
   const [hovered, setHovered] = useState<string>();
   const [page, setPage] = useState(0);
   const [routeLimit, setRouteLimit] = useState(24);
+  const panel = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  useFocusSurface(panel, () => search.current);
   const grid = useRef<HTMLDivElement>(null);
   const [sizes, setSizes] = useState(new Map<string, DOMRectReadOnly>());
   const routes = useMemo(
@@ -367,34 +420,23 @@ export function HomeMap(props: Props) {
   );
   const reached = useMemo(() => routesFrom(current, routes), [current, routes]);
   const steps = useMemo(() => routeTo(reached, destination), [reached, destination]);
-  const locked = routes.find((r) => r.widget.reference === selected);
-  const query = foldCase(filter.trim());
+  const locked = routes.find((r) => r.sourceId === selected);
+  const query = normalize(filter);
   const results = useMemo(() => {
+    const result = (tile: Tile) => ({ tile, matches: [] as MapWidget[], rank: 0, hit: undefined });
     if (steps) {
       const byId = new Map(maps.map((tile) => [tile.id, tile]));
-      return steps.map((stop) => ({
-        tile: byId.get(stop.canvas)!,
-        canvasHit: true,
-        matches: [] as MapWidget[],
-      }));
+      return steps.map((stop) => result(byId.get(stop.canvas)!));
     }
-    const words = query.split(/\s+/);
-    return maps.flatMap((tile) => {
+    const words = query.split(" ");
+    const found = maps.flatMap((tile) => {
       if (attentionOnly && !attention.has(tile.id)) return [];
       if (locked && !locked.canvases.has(tile.id)) return [];
-      const canvasName = foldCase(tile.title);
-      const canvasHit = !query || canvasName.includes(query);
-      const matches = query
-        ? tile.widgets.filter((w) => {
-            const name = foldCase(label(w));
-            return (
-              words.some((word) => name.includes(word)) &&
-              words.every((word) => name.includes(word) || canvasName.includes(word))
-            );
-          })
-        : [];
-      return canvasHit || matches.length ? [{ tile, canvasHit, matches }] : [];
+      if (!query) return [result(tile)];
+      const match = searchTile(tile, query, words);
+      return match ? [match] : [];
     });
+    return query ? found.sort((a, b) => a.rank - b.rank) : found;
   }, [maps, query, locked, attentionOnly, attention, steps]);
   const last = Math.max(0, Math.ceil(results.length / PAGE) - 1);
   const at = Math.min(last, page);
@@ -403,17 +445,17 @@ export function HomeMap(props: Props) {
   const shared = useMemo(() => {
     const page = results.slice(at * PAGE, (at + 1) * PAGE);
     const counts = new Map<string, number>();
-    for (const { tile, matches } of page) {
-      const refs = new Set((query ? matches : tile.widgets).map((w) => w.reference));
-      for (const ref of refs) counts.set(ref, (counts.get(ref) ?? 0) + 1);
+    for (const { tile, hit } of page) {
+      const ids = query ? [hit?.sourceId] : new Set(tile.widgets.map((w) => w.sourceId));
+      for (const id of ids) if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
     }
     return counts;
   }, [at, results, query]);
   const route = steps
     ? undefined
     : (locked ??
-      routes.find((r) => r.widget.reference === hovered && shared.has(r.widget.reference)) ??
-      routes.find((r) => (shared.get(r.widget.reference) ?? 0) > 1));
+      routes.find((r) => r.sourceId === hovered && shared.has(r.sourceId)) ??
+      routes.find((r) => (shared.get(r.sourceId) ?? 0) > 1));
   // One observer for the page. At five canvases the first has a wider field.
   const visibleIds = visible.map(({ tile }) => tile.id).join();
   useLayoutEffect(() => {
@@ -430,7 +472,10 @@ export function HomeMap(props: Props) {
   useLayoutEffect(() => {
     const scroll = grid.current?.parentElement;
     if (scroll) scroll.scrollTop = 0;
-  }, [at, query, locked?.widget.reference, destination, attentionOnly]);
+  }, [at, query, locked?.sourceId, destination, attentionOnly]);
+  useLayoutEffect(() => {
+    if (destination) grid.current?.querySelector<HTMLElement>(".hm-title")?.focus();
+  }, [destination]);
 
   function reset() {
     setAttentionOnly(false);
@@ -444,13 +489,28 @@ export function HomeMap(props: Props) {
     reset();
     setDestination(id);
   }
+  function showAll() {
+    reset();
+    search.current?.focus();
+  }
   return (
-    <Overlay onClose={props.close} panelProps={{ ...dialogPanel("Home map"), className: "hm-map" }}>
+    <Overlay
+      panelRef={panel}
+      onClose={props.close}
+      panelProps={{ ...dialogPanel("Home map"), className: "hm-map" }}
+    >
       <header>
         <MapIcon size={21} />
         <h2>Home map</h2>
         <span role="status">
           {results.length === 1 ? "1 canvas" : results.length + " canvases"}
+          {query && first && (
+            <span className="sr-only">
+              {first.hit
+                ? `. Enter opens ${label(first.hit)} on ${first.tile.title}`
+                : `. Enter opens canvas ${first.tile.title}`}
+            </span>
+          )}
         </span>
         {(attention.size > 0 || attentionOnly) && (
           <button
@@ -469,6 +529,7 @@ export function HomeMap(props: Props) {
         <label>
           <Search size={16} />
           <input
+            ref={search}
             type="search"
             autoFocus
             aria-label="Find a canvas or widget"
@@ -479,9 +540,30 @@ export function HomeMap(props: Props) {
               setFilter(e.target.value);
             }}
             onKeyDown={(e) => {
-              if (e.key !== "Enter" || e.nativeEvent.isComposing || !query || !first) return;
-              if (first.canvasHit) props.onCanvas(first.tile.id);
-              else props.onWidget(first.matches[0]!);
+              if (isComposingKey(e)) return;
+              if (
+                e.key === "ArrowDown" &&
+                first &&
+                !e.shiftKey &&
+                !e.metaKey &&
+                !e.altKey &&
+                !e.ctrlKey
+              ) {
+                e.preventDefault();
+                e.stopPropagation();
+                const target =
+                  grid.current?.querySelector<HTMLElement>("[data-map-first]") ??
+                  grid.current?.querySelector<HTMLElement>(".hm-title");
+                target?.focus();
+              }
+              if (e.key !== "Enter") return;
+              // Jump can unmount this dialog and return focus to its opener
+              // before Chromium dispatches the key's native click.
+              e.preventDefault();
+              e.stopPropagation();
+              if (e.repeat || !query || !first) return;
+              if (first.hit) props.onWidget(first.hit);
+              else props.onCanvas(first.tile.id);
             }}
           />
         </label>
@@ -518,7 +600,7 @@ export function HomeMap(props: Props) {
             {steps.map(({ leave }, index) =>
               leave ? (
                 <button
-                  key={leave.reference}
+                  key={leave.sourceId}
                   className="cv-btn"
                   data-lit
                   aria-label={`Open ${label(leave)} on ${results[index]!.tile.title}`}
@@ -528,43 +610,46 @@ export function HomeMap(props: Props) {
                   <small>
                     {index + 1} → {index + 2}
                   </small>
-                  <span>{leave.title}</span>
+                  <span>{sourceLabel(leave)}</span>
                 </button>
               ) : null,
             )}
           </div>
-          <button className="cv-btn" onClick={reset}>
+          <button className="cv-btn" onClick={showAll}>
             Show all
           </button>
         </div>
       )}
-      {((destination && !steps) || (selected && !locked)) && !pending && (
-        <div className="hm-warning" role="status">
-          That connection is no longer available.
-          <button className="cv-btn" onClick={reset}>
-            Show all
-          </button>
-        </div>
-      )}
+      {((destination && !steps) || (selected && !locked)) &&
+        !pending &&
+        !incomplete &&
+        !unavailable && (
+          <div className="hm-warning" role="status">
+            That connection is no longer available.
+            <button className="cv-btn" onClick={showAll}>
+              Show all
+            </button>
+          </div>
+        )}
       {!!routes.length && !query && !attentionOnly && !steps && (
         <div className="hm-links">
           <Waypoints size={16} />
           Across canvases
           <div>
-            {routes.slice(0, routeLimit).map(({ widget, canvases }) => (
+            {routes.slice(0, routeLimit).map(({ sourceId, widget, canvases }) => (
               <button
-                key={widget.reference}
+                key={sourceId}
                 className="cv-btn"
-                title={widget.kind === "file" ? label(widget) : widget.title}
-                aria-label={`Trace ${widget.title} on ${canvases.size} canvases`}
-                aria-pressed={widget.reference === locked?.widget.reference}
-                data-lit={widget.reference === route?.widget.reference || undefined}
+                title={sourceLabel(widget)}
+                aria-label={`Trace ${sourceLabel(widget)} on ${canvases.size} canvases`}
+                aria-pressed={sourceId === locked?.sourceId}
+                data-lit={sourceId === route?.sourceId || undefined}
                 onClick={() => {
                   reset();
-                  if (widget.reference !== locked?.widget.reference) setSelected(widget.reference);
+                  if (sourceId !== locked?.sourceId) setSelected(sourceId);
                 }}
               >
-                <span>{widget.kind === "file" ? label(widget) : widget.title}</span>
+                <span>{sourceLabel(widget)}</span>
                 <small>{canvases.size}</small>
               </button>
             ))}
@@ -575,22 +660,25 @@ export function HomeMap(props: Props) {
             )}
           </div>
           {locked && (
-            <button className="cv-btn" onClick={reset}>
+            <button className="cv-btn" onClick={showAll}>
               Show all
             </button>
           )}
         </div>
       )}
       {(unavailable > 0 || incomplete) && (
-        <div className="hm-warning">
+        <div className="hm-warning" role="status">
           {unavailable > 0 && (
             <span>
               Can’t open {unavailable} {unavailable === 1 ? "canvas" : "canvases"}.
             </span>
           )}
-          {incomplete && <span>Some widget names couldn’t load.</span>}
+          {incomplete && (
+            <span>Some widget names couldn’t load. Connections may be out of date.</span>
+          )}
           <button
             className="cv-btn"
+            disabled={pending}
             onClick={() => {
               props.refresh();
               void retry();
@@ -603,37 +691,41 @@ export function HomeMap(props: Props) {
       <div className="hm-scroll">
         {first ? (
           <div ref={grid} className="hm-grid" data-count={visible.length}>
-            {visible.map(({ tile, matches }, i) => (
+            {visible.map(({ tile, matches, hit }, i) => (
               <MapTile
                 key={tile.id + (destination ?? selected ?? "")}
                 tile={tile}
                 here={tile.id === current}
                 active={tile.id === current ? active : null}
                 camera={tile.id === current ? props.camera : undefined}
-                trace={route?.widget.reference}
+                trace={route?.sourceId}
                 stop={steps?.[at * PAGE + i]}
                 distance={steps || locked ? undefined : reached.get(tile.id)?.distance}
                 follow={follow}
                 matches={matches}
+                hit={hit}
+                first={!!query && i === 0}
                 size={sizes.get(tile.id) ?? unmeasured}
                 open={props.onCanvas}
                 jump={props.onWidget}
                 preview={setHovered}
               />
             ))}
-            {(route || steps) && <Route key={route?.widget.reference ?? destination} />}
+            {(route || steps) && <Route key={route?.sourceId ?? destination} />}
           </div>
         ) : (
           <div className="hm-none">
             {pending
               ? "Finding widgets…"
-              : query
-                ? "No matching canvases or widgets"
-                : attentionOnly
-                  ? "No updates left"
-                  : "No canvases available"}
+              : query && incomplete
+                ? "Couldn’t check every widget"
+                : query
+                  ? "No matching canvases or widgets"
+                  : attentionOnly
+                    ? "No updates left"
+                    : "No canvases available"}
             {(attentionOnly || query) && (
-              <button className="cv-btn" onClick={reset}>
+              <button className="cv-btn" onClick={showAll}>
                 {query ? "Clear search" : "Show all"}
               </button>
             )}

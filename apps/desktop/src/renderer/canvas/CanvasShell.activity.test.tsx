@@ -945,6 +945,71 @@ const press = async (key: string, more: KeyboardEventInit = {}) => {
   await act(async () => void (await vi.advanceTimersByTimeAsync(300)));
 };
 
+it("refreshes Home map on in-place List and visibility changes with unchanged file paths", async () => {
+  const home = await openHome([card], undefined, undefined, LOCAL);
+  const open = {
+    to: "data",
+    datasetPath: "orders/dataset.json",
+    datasetId: "orders",
+    tableId: "items",
+  };
+  let name = "Orders";
+  home.named.describeWorkReferences = async () => ({
+    links: [{ reference, open: name ? open : null }],
+  });
+  home.named.dataset = async () => ({
+    kind: "list",
+    nextCursor: null,
+    datasets: [
+      {
+        ...open,
+        tables: [{ tableId: "items", name, fields: [] }],
+        operations: [{ tableId: "items", kind: "read", readOnly: true, fieldIds: [] }],
+      },
+    ],
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Home map" }));
+  await screen.findByRole("button", { name: "Trace Orders on 3 canvases" });
+  const map = within(screen.getByRole("dialog", { name: "Home map" }));
+  const saved = (path: string) =>
+    home.after(() =>
+      home.notifyRenderer({ workspaceId: HOME.workspaceId, paths: [path], pathSetChanged: false }),
+    );
+  name = "Deliveries";
+  await saved(open.datasetPath);
+  expect(map.getByRole("button", { name: "Trace Deliveries on 3 canvases" })).toBeTruthy();
+  name = "";
+  await saved(".dohc/visibility.toml");
+  expect(map.queryByRole("button", { name: /^Trace/ })).toBeNull();
+});
+
+it("opens Home map from inside a widget or with every canvas settled, only in local Main", async () => {
+  const home = await openHome([card], undefined, undefined, LOCAL);
+  const shortcut = () => press("M", { code: "KeyM", ctrlKey: true, shiftKey: true });
+  const field = document
+    .querySelector("[data-current-canvas] .cv-card")!
+    .appendChild(document.createElement("input"));
+  field.addEventListener("keydown", (event) => event.stopPropagation());
+  act(() => field.focus());
+  await shortcut();
+  const map = () => screen.queryByRole("dialog", { name: "Home map" });
+  expect(map()).toBeTruthy();
+  field.remove();
+  await press("Escape");
+  for (const name of ["Fair", "Shop", "Notes"]) await settleCanvas(name);
+  expect(shownCanvas()).toBeUndefined();
+  await shortcut();
+  expect(map()).toBeTruthy();
+  await home.changeVersion("v1");
+  await shortcut();
+  expect(map()).toBeNull();
+  await home.changeVersion("main");
+  await home.showWorkspace(HOME);
+  await shortcut();
+  expect(map()).toBeNull();
+  expect(screen.queryByRole("button", { name: "Home map" })).toBeNull();
+});
+
 it("keeps the expanded widget per tab until the person returns to the canvas", async () => {
   const other = { ...card, id: "00000000-0000-4000-8000-000000000002", reference: "b".repeat(43) };
   const home = await openHome([card, other]);
