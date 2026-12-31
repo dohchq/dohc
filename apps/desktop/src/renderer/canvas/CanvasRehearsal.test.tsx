@@ -98,6 +98,29 @@ it("rechecks only the choices kept through a stale preview and Refresh", async (
   expect(readWorkspaceText.mock.calls.map(([file]) => file.relativePath)).toEqual(["A.md"]);
 });
 
+it("retains an unreadable choice across Refresh without quietly creating a smaller draft", async () => {
+  const { notes, source } = setup();
+  notes.set("A.md", "Keep").set("B.md", "Me too");
+  const create = vi.fn(async () => {});
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasRehearsal {...source("Original", "AB")} create={create} close={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  await screen.findByRole("checkbox", { name: "B", checked: true });
+  const refresh = () => fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  notes.delete("B.md");
+  refresh();
+  await screen.findByText(/Save “B” as UTF-8 first/);
+  const submit = screen.getByRole("button", { name: "Create draft" });
+  expect(submit.matches(":disabled")).toBe(true);
+  notes.set("B.md", "Back");
+  refresh();
+  await screen.findByRole("checkbox", { name: "B", checked: true });
+  expect(submit.matches(":disabled")).toBe(false);
+  expect(create).not.toHaveBeenCalled();
+});
+
 it("shows each side’s read problem and reserves missing for a removed widget", async () => {
   const { notes, source } = setup();
   notes.set("A.md", "Same").set("D.md", "Same").set("F.md", "Draft only");

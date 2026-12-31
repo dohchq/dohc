@@ -12,6 +12,7 @@ import type { Rehearsal } from "./rehearsalLink";
 import {
   planSheet,
   readSheet,
+  SheetUnavailable,
   sheetDigest,
   writeSheet,
   type ListNames,
@@ -32,6 +33,7 @@ export type Piece = {
 
 export type Side = {
   pieces: Piece[];
+  unreadable: RoundItem[];
   skipped: number;
   problems: string[];
 };
@@ -53,6 +55,7 @@ export function sideKey({ ctx, layout, visibility, deletedFolders }: RoundSource
 export async function readSide(input: RoundSource, signal: AbortSignal, wanted?: Set<string>) {
   const { ctx, layout } = input;
   const pieces: Piece[] = [];
+  const unreadable: RoundItem[] = [];
   const problems: string[] = [];
   const items = await readRoundSources(input, signal);
   let skipped = layout.cards.filter((card) => card.reference !== "room").length;
@@ -89,11 +92,12 @@ export async function readSide(input: RoundSource, signal: AbortSignal, wanted?:
       skipped -= cards.length;
     } catch (error) {
       signal.throwIfAborted();
+      unreadable.push(item);
       problems.push(
-        error instanceof NoteUnavailable
+        error instanceof NoteUnavailable || error instanceof SheetUnavailable
           ? error.message
           : source.kind === "table"
-            ? "A list was skipped. Rehearsal needs a complete local list with simple fields, built-in actions and no row rules."
+            ? "Couldn’t read a list’s latest rows. Refresh to try again."
             : "Couldn’t read a note’s latest edits.",
       );
     }
@@ -111,7 +115,7 @@ export async function readSide(input: RoundSource, signal: AbortSignal, wanted?:
     )
       throw new NoteUnavailable("A source moved or became unavailable. Refresh to check again.");
   }
-  return { pieces, skipped, problems };
+  return { pieces, unreadable, skipped, problems };
 }
 
 export function stillReviewed(chosen: Piece[], latest: Side) {
@@ -152,16 +156,19 @@ export function listTitles(pieces: Piece[], title: string, taken: ListNames["tak
   return names;
 }
 
-export function rehearsalRound(
+export async function rehearsalRound(
   input: RoundSource,
   chosen: Piece[],
   title: string,
   names: Map<string, string>,
   lists: ListNames,
   signal: AbortSignal,
-): Round {
+): Promise<Round> {
   const { layout, ctx } = input;
   const { workspaceId } = ctx;
+  // Probe storage only here. Once createCanvas makes the folder its first
+  // checkpoint must precede any further database work.
+  await checkRehearsalRows(chosen, signal);
   signal.throwIfAborted();
   const start = planRehearsalStorage(workspaceId, layout.id, title, chosen);
   const jobs = chosen.map(({ item, name, material, digest }) => ({
@@ -177,9 +184,6 @@ export function rehearsalRound(
   return {
     title,
     async prepare(folder, checkpoint) {
-      signal.throwIfAborted();
-      await checkRehearsalRows(chosen, signal);
-      signal.throwIfAborted();
       const draftId = folder.slice("canvas-".length);
       const { remember, release } = start(draftId, checkpoint);
       const used = new Set<string>();

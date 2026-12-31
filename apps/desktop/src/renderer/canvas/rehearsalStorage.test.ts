@@ -169,7 +169,8 @@ async function trial(count = 2, failAfterCopy?: "failCommit" | "failBookmark") {
     );
   }
   async function start() {
-    await round().prepare("canvas-" + plan.id, (cards, remaining) => {
+    const prepared = await round();
+    await prepared.prepare("canvas-" + plan.id, (cards, remaining) => {
       // The real Next round checkpoint switches to a bare layout at zero.
       plan.cards = cards;
       localStorage.setItem(pending, JSON.stringify(remaining ? { plan, remaining } : plan));
@@ -202,7 +203,7 @@ it("refuses a full origin or a refused database before any list or pending plan"
   const { state, round, start, local, piece, signal } = await trial();
   local.set("another draft", "kept");
   state.limit = 17;
-  assert.throws(round, /\d+ UTF-16 units.*17 UTF-16 units/);
+  await assert.rejects(round(), /\d+ UTF-16 units.*17 UTF-16 units/);
   state.limit = Infinity;
   state.failCommit = true;
   await assert.rejects(start(), /2 rows \(128 bytes\)/);
@@ -215,11 +216,25 @@ it("refuses a full origin or a refused database before any list or pending plan"
   assert.equal(vi.mocked(writeSheet).mock.calls.length, 0);
 });
 
+it("has a durable checkpoint if storage stops accepting writes after preflight", async () => {
+  const { state, round, local, plan } = await trial();
+  const prepared = await round();
+  state.failCommit = true;
+  await assert.rejects(
+    prepared.prepare("canvas-" + plan.id, (cards, remaining) => {
+      localStorage.setItem(pending, JSON.stringify({ cards, remaining }));
+    }),
+    /128 bytes/,
+  );
+  assert.ok(local.has(pending));
+  assert.equal(JSON.parse(local.get(pending)!).cards[0].reference, to);
+});
+
 it("releases reserved space to grow the pending layout without repeating the import", async () => {
   const { state, round, start, local, book } = await trial();
-  round();
+  await round();
   state.limit = state.peak - 1;
-  assert.throws(round, /UTF-16 units/);
+  await assert.rejects(round(), /UTF-16 units/);
   state.limit++;
   await start();
   assert.equal(vi.mocked(writeSheet).mock.calls.length, 1);

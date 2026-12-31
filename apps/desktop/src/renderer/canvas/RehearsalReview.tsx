@@ -277,6 +277,13 @@ export function RehearsalReview(props: Props) {
                 </div>
                 {status === "Fields differ" ? (
                   <p>These lists have different fields or field restrictions.</p>
+                ) : status === "Unavailable" &&
+                  a?.material.kind === "list" &&
+                  b?.material.kind === "list" ? (
+                  <p>
+                    The row matches are unavailable on this device. Both lists are still editable.
+                    Start a new rehearsal to compare fresh copies.
+                  </p>
                 ) : status === "Unavailable" ? (
                   <p>Can’t compare this pair. Refresh after both widgets are available.</p>
                 ) : a?.material.kind === "note" && b?.material.kind === "note" ? (

@@ -15,7 +15,6 @@ import {
   type Piece,
 } from "./rehearsal";
 import { rehearsalSelection, type Row } from "./rehearsalModel";
-import { checkRehearsalRows } from "./rehearsalStorage";
 import "./rehearsal.css";
 
 type Props = RoundSource & {
@@ -111,9 +110,12 @@ export function CanvasRehearsal(props: Props) {
   useLayoutEffect(() => {
     if (!side) return;
     const items = side.pieces.map((piece) => piece.item);
-    setSelection((previous) => rehearsalSelection(items, previous));
+    setSelection((previous) =>
+      rehearsalSelection(previous ? [...items, ...side.unreadable] : items, previous),
+    );
   }, [side]);
   const chosen = (side?.pieces ?? []).filter(({ item }) => selection?.has(item));
+  const missing = side?.unreadable.filter((item) => selection?.has(item)) ?? [];
   const names = listTitles(side?.pieces ?? [], title, lists.taken);
   const check = useWorkspaceQuery(session, {
     key,
@@ -123,7 +125,7 @@ export function CanvasRehearsal(props: Props) {
   const duplicate = [...(ctx.canvasTitles?.values() ?? [])].some(
     (name) => name.toLowerCase() === title.trim().toLowerCase(),
   );
-  const ready = !!chosen.length && !saving && !!title.trim() && !duplicate;
+  const ready = !!chosen.length && !missing.length && !saving && !!title.trim() && !duplicate;
   async function start() {
     if (!ready || attempt.current) return;
     const started = epoch.current;
@@ -133,10 +135,9 @@ export function CanvasRehearsal(props: Props) {
     setSaving(true);
     let creating = false;
     try {
-      await checkRehearsalRows(chosen, signal);
-      if (signal.aborted) return;
       await check.retry();
       if (signal.aborted) return;
+      if (check.value?.problems.length) throw new NoteUnavailable(check.value.problems[0]!);
       if (
         started !== epoch.current ||
         check.error ||
@@ -144,7 +145,10 @@ export function CanvasRehearsal(props: Props) {
         !stillReviewed(chosen, check.value)
       )
         throw new NoteUnavailable("The source changed. Refresh and check what will be copied.");
-      const round = rehearsalRound(props, chosen, title.trim(), names, lists, signal);
+      const round = await rehearsalRound(props, chosen, title.trim(), names, lists, signal);
+      if (signal.aborted) return;
+      if (started !== epoch.current)
+        throw new NoteUnavailable("The source changed. Refresh and check what will be copied.");
       creating = true;
       await props.create(round);
       if (!signal.aborted) close();
@@ -253,6 +257,21 @@ export function CanvasRehearsal(props: Props) {
             {[...new Set(side.problems)].map((message) => (
               <p key={message}>{message}</p>
             ))}
+            {missing.length > 0 && (
+              <div role="alert">
+                {missing.length === 1
+                  ? "One selection is unavailable."
+                  : missing.length + " selections are unavailable."}{" "}
+                Refresh to try again.{" "}
+                <button
+                  className="cv-btn"
+                  disabled={saving}
+                  onClick={() => setSelection(new Set(chosen.map((piece) => piece.item)))}
+                >
+                  Leave unavailable selections behind
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>

@@ -174,6 +174,37 @@ function supper(mode: Mode, edited = false) {
   return { copy, writes, original, copied, fields, source, calls };
 }
 
+it("plans 40,000 eight-column rows without requiring a CSV retry report", () => {
+  supper("normal");
+  const columns = Array.from({ length: 8 }, (_, i) => ({
+    name: "Station " + i,
+    type: "text" as const,
+    required: false,
+    unique: false,
+  }));
+  const rows = Array.from({ length: 40_000 }, (_, i) => ({
+    key: String(i),
+    cells: columns.map((_, j) => i + "-" + j),
+  }));
+  const { plan } = planSheet(
+    "home",
+    "Show",
+    {
+      name: "Run",
+      columns,
+      rows,
+      standardColumns: 8,
+      revisionSha256: "b".repeat(64),
+    },
+    () => false,
+  );
+  assert.equal(plan.rows.length, rows.length);
+  assert.equal(new Set(plan.rows.map((row) => row.idempotencyKey)).size, rows.length);
+  for (const index of [0, 99, 100, 39_999]) {
+    assert.deepEqual(Object.values(plan.rows[index]!.values), rows[index]!.cells);
+  }
+});
+
 it("pairs 205 rows over three reads and writes by their new ids, even in reverse order", async () => {
   const { copy, writes, original, fields, copied } = supper("normal");
   const { sheet, after, pairs, source } = await copy();
