@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { getDohcProseMirrorSchema, parseRichdocMarkdown } from "@dohc/ydoc-projection";
+import { markdownVerdict } from "@dohc/ydoc-projection/lossy-markdown";
 import { TextSelection } from "@tiptap/pm/state";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -7,6 +8,7 @@ import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { canvasContext } from "./canvasContext.testSupport";
 import { CopyPassage, passageNote, type PassageCopy } from "./CopyPassage";
+import { passageMarkdown } from "./paperText";
 import { endTypeAhead } from "./typeAhead";
 
 afterEach(() => {
@@ -60,16 +62,30 @@ function setup() {
   return { room, link, ctx, show, done, createWorkspaceFile };
 }
 
+it("opens an editable copy with the whole source title linked to the repeated heading", () => {
+  const markdown = passageMarkdown("Blue lantern", "Field notes/Harbor #2.md", {
+    text: "Dusk",
+    anchor: "dusk-1",
+  });
+  expect(markdownVerdict(markdown)).toBe("clear");
+  expect(markdown).toContain("From [Harbor #2 · Dusk](/Field%20notes/Harbor%20%232.md#dusk-1)");
+});
+
 it("keeps Markdown examples inert and makes exactly one link, even with delimiters in the source", () => {
-  const doc = parseRichdocMarkdown(passageNote(copy).initialText);
+  const { initialText } = passageNote(copy);
+  expect(markdownVerdict(initialText)).toBe("clear");
+  const doc = parseRichdocMarkdown(initialText);
   expect(doc.content?.map((node) => node.type)).toEqual(["paragraph", "paragraph"]);
   const [body, source] = doc.content!;
   expect(body!.content?.map((node) => node.text ?? node.attrs?.value).join("")).toBe(text);
   expect(body!.content?.flatMap((node) => node.marks ?? [])).toEqual([]);
-  const links = source!.content?.flatMap((node) => node.marks ?? []);
-  expect(new Set(links?.map((mark) => mark.attrs?.href))).toEqual(
-    new Set(["/Archive/Costs%20%28A%29%20%234%25.md#a-trap-1"]),
+  expect(source!.content?.map((node) => node.text ?? node.attrs?.value).join("")).toContain(
+    "Costs (A) #4% · A ](trap)",
   );
+  const links = source!.content?.flatMap((node) => node.marks ?? []);
+  expect(links).toMatchObject([
+    { type: "link", attrs: { href: "/Archive/Costs%20%28A%29%20%234%25.md#a-trap-1" } },
+  ]);
 });
 
 it("refuses a newly shared Room and a reference that changed while dragging", async () => {
