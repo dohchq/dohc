@@ -301,7 +301,8 @@ export function gapCandidate(plan: LineUp, index: number, paths: Iterable<string
   const found = new Map<string, string | null>();
   for (const path of paths) {
     const type = column(path);
-    if (!holes.has(type) || plan.byPath.has(path) || subject(path).toLowerCase() !== label) continue;
+    if (!holes.has(type) || plan.byPath.has(path) || subject(path).toLowerCase() !== label)
+      continue;
     found.set(type, found.has(type) ? null : path);
   }
   for (const type of [follow, ...holes.keys()]) {
