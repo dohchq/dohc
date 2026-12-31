@@ -71,6 +71,35 @@
       var(--desk);
     border-right: 1px solid var(--dohc-line);
   }
+  &.slip-lend {
+    width: min(100%, 560px);
+    height: auto;
+    min-height: 0;
+    max-height: calc(100dvh - var(--dohc-toast-room, 0px) - 4rem);
+  }
+  & .slip-letter {
+    background: var(--desk);
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: clamp(16px, 3vw, 32px);
+    & p { color: var(--dohc-muted); line-height: 1.55; }
+    & [role="alert"] { color: var(--dohc-warning); }
+    & p + [role="alert"], & h3:not(:first-child) { margin-top: 24px; }
+    & h3 { font-weight: 600; }
+    & article {
+      margin: 12px 0 18px;
+      padding: 18px 22px;
+      border: 1px solid var(--dohc-raised-line);
+      border-radius: 5px;
+      box-shadow: 0 2px 8px -2px var(--crease);
+      background: var(--dohc-bg);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      user-select: text;
+      font: 400 var(--dohc-editor-font-size)/1.55 var(--dohc-editor-font);
+    }
+    & article[data-reply] { border-color: var(--thread); }
+  }
   & ol {
     display: flex;
     flex-direction: column;

@@ -7,7 +7,7 @@ export { buildUnifiedDiffLines, computeTextDiff } from "@dohc/workspace-contract
 // A changed line's text, with its changed words inside <ins> or <del>, which
 // screen readers announce as an insertion or a deletion. A deleted word keeps
 // its line-through, so the two differ without color.
-function LineText({ line }: { line: UnifiedDiffLine }) {
+export function LineText({ line }: { line: UnifiedDiffLine }) {
   if (line.text.length === 0) return " ";
   if (!line.words || line.words.length === 0) return line.text;
   const Mark = line.kind === "added" ? "ins" : "del";
