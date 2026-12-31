@@ -169,6 +169,27 @@ it("pauses a private cross-folder copy before relative images can point somewher
   );
 });
 
+it("keeps a shared picture beside the extra picture when just one note has both", async () => {
+  const shared = "![Plan](plan.png)\n\n";
+  const withDetail = shared + "![Detail](detail.png)\n\nEvening\n";
+  const { show, ctx, createWorkspaceFile } = setup(
+    [note("canvas-1/Plan.md"), note("Archive/Plan.md", 340)],
+    [shared + "Morning\n", withDetail],
+  );
+  show();
+  fireEvent.change(await screen.findByRole("combobox", { name: "Save in" }), {
+    target: { value: "original" },
+  });
+  fireEvent.click(button("Use all B"));
+  fireEvent.click(button("Preview"));
+  expect(screen.getByRole("option", { selected: true }).textContent).toContain("Archive");
+  fireEvent.click(button("Create new note"));
+  await waitFor(() => expect(ctx.open).toHaveBeenCalledOnce());
+  expect(createWorkspaceFile).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ relativePath: "Archive/Plan · Mix.md", initialText: withDetail }),
+  );
+});
+
 it("keeps the chosen folder of a shared image line when changing an unrelated paragraph", async () => {
   const shared = "![Plan](plan.png)\n\n";
   const { show, ctx, createWorkspaceFile } = setup(
