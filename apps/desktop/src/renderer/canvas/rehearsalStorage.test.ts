@@ -61,7 +61,9 @@ function device() {
     const writes = new Map(records);
     const store = {
       put(value: { data: Uint8Array; digest: string }, key: unknown) {
-        writes.set(JSON.stringify(key), structuredClone(value));
+        // IndexedDB returns bytes in the reader's realm. jsdom's structuredClone
+        // creates Node's Uint8Array, which fails the renderer's type check.
+        writes.set(JSON.stringify(key), { ...value, data: new Uint8Array(value.data) });
         return { result: key };
       },
       delete(key: unknown) {
@@ -189,7 +191,10 @@ it("checkpoints a 40,000-row list and reloads every pair without filling Web Sto
   assert.doesNotMatch(local.get(key)!, /order-|copy-|Dinner|Soup|dataset.json/);
   assert.equal(records.size, 1);
   assert.equal([...records.values()][0]!.data.byteLength, 64 * pairs.length);
-  assert.deepEqual(await rehearsalRows("home", plan.id, saved.origin, pair!), pairs);
+  const restored = await rehearsalRows("home", plan.id, saved.origin, pair!);
+  assert.ok(restored);
+  assert.equal(restored.length, pairs.length);
+  for (const [index, row] of pairs.entries()) assert.deepEqual(restored[index], row);
   assert.equal(await rehearsalRows("other", plan.id, saved.origin, pair!), undefined);
 });
 
