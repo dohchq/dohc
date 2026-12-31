@@ -81,6 +81,7 @@ import { bridge } from "../bridge";
 import { useSeenWidget } from "../canvas/seen";
 import { FindReplaceBar } from "./FindReplaceBar";
 import { RewritePreview } from "./RewritePreview";
+import { NoteSlips } from "./NoteSlips";
 import { findReplaceExtension, runFindCommand } from "./findReplace";
 import { onEditorMenuCommand } from "./editorMenuCommands";
 import { makeInlineAtomPlugin } from "./inlineAtomPlugin";
@@ -257,6 +258,7 @@ export type MarkdownEditorProps = {
   onBlockTargetConsumed?: (nonce: number) => void;
   resolveWorkspaceAssetUrl?: (workspacePath: string) => string | null;
   readOnly?: boolean;
+  pullApart?: boolean;
   collab?: MarkdownEditorCollab | null;
   changeMarks?: readonly BlockChangeMark[];
   onOpenMomentDiff?: (momentId: string, path: string) => void;
@@ -664,6 +666,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       onBlockTargetConsumed,
       resolveWorkspaceAssetUrl,
       readOnly,
+      pullApart,
       collab,
       collaborationExtensions,
       workspaceId,
@@ -1496,6 +1499,14 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
           </div>
         ) : null}
         {editor ? <FindReplaceBar editor={editor} /> : null}
+        {pullApart && editor && collaborationHistory && !readOnly && !rewrite ? (
+          <NoteSlips
+            key={JSON.stringify([workspaceId, path])}
+            editor={editor}
+            history={collaborationHistory}
+            path={path}
+          />
+        ) : null}
         {/* .dohc-editor-surface — not.dohc-tiptap-editor — is the CSS
          * container-query context for the outline/word-count grid trick.
          * Every position: fixed popover below (slash menu, block menu,

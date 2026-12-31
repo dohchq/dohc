@@ -1764,6 +1764,7 @@ export function MarkdownView(props: {
               ref={attachEditor}
               value={props.body}
               onDirty={() => undefined}
+              pullApart={!showSource}
               workspaceId={props.workspaceId}
               path={props.path}
               comments
