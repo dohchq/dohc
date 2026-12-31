@@ -8,6 +8,14 @@ export const LazyCanvasNextRound = preloadableDialog(
   () => import("./CanvasNextRound").then((mod) => mod.CanvasNextRound),
   "Next round",
 );
+export const LazyCanvasRehearsal = preloadableDialog(
+  () => import("./CanvasRehearsal").then((mod) => mod.CanvasRehearsal),
+  "Rehearse changes",
+);
+export const LazyRehearsalReview = preloadableDialog(
+  () => import("./RehearsalReview").then((mod) => mod.RehearsalReview),
+  "Compare rehearsal",
+);
 export const LazyCanvasTablePaste = preloadableDialog(
   () => import("./CanvasTablePaste").then((mod) => mod.CanvasTablePaste),
   "Paste as table",

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { webcrypto } from "node:crypto";
 import { stubDesktopBridge } from "../desktopBridge.fixture";
 import { advanceReopenKey } from "../documentVersionKey";
 import type { Card, Layout } from "@dohc/workspace-contracts/canvas";
@@ -1316,14 +1317,61 @@ function allowCreation(home: Awaited<ReturnType<typeof openHome>>) {
   return folder;
 }
 
-async function startRound(home: Awaited<ReturnType<typeof openHome>>) {
+async function startRound(home: Awaited<ReturnType<typeof openHome>>, name = "Next round…") {
   await home.after(() => home.sync({ files: false }));
   const fair = screen.getByRole("button", { name: "Fair" });
   fireEvent.click(fair);
   await home.settle();
   fireEvent.contextMenu(fair);
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Next round…", hidden: true }));
+  fireEvent.click(await screen.findByRole("menuitem", { name, hidden: true }));
 }
+
+it("rechecks a rehearsal before copying and compares both live notes after a restart", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  const home = await openHome([card], undefined, undefined, LOCAL);
+  const write = home.named.createWorkspaceFile;
+  const folder = allowCreation(home);
+  home.named.createWorkspaceFile = write;
+  home.named.retryEngineYDocSave = vi.fn();
+  home.known.set(reference, "Menu.md");
+  home.texts.set("Menu.md", "Soup for eight.");
+  await startRound(home, "Rehearse changes…");
+  await screen.findByRole("checkbox", { name: "Menu" });
+  home.texts.set("Menu.md", "Soup for nine.");
+  fireEvent.click(screen.getByRole("button", { name: "Create draft" }));
+  await screen.findByText(/The source changed/);
+  expect(folder).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  const dialog = within(screen.getByRole("dialog", { name: "Rehearse changes" }));
+  fireEvent.click(await dialog.findByText(/Preview note/));
+  await dialog.findByText("Soup for nine.");
+  fireEvent.change(screen.getByRole("textbox", { name: "Draft name" }), {
+    target: { value: "Half the guests" },
+  });
+  home.held.reference = "d".repeat(43);
+  home.held.loseRoomReply = true;
+  fireEvent.click(screen.getByRole("button", { name: "Create draft" }));
+  await screen.findAllByRole("button", { name: "Resume creating Half the guests" });
+  const path = home.known.get(home.held.reference)!;
+  expect(path).not.toBe("Menu.md");
+  expect(home.texts.get(path)).toBe("Soup for nine.");
+  const key = Object.keys(localStorage).find((key) => key.includes(":rehearsal:"))!;
+  expect(localStorage.getItem(key)).toContain(home.held.reference);
+  expect(localStorage.getItem(key)).not.toMatch(/Soup|Menu/);
+  home.texts.set(path, "Stew for four.");
+  expect(home.texts.get("Menu.md")).toBe("Soup for nine.");
+  home.texts.set("Menu.md", "Soup for ten.");
+  await home.restart();
+  fireEvent.click(await screen.findByRole("button", { name: "Half the guests" }));
+  const badge = within(await screen.findByRole("group", { name: "Rehearsal" }));
+  fireEvent.click(badge.getByRole("button", { name: "Compare" }));
+  await screen.findByText("Both changed");
+  const review = within(screen.getByRole("dialog", { name: "Compare rehearsal" }));
+  expect(review.getByRole("button", { name: "Copy draft passage" })).toBeTruthy();
+  fireEvent.click(review.getByRole("button", { name: "Go to original" }));
+  await home.settle();
+  expect(document.querySelector("[data-cv-tab][aria-current]")?.textContent).toBe("Fair");
+});
 
 it("blocks a partial lookup and asks again when a missing widget returns", async () => {
   const stock = { ...card, id: crypto.randomUUID(), reference: "s".repeat(43) };
