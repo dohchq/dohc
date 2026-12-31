@@ -5101,7 +5101,8 @@ const CanvasLayer = memo(function CanvasLayer({
   const images = selectedFiles && canCompareImages(selectedFiles);
   const picture =
     selectedFiles?.length === 1 && isWallPicture(selectedFiles[0]) ? selectedFiles[0] : null;
-  const canTryPicture = toolsHere && !!seenIn && !lookupError && canLinkInRoom(record.channel);
+  const canTryPicture =
+    local && toolsHere && !!seenIn && !lookupError && canLinkInRoom(record.channel);
   const available =
     toolsHere &&
     !sheetOpenHere &&

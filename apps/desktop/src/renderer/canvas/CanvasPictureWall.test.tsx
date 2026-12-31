@@ -150,7 +150,9 @@ it("compares six complete arrangements and opens the keyboard selection without 
   const { ready, make, dialog, frames } = wall(["A.jpg", "B.jpg", "C.jpg", "D.jpg"]);
   const preview = await ready(next);
   expect(document.activeElement).toBe(dialog);
-  const originals = () => [...dialog.querySelectorAll<HTMLImageElement>("[data-picture-place] img")];
+  const originals = () => [
+    ...dialog.querySelectorAll<HTMLImageElement>("[data-picture-place] img"),
+  ];
   await user.keyboard("g");
   const group = screen.getByRole("group", { name: "Choose an arrangement" });
   const options = within(group).getAllByRole("button");

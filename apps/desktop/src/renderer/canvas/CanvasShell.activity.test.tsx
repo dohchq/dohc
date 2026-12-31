@@ -1901,6 +1901,29 @@ async function refusedNote(versionName?: string) {
 const cardsOf = ({ folders, texts }: Awaited<ReturnType<typeof openHome>>) =>
   JSON.parse(texts.get(`${folders[2]}/canvas.dohc.json`)!).cards as Card[];
 
+it("keeps the picture wall out of a connected home when its account settles", async () => {
+  const home = await openHome([card], undefined, undefined, HOME);
+  home.texts.set("Bay/First.jpg", "first");
+  home.texts.set("Bay/Second.jpg", "second");
+  home.known.set(card.reference, "Bay/First.jpg");
+  home.named.cloudStatus = async () => ({ settled: true, sessionKey: "owner" });
+  await home.after(() =>
+    home.notifyRenderer({
+      workspaceId: "home",
+      paths: ["Bay/First.jpg", "Bay/Second.jpg"],
+      pathSetChanged: true,
+    }),
+  );
+  await home.restart();
+  fireEvent.click(
+    document.querySelector(
+      '[data-current-canvas] [data-cv-id="' + card.id + '"] [aria-label="Widget settings"]',
+    )!,
+  );
+  await screen.findByRole("menuitem", { name: "Show in File Explorer", hidden: true });
+  expect(screen.queryByRole("menuitem", { name: "Try another picture", hidden: true })).toBeNull();
+});
+
 it("keeps the picture wall as one undoable layout change with both originals intact", async () => {
   const a = { ...card, sticky: true as const };
   const b = {
