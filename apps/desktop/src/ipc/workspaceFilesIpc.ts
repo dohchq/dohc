@@ -5,7 +5,8 @@ import { ListWorkspaceHeadingsPayload, ListWorkspaceHeadingsResult } from "./con
 import { extractWorkspaceHeadings, workspaceHeadingRecords } from "../workspaces/workspaceHeadings";
 import { contentToken, createFileTokens } from "../workspaces/fileTokens";
 import { documentPreviews } from "../workspaces/documentPreviews";
-import { checkOfficePackage, officeDestination } from "../workspaces/officeCopy";
+import { checkOfficePackage, checkOfficeSize, officeDestination } from "../workspaces/officeCopy";
+import { stat } from "node:fs/promises";
 import { canvasSizeSkip, isLargeFile } from "../workspaces/largeFiles";
 import { basename, isAbsolute } from "node:path";
 import { validateUserReadPath } from "@dohc/workspace-core";
@@ -781,8 +782,9 @@ export function createWorkspaceFilesIpc<
         if (!versionId) throw new Error("Wait for History to open before editing.");
         await officeDestination(workspace.rootPath, relativePath);
         await ensureOwnedProjectionCurrent(workspace, relativePath);
-        if ((await externalOpen(workspace, relativePath)).readOnlyCopy)
-          throw new Error("This file is read-only.");
+        const source = await externalOpen(workspace, relativePath);
+        if (source.readOnlyCopy) throw new Error("This file is read-only.");
+        checkOfficeSize((await stat(source.realTarget)).size);
         const { bytes } = await dependencies.readOwnedWorkspaceAssetFor(workspace, relativePath);
         await checkOfficePackage(relativePath, bytes);
         operation.assertCurrent();

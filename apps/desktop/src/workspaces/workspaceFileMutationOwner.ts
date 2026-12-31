@@ -713,9 +713,13 @@ export function createWorkspaceFileMutationOwner<
           await checkOfficePackage(input.relativePath, input.bytes);
           const { rootPath } = workspace;
           return withStaleSensitiveWorkspaceOperation(rootPath, async (lease) => {
-            for (let n = 1; n <= 1000; n++) {
-              const { path, target } = await officeDestination(rootPath, input.relativePath, n);
-              if (path === input.relativePath) continue;
+            let start = 1;
+            for (;;) {
+              const { path, target, next } = await officeDestination(
+                rootPath,
+                input.relativePath,
+                start,
+              );
               await refuseMoveAcrossShareMount(
                 rootPath,
                 input.relativePath,
@@ -741,13 +745,15 @@ export function createWorkspaceFileMutationOwner<
                 );
                 if (!written) throw historyUnavailable();
               } catch (error) {
-                if (targetExists(error)) continue;
+                if (targetExists(error)) {
+                  start = next;
+                  continue;
+                }
                 throw error;
               }
               dependencies.onPathSetChanged?.(workspace.workspaceId);
               return { path };
             }
-            throw new Error("All 1,000 edited copy names are taken. Rename one in Files first.");
           });
         },
       );

@@ -593,7 +593,8 @@ describe("a person's own file writes", () => {
     );
     t.setCapture(capture);
     const copy = await t.owner.saveOfficeCopy(trustedEvent, input);
-    expect(copy.path).toBe("Pitch (edited 2).pptx");
+    // Slot one is occupied on disk and slot two was claimed concurrently in History.
+    expect(copy.path).toBe("Pitch (edited 3).pptx");
     expect(await readFile(join(t.rootPath, copy.path))).toEqual(bytes);
     expect(await readFile(source, "utf8")).toBe("original");
     expect(await readFile(other, "utf8")).toBe("earlier copy");

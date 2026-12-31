@@ -12,7 +12,7 @@ function archive(parts: Record<string, string>) {
 it("shows slide paragraphs in deck order without including speaker notes or unlisted slides", async () => {
   const deck = archive({
     "ppt/presentation.xml":
-      '<p:presentation><p:sldIdLst><p:sldId r:id="second"/><p:sldId r:id="first"/></p:sldIdLst></p:presentation>',
+      '<p:presentation><p:sldIdLst><p:sldId id="257" r:id="second"/><p:sldId id="256" r:id="first"/></p:sldIdLst><p:extLst><p:ext><p14:sectionLst><p14:section><p14:sldIdLst><p14:sldId id="256"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst></p:presentation>',
     "ppt/_rels/presentation.xml.rels":
       '<Relationships><Relationship Id="first" Type="x/slide" Target="slides/slide1.xml"/><Relationship Id="second" Type="x/slide" Target="slides/slide2.xml"/></Relationships>',
     "ppt/slides/slide1.xml": "<p:sld><a:p><a:t>June</a:t></a:p></p:sld>",

@@ -16,6 +16,7 @@ type PendingEditorDraft = {
   capture(): void;
   target?: () => EditedFile;
   saved?: () => boolean;
+  onBlockedSwitch?: () => void;
   retired: boolean;
 };
 const editors = new Set<PendingEditorDraft>();
@@ -42,14 +43,35 @@ export function registerPendingEditorDraft(
   capture: () => void,
   target?: () => EditedFile,
   saved?: () => boolean,
+  onBlockedSwitch?: () => void,
 ): () => void {
-  const editor: PendingEditorDraft = { pending, flush, capture, target, saved, retired: false };
+  const editor: PendingEditorDraft = {
+    pending,
+    flush,
+    capture,
+    target,
+    saved,
+    onBlockedSwitch,
+    retired: false,
+  };
   editors.add(editor);
   return () => {
     editor.retired = true;
     if (!editor.pending()) editors.delete(editor);
     else void flushEditor(editor).catch(() => {});
   };
+}
+
+// A native menu or work link can activate another home above an open dialog.
+// Editors that need a person's decision cannot retire into the autosave queue.
+export function canSwitchToWorkspace(next: string): boolean {
+  for (const editor of editors) {
+    if (!editor.onBlockedSwitch || !editor.pending() || editor.target?.().workspaceId === next)
+      continue;
+    editor.onBlockedSwitch();
+    return false;
+  }
+  return true;
 }
 
 export function pendingEditorDraftPaths(workspaceId: string): string[] {

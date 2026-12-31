@@ -50,7 +50,7 @@ async function xmlParts(bytes: Buffer, format: "docx" | "xlsx" | "pptx") {
 type Attributes = Record<string, string>;
 function xml(
   part: string | undefined,
-  open: (name: string, attributes: Attributes) => void,
+  open: (name: string, attributes: Attributes, depth: number) => void,
   text?: (value: string) => void,
   close?: (name: string) => void,
 ) {
@@ -74,7 +74,7 @@ function xml(
       return;
     }
     if (branch) alternatives[alternatives.length - 1] = true;
-    open(name, tag.attributes);
+    open(name, tag.attributes, depth);
   });
   parser.on("closetag", (tag) => {
     if (skip) {
@@ -108,8 +108,12 @@ function presentation(parts: Map<string, string>): OfficePreview {
   const slides: string[] = [];
   const seen = new Set<string>();
   let length = 0;
-  xml(parts.get("ppt/presentation.xml"), (name, a) => {
-    if (name !== "sldId") return;
+  // Section lists also have sldId nodes. Only the presentation's own list
+  // defines slide order and carries relationships to the slide parts.
+  let inSlideList = false;
+  xml(parts.get("ppt/presentation.xml"), (name, a, depth) => {
+    if (depth === 2) inSlideList = name === "sldIdLst";
+    if (!inSlideList || depth !== 3 || name !== "sldId") return;
     const path = paths.get(a["r:id"]);
     if (!path?.startsWith("ppt/slides/") || seen.has(path)) throw new PreviewError(invalid);
     seen.add(path);

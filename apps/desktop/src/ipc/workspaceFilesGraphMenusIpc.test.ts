@@ -310,7 +310,6 @@ describe("registered workspace file handlers", () => {
       expect(await readFile(destination, "utf8")).toBe(success ? "Reviewed" : "Existing file");
     },
   );
-
   it("opens an owned workbook at the current version and refuses received or macro-bearing files", async () => {
     const h = await harness();
     const parts = [
@@ -351,6 +350,35 @@ describe("registered workspace file handlers", () => {
         "History",
       );
     }
+  });
+
+  it("checks History for the first free name even when reopening an edited workbook", async () => {
+    const h = await harness();
+    const bytes = buildStoreZip([
+      { path: "[Content_Types].xml", data: Buffer.from("<Types/>") },
+      { path: "xl/workbook.xml", data: Buffer.from("<workbook/>") },
+    ]);
+    const root = h.workspace.rootPath;
+    const read = (relativePath: string) =>
+      h.invoke(workspaceFileOperations.readOfficeFile.channel, {
+        workspaceId: h.workspace.workspaceId,
+        relativePath,
+      });
+    await writeFile(join(root, "Costs.xlsx"), bytes);
+    await writeFile(join(root, "Costs (edited).XLSX"), bytes);
+    await expect(read("Costs (edited).XLSX")).resolves.toMatchObject({ versionId: "main" });
+    await expect(read("Costs.xlsx")).resolves.toMatchObject({ versionId: "main" });
+    await rename(join(root, "Costs (edited).XLSX"), join(root, "Costs (edited).xlsx"));
+    await mkdir(join(root, ".dohc"), { recursive: true });
+    await writeFile(
+      join(root, ".dohc/files.toml"),
+      '[[rule]]\npath = "Costs (edited 2).xlsx"\ntracked = false\n',
+    );
+    await expect(read("Costs (edited).xlsx")).rejects.toThrow("History");
+    await expect(read("Costs.xlsx")).rejects.toThrow("History");
+    await truncate(join(root, "Costs.xlsx"), 70 * 1024 * 1024);
+    await unlink(join(root, ".dohc/files.toml"));
+    await expect(read("Costs.xlsx")).rejects.toThrow("73,400,320 bytes");
   });
 
   it("rechecks both tracked objects before a comparison can use their file tokens", async () => {

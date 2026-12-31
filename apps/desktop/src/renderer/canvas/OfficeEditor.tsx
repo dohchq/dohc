@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -28,8 +29,9 @@ type Destination = { workspaceId: string; showCopy?: (path: string) => void };
 // file and its version in the home until the person saves or discards it.
 export function OfficeHost({ children, ...destination }: Destination & { children: ReactNode }) {
   const [path, edit] = useState<string>();
+  const open = useCallback((next: string) => edit((current) => current ?? next), []);
   return (
-    <EditOffice.Provider value={edit}>
+    <EditOffice.Provider value={open}>
       {children}
       {path &&
         createPortal(
@@ -119,6 +121,9 @@ function OfficeEditor({
       },
       () => {},
       () => ({ workspaceId, path }),
+      undefined,
+      () =>
+        fail("Save or discard this draft before opening another home. Then open that home again."),
     );
     return () => {
       pending.current = false;
@@ -160,7 +165,7 @@ function OfficeEditor({
           break;
         case "error":
           if (
-            request.current === "idle" ||
+            (request.current === "idle" && data.id === undefined) ||
             (typeof request.current === "number" && request.current === data.id)
           ) {
             clearTimeout(deadline.current);

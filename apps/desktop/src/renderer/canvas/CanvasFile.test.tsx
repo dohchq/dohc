@@ -11,7 +11,7 @@ import { CanvasReadable, useOpenNear } from "./openNear";
 import { WidgetFrame } from "./WidgetSettings";
 import { canvasContext } from "./canvasContext.testSupport";
 import type { LargeFileSync } from "../../ipc/bridgeContract";
-import { saveDraftsBeforeVersionChange } from "../pendingEditorDrafts";
+import { canSwitchToWorkspace, saveDraftsBeforeVersionChange } from "../pendingEditorDrafts";
 import { OfficeHost } from "./OfficeEditor";
 
 it("keeps the Office draft through unrelated refreshes and only writes an explicitly requested export", async () => {
@@ -57,6 +57,10 @@ it("keeps the Office draft through unrelated refreshes and only writes an explic
   view.rerender(widget(2, true));
   expect(screen.getByTitle("Edit Plan.pptx")).toBe(frame);
   expect(await saveDraftsBeforeVersionChange(ctx.workspaceId)).toContain("Plan.pptx");
+  act(() => {
+    expect(canSwitchToWorkspace("another")).toBe(false);
+  });
+  expect(screen.getByRole("alert").textContent).toContain("another home");
   fireEvent.click(screen.getByText("Close"));
   fireEvent.click(screen.getByText("Keep editing"));
   const bytes = Uint8Array.of(2);
@@ -84,6 +88,7 @@ it("keeps the Office draft through unrelated refreshes and only writes an explic
     bytes,
   });
   expect(await saveDraftsBeforeVersionChange(ctx.workspaceId)).toBeNull();
+  expect(canSwitchToWorkspace("another")).toBe(true);
 });
 
 vi.mock("../FileInspector", () => ({

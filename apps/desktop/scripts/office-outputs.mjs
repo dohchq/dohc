@@ -10,6 +10,9 @@ export const officeOutputs = [
   "dist/office/dist/generated/xlsx_wasm_bg.wasm",
   "dist/office/dist/generated/pptx_wasm_bg.wasm",
   "dist/office/dist/decoder/fontpack.wasm",
+  "dist/office/assets/base-latin.json",
+  "dist/office/assets/BetterOfficeBaseLatin-Regular.ttf.zst",
+  "dist/office/assets/Carlito-Regular.ttf.zst",
   "dist/office/notices/NOTICE",
   "dist/office/notices/bundled-licenses.txt",
 ];
