@@ -36,6 +36,13 @@ async function post(where: Locator, text: string) {
 
 const room = (on: Page) => canvasWidget(on, "Room");
 
+// Expanding Room keeps incoming notices above the owner's Send button on small screens.
+async function expandRoom(page: Page) {
+  const widget = room(page);
+  await widget.locator(".cv-grip").dblclick();
+  await expect(widget).toHaveAttribute("data-cv-expanded", "");
+}
+
 // How far each Room row reaches over the next one, in screen pixels.
 const rowOverlaps = (on: Page) =>
   room(on)
@@ -225,6 +232,7 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     // The owner sees the post in their own Room and replies.
     await shareTab.click();
     await expect(ownerRoom).toContainText("Two more boxes are coming.", { timeout: 60_000 });
+    await expandRoom(d.desk);
     await post(ownerRoom, "Thanks, I'll make room.");
     // It comes on its own, with no Refresh.
     await expect(room(page)).toContainText("Thanks, I'll make room.", { timeout: 20_000 });
@@ -522,6 +530,7 @@ test("@canvas-cutover-shares a received canvas's Room is one conversation on the
     expect(named).toContain(author(draft.body));
 
     // The owner's reply reaches the phone. Someone else's phone reads nothing.
+    await expandRoom(desk);
     await post(ownerRoom, "Thanks, I'll make room.");
     await expect.poll(bodies, { timeout: 60_000 }).toContain("Thanks, I'll make room.");
     expect((await phone(undefined, "e2e-room-stranger")).status).toBe(404);

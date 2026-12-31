@@ -56,6 +56,8 @@ export interface CsvImportRow extends CsvPreviewRow {
 }
 export interface CsvImportPlan {
   formatVersion: 1;
+  /** Stop at a failed write and resume in source order for a newly pasted table. */
+  preserveOrder?: true;
   scope: Omit<TransactionalInvoke, "input" | "idempotencyKey" | "undoOf" | "historyUndo">;
   rows: CsvImportRow[];
 }
@@ -73,7 +75,7 @@ export type CsvInvokeMany = (
 ) => Promise<DatasetRowOutcome[]>;
 
 /** Clipboard and CSV imports use the same bounds and quoted cells. */
-function delimitedRows(text: string, delimiter: "," | "\t") {
+function delimitedRows(text: string, delimiter: "," | "\t", maxColumns = CSV_IMPORT_MAX_COLUMNS) {
   const csv = delimiter === ",";
   function checkLimit(used: number, limit: number, unit: string) {
     if (used <= limit) return;
@@ -102,7 +104,7 @@ function delimitedRows(text: string, delimiter: "," | "\t") {
   function cell(end: number) {
     // Keep counting quoted rows and cells without retaining excess data.
     columns++;
-    if (columns <= CSV_IMPORT_MAX_COLUMNS && lines < CSV_IMPORT_MAX_ROWS + headers) {
+    if (columns <= maxColumns && lines < CSV_IMPORT_MAX_ROWS + headers) {
       const value = closed ? source.slice(start + 1, end - 1) : source.slice(start, end);
       row.push(escaped ? value.replaceAll('""', '"') : value);
     }
@@ -140,7 +142,8 @@ function delimitedRows(text: string, delimiter: "," | "\t") {
         start++;
       }
     } else if (char === '"' && index === start) quoted = true;
-    else if (closed || char === '"')
+    // Sheets and Excel also send unquoted measurements such as 6" pot.
+    else if (closed || (csv && char === '"'))
       throw Error(
         delimiter === ","
           ? "The CSV has a misplaced quote. Fix the file and try again."
@@ -154,13 +157,21 @@ function delimitedRows(text: string, delimiter: "," | "\t") {
         : "Check the quotes in the pasted cells.",
     );
   if (start < source.length || columns) line(source.length);
-  checkLimit(widest, CSV_IMPORT_MAX_COLUMNS, "columns");
+  checkLimit(widest, maxColumns, "columns");
   checkLimit(lines - headers, CSV_IMPORT_MAX_ROWS, "rows");
   return rows;
 }
 
-export function pastedRecords(text: string, labels: readonly string[]): CsvTable {
-  const rows = delimitedRows(text, "\t");
+export function pastedRecords(
+  text: string,
+  labels: readonly string[],
+  maxColumns?: number,
+): CsvTable {
+  const rows = delimitedRows(
+    text,
+    "\t",
+    Math.min(maxColumns ?? CSV_IMPORT_MAX_COLUMNS, CSV_IMPORT_MAX_COLUMNS),
+  );
   if (!rows.some((row) => row.some((cell) => cell.trim())))
     throw Error("The pasted cells are empty.");
   const width = rows.reduce((n, row) => Math.max(n, row.length), 0);
@@ -228,7 +239,18 @@ function convert(
     case "number": {
       if (!NUMBER.test(raw.trim()) || !Number.isFinite(Number(raw)))
         throw Error(`Enter a number for ${field.name}.`);
-      return Number(raw);
+      // Keep the decimal spellings accepted by the importer, but refuse a
+      // conversion that would silently round a long identifier or an amount.
+      const decimal = raw
+        .trim()
+        .replace(/^\+/, "")
+        .replace(/^(-?)\./, "$10.")
+        .replace(/\.(?=e|$)/i, "")
+        .replace(/^(-?)0+(?=\d)/, "$1");
+      const number = losslessDatasetNumber(decimal);
+      if (number === null)
+        throw Error("Use a text field to keep " + field.name + " without rounding.");
+      return number;
     }
     case "checkbox":
       if (/^(true|false)$/i.test(raw)) return raw.toLowerCase() === "true";
@@ -370,10 +392,14 @@ export function previewDatasetCsv(
 export function createCsvImportPlan(
   scope: CsvImportPlan["scope"],
   preview: CsvPreview,
-  uuid: () => string = () => crypto.randomUUID(),
+  {
+    uuid = () => crypto.randomUUID(),
+    preserveOrder,
+  }: { uuid?: () => string; preserveOrder?: true } = {},
 ): CsvImportPlan {
   const plan: CsvImportPlan = {
     formatVersion: 1,
+    ...(preserveOrder && { preserveOrder }),
     scope: structuredClone(scope),
     rows: preview.rows.map((row) => ({
       ...structuredClone(row),
@@ -381,8 +407,13 @@ export function createCsvImportPlan(
       outcome: row.errors.length ? "invalid" : "pending",
     })),
   };
-  if (encoder.encode(JSON.stringify(plan, null, 2)).byteLength > 16 * 1024 * 1024)
-    throw Error("This retry report is too large. Import fewer rows at a time.");
+  const bytes = encoder.encode(JSON.stringify(plan, null, 2)).byteLength;
+  if (bytes > 16 * 1024 * 1024)
+    throw Error(
+      "The retry report needs " +
+        bytes.toLocaleString("en-US") +
+        " bytes. The limit is 16,777,216 bytes. Import fewer rows at a time.",
+    );
   return plan;
 }
 /**
@@ -397,9 +428,14 @@ export async function runCsvImport(
   checkpoint?: (plan: CsvImportPlan) => void,
 ): Promise<CsvImportPlan> {
   const next = structuredClone(plan);
-  let queue = [...RETRYABLE].flatMap((wanted) =>
-    next.rows.flatMap(({ outcome }, index) => (outcome === wanted ? [index] : [])),
-  );
+  // An interrupted chunk can have both unconfirmed and unsent rows. Replaying
+  // them in source order keeps later records from jumping ahead of that chunk.
+  let queue = next.rows.flatMap(({ outcome }, index) => (RETRYABLE.has(outcome) ? [index] : []));
+  if (!plan.preserveOrder)
+    queue.sort(
+      (a, b) =>
+        Number(next.rows[a]!.outcome === "failed") - Number(next.rows[b]!.outcome === "failed"),
+    );
   let failures = 0;
   while (queue.length && failures < 2 && !signal.aborted) {
     const rows: Parameters<CsvInvokeMany>[0]["rows"] = [];
@@ -444,7 +480,7 @@ export async function runCsvImport(
     }
     checkpoint?.({ ...next, rows: next.rows.slice() });
     // A chunk that ran nothing would repeat forever.
-    if (lost || waiting.length === rows.length) break;
+    if (lost || waiting.length === rows.length || (plan.preserveOrder && failures)) break;
     queue = [...waiting, ...queue.slice(rows.length)];
   }
   return next;
@@ -601,5 +637,10 @@ export function parseCsvImportReport(
       ...(typeof item.message === "string" ? { message: item.message } : {}),
     };
   });
-  return { formatVersion: 1, scope: structuredClone(scope), rows };
+  return {
+    formatVersion: 1,
+    scope: structuredClone(scope),
+    rows,
+    ...(value.preserveOrder === true && { preserveOrder: true as const }),
+  };
 }

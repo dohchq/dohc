@@ -956,8 +956,8 @@ Keep the old key until then. A secret whose key you remove stops working until i
 
 ### Upgrade the server
 
-**Before upgrading, back up any Direct messages you want to keep.** This release permanently deletes stored Direct messages and attachments.
-Check that your clients no longer use Direct messages. See the deletion details below.
+> [!WARNING]
+> Before upgrading from 0.4.0, let workspace members finish sending changes and take the backups below. The upgrade removes workspace memberships, ends whole-workspace shares and withdraws apps published to that audience. It also [permanently deletes stored Direct messages and their attachments](#stored-direct-messages-are-deleted-on-upgrade). Wait for a phone release without Direct messages. [Plan the move to canvas sharing](upgrade-to-0.5.0.md) with the people using your server.
 
 Each server release supports a range of relay API versions. `GET /ready` on the relay reports it as `apiVersions`.
 A desktop newer than that range tells its user that the server runs an older version of dohc.

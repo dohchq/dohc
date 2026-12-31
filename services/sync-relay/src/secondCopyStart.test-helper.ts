@@ -55,7 +55,9 @@ export async function startOnce() {
   first = { relay, objects: s3.objects, remove: cleanups.splice(0) };
 }
 export function removeFirst() {
-  for (const remove of first.remove) remove();
+  // If the first start failed, its cleanup is still registered and its bucket may still be open.
+  if (first) cleanups.push(...first.remove);
+  return cleanUp();
 }
 export async function startedBefore() {
   return { relay: clone(first.relay), s3: await copyOf(first.objects) };

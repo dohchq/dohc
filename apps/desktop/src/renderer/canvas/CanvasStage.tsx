@@ -140,7 +140,7 @@ interface Props {
   onRemove?(ids: readonly string[], input?: "key"): void;
   onDropFiles?(files: File[], at: Point): void;
   onNewNote?(at: Point): void;
-  onPaste?(text: string, files: File[]): void;
+  onPaste?(text: string, files: File[], spreadsheet: boolean, at?: Point): void;
   dropLabel?: string;
   // False where no canvas tabs show below the stage.
   tabs?: boolean;
@@ -364,6 +364,7 @@ function CanvasStageInner(props: Props) {
   const movingDesk = useRef<Element | null>(null);
   const cachedRect = useRef<DOMRect | null>(null);
   const gesture = useRef<Gesture | null>(null);
+  const paperClick = useRef<{ point: Point; camera: Camera } | null>(null);
   // Whether the wheel gesture under way zooms, and when its last event came.
   const wheelGesture = useRef<{ at: number; zoom: boolean } | null>(null);
   // The farthest a gesture strayed, so a quick drag isn't read as a double-click.
@@ -1036,6 +1037,8 @@ function CanvasStageInner(props: Props) {
     if (g.box) return;
     if (g.click && travel.current <= CLICK_PX) {
       if (g.click === "toggle") return toggle(g.placement!.id);
+      if (!g.placement && !g.panOrigin)
+        paperClick.current = { point: world(shown.current, local(at)), camera: shown.current };
       setPicked(NONE);
       // A click that slips moves none of them.
       if (g.placement) return;
@@ -1132,6 +1135,7 @@ function CanvasStageInner(props: Props) {
   }
 
   function press(event: PointerEvent<HTMLDivElement>) {
+    paperClick.current = null;
     const target = event.target as Element;
     if (!event.currentTarget.contains(target) || gesture.current || !active()) return;
     if (target.closest(".cv-selection, .cv-question-edges")) return;
@@ -1311,7 +1315,18 @@ function CanvasStageInner(props: Props) {
     const text = event.clipboardData.getData("text/plain");
     if (!files.length && !text.trim()) return;
     event.preventDefault();
-    props.onPaste(text, files);
+    // Only use the HTML flavor as a source hint. Never load its markup or formulas.
+    const spreadsheet =
+      /data-sheets-|google-sheets-html-origin|urn:schemas-microsoft-com:office:excel|mso-number-format/i.test(
+        event.clipboardData.getData("text/html"),
+      );
+    const click = paperClick.current;
+    props.onPaste(
+      text,
+      files,
+      spreadsheet,
+      click?.camera === shown.current ? click.point : undefined,
+    );
   });
 
   const shortcut = useEffectEvent((event: globalThis.KeyboardEvent) => {

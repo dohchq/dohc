@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import * as Y from "yjs";
 import type { YdocContentKind } from "@dohc/workspace-engine-client";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
+import { retryWhileWindowsBusy } from "../atomicReplaceFile";
 import { KeptTyping, LiveDraftRecoveryRecord } from "../ipc/bridgeContract";
 import { folderEntriesOrNone } from "./folderEntries";
 import {
@@ -40,7 +41,7 @@ async function recoveryRecords(directory: string): Promise<RecoveryRow[]> {
     let file = join(directory, name);
     if (activeTemporaryDrafts.has(file)) continue;
     try {
-      const raw = await readFile(file, "utf8");
+      const raw = await retryWhileWindowsBusy(() => readFile(file, "utf8"));
       let record: Record<string, unknown>;
       try {
         const value: unknown = JSON.parse(raw);

@@ -31,7 +31,7 @@ import { refuse } from "../reducedMotion";
 import { isContextMenuKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { registerMenuCloser } from "../ui/useDismiss";
-import { importCanvasFiles } from "./canvasImport";
+import { clipboardBitmap, importCanvasFiles } from "./canvasImport";
 import type { QuestionControls } from "./needsYou/NeedsYou";
 import type { createAgentWatch } from "./agentWatch";
 import type { SeenCanvas } from "./seen";
@@ -206,6 +206,21 @@ export async function createMarkdown(
 
 // A page's words show as written, never as links, images, lists or HTML.
 const literal = (text: string) => text.replace(/[\\`*_{}[\]()<>#+!|~&.:@$-]/g, "\\$&");
+
+export function looksLikeCells(text: string, files: File[], spreadsheet: boolean) {
+  const body = text.replace(/(?:\r\n?|\n)$/, "");
+  // Without a spreadsheet hint, leave ordinary lines and tab-indented notes alone.
+  if (spreadsheet) {
+    if (!/[\t\r\n]/.test(body)) return false;
+  } else {
+    const first = body.indexOf("\t");
+    const nextLine = body.indexOf("\n", first);
+    if (first < 0 || nextLine < 0 || !body.includes("\t", nextLine) || !/^[^\t\r\n]+\t/m.test(body))
+      return false;
+  }
+  // Excel may include a bitmap of the range. A file from disk always wins.
+  return !files.length || clipboardBitmap(files);
+}
 
 export function pasteOnCanvas(ctx: CanvasContext, text: string, files: File[]) {
   if (files.length) return importCanvasFiles(ctx, files);

@@ -29,7 +29,9 @@ pub use db_scan::{EngineDbScan, bytes_contain};
 pub use empty_store::{EMPTY_STORE_IMAGE_ENV, open_empty_store, write_empty_store_image};
 pub use faults::{GateFaults, PanicFaults, ScriptedFaults};
 pub use fixtures::{decode_hex, open_main_store, open_store};
-pub use scratch::{ScratchDir, assert_store_let_go, engine_db_path, try_make_dir_alias};
+pub use scratch::{
+    ScratchDir, assert_store_let_go, engine_db_path, set_modified, try_make_dir_alias,
+};
 
 /// Drive a test future whose work runs on another thread without an async runtime.
 pub fn block_on<F: std::future::Future>(future: F) -> F::Output {

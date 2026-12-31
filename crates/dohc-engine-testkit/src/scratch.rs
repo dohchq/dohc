@@ -6,7 +6,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub use dohc_test_scratch::ScratchDir;
+pub use dohc_test_scratch::{ScratchDir, set_modified};
 
 /// Copy a closed workspace into an empty scratch directory.
 pub fn copy_tree(from: &Path, to: &Path) {

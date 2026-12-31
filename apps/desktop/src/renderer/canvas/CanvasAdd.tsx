@@ -78,7 +78,7 @@ import {
 import { canvasFolderLabel } from "./canvasPages";
 import { type Layout, resolveCardsReporting, workReferences, canvasFolder } from "./canvasStore";
 import {
-  createList,
+  listNames,
   planList,
   reportLeftBehind,
   type ListKind,
@@ -301,9 +301,6 @@ function NewFolder({
   );
 }
 
-// Names of the lists being made in each visit to a home, which no file holds yet, by dataset.
-const listsBeingMade = new WeakMap<WorkspaceSession, Map<string, string>>();
-
 function NewList({
   ctx,
   kind,
@@ -322,11 +319,7 @@ function NewList({
   done: () => void;
 }) {
   const session = useWorkspaceSession();
-  function making() {
-    const names = listsBeingMade.get(session) ?? new Map<string, string>();
-    listsBeingMade.set(session, names);
-    return names;
-  }
+  const { taken, make: makeList } = listNames(ctx, session);
   // Without a search, start from a free name, selected, so Enter creates the list.
   const [draft, setDraft] = useState(() => {
     let free = "Tasks";
@@ -339,23 +332,7 @@ function NewList({
   const refusal = readCollectionsRefusal(error);
   const held = !!refusal && HELD_COLLECTIONS_REFUSALS.includes(refusal.kind);
   const requests = useRequestSequence([ctx.workspaceId, ctx.folder]);
-  function taken(folder: string) {
-    const key = folder.toLowerCase();
-    const matches = (path: string) => path.split("/", 1)[0]!.toLowerCase() === key;
-    return (
-      making().has(key) || ctx.folders.some(matches) || ctx.files.some((file) => matches(file.path))
-    );
-  }
-  function make(plan: ListPlan) {
-    const { datasetId, tables } = plan.definition;
-    const key = tables[0]!.name.toLowerCase();
-    const names = making();
-    // Trying a failed list again leaves its name with a newer list that took it.
-    if (!names.has(key)) names.set(key, datasetId);
-    return createList(ctx.workspaceId, plan).finally(() => {
-      if (names.get(key) === datasetId) names.delete(key);
-    });
-  }
+  const make = (plan: ListPlan) => makeList(plan).then(({ source }) => source);
   /** Puts a list on the canvas, or says why not, after its form was closed. */
   async function finish(plan: ListPlan, made: Promise<TableSource>) {
     const [list] = await Promise.allSettled([made]);
