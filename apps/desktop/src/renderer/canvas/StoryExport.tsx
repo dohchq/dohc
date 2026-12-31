@@ -174,7 +174,7 @@ function Choose({ ctx, stops, files, edges, close }: Props & { files: StoryFile[
                       if (e.currentTarget.checked) next.add(id);
                       else {
                         next.delete(id);
-                        setPath(path.filter((stop) => stop !== id));
+                        setPath((previous) => previous.filter((stop) => stop !== id));
                       }
                       setChosen(next);
                     }}

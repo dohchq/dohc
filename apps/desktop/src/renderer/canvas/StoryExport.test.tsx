@@ -233,14 +233,14 @@ it("remembers drawn cards by identity after going back for another file", async 
   fireEvent.click(await screen.findByRole("button", { name: "Harbor" }));
   fireEvent.click(button("Ferry"));
   fireEvent.click(button("Back"));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Ferry/ }));
   fireEvent.click(screen.getByRole("checkbox", { name: /Diary/ }));
   fireEvent.click(button("Arrange and trim"));
   fireEvent.click(await screen.findByRole("button", { name: "Diary" }));
-  fireEvent.click(button("Gather 3"));
+  fireEvent.click(button("Gather 2"));
   fireEvent.click(button("Review copy"));
   expect(screen.getAllByRole("article").map((a) => a.querySelector("bdi")?.textContent)).toEqual([
     "Harbor",
-    "Ferry",
     "Diary",
   ]);
 });
