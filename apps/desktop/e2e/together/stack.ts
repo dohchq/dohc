@@ -270,6 +270,8 @@ export async function startTogetherStack(): Promise<TogetherStack> {
     closers.push(() => browser.close());
 
     const owner = { baseUrl: relay.baseUrl, token: OWNER_TOKEN };
+    // A Windows owner needs the same draft stamp on each pull of a changed note.
+    const draftProof = randomBytes(32).toString("hex");
     let claimed = false;
     const shareNote = async (path: string, markdown: string): Promise<SharedNote> => {
       const daemon = await openLiveDaemonWorkspace({
@@ -279,6 +281,7 @@ export async function startTogetherStack(): Promise<TogetherStack> {
       const capture = createWorkspaceEngineCapture({
         ...daemon.workspace,
         rustEngineSessions: daemon.sessions,
+        draftStamp: async () => createHash("sha256").update(draftProof).digest("hex").slice(0, 32),
       });
       try {
         const sync = daemon.relay.bind({ ...daemon.workspace, relay: owner });
