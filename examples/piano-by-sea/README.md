@@ -7,15 +7,19 @@ A piano has to reach an island for a birthday concert. [Vans](Vans.md) knows how
 3. Set **Start** to **Piano** and **Destination** to **Lighthouse**. Both individual notes say **No path**. **Only together** says **2 steps**. Change the destination to **Shipyard** to see what Vans can do alone. Switch back to **Lighthouse**.
 4. Choose **Play path**. Take the tail lift to **Fish Market** and Jo’s ferry to **Lighthouse**. Choose **Try another path** and look for *Encore* at **Shipyard**. **Esc** returns you to your canvas.
 5. In your copy, edit **Boats** to remove the ferry bullet. Compare the same notes again. Only the shipyard crossing remains.
+6. Bring the ferry back. In **Boats**, start a new bullet and type `[[` to pick **Fish Market**. Type ` -> `, pick **Lighthouse** the same way and add ` — Catch the last ferry.` Compare again and try the new crossing.
 
 ## Use your own notes
 
-Two people or tools can each write a Markdown list. Give each step its own bullet, with two ordinary relative links in travel order and an optional plain-text reason.
+Give each step a top-level bullet. Link two cards in travel order with `→` or `->` between them. Add a plain-text reason if you like. You can mix page links from the editor with relative Markdown links.
 
 ```md
-- [Music shop](Piano.md) → [Fish market](Fish%20Market.md) — The van has a tail lift.
+- [[Piano]] → [[Fish Market]] — The van has a tail lift.
+- [Fish market](Fish%20Market.md) -> [[Lighthouse]] — Catch the last ferry.
 ```
 
-Place both lists and the linked notes or pictures on the same private canvas. Keep the targets beside the list or in its subfolders. Play matches exact file paths, ignores link captions and skips missing or ambiguous cards. It never opens a URL to look for a match. Reasons come from the notes. Check them before acting on them.
+Place both lists and one card for each linked note or picture on the same private canvas. A short name like `[[Piano]]` looks beside the list. For a page in another folder, pick it from the editor’s `[[` menu so the link includes its path. Include the extension for pictures, as in `[[Pier.jpg]]`. Relative Markdown links name files beside the list or in its subfolders.
+
+If a step is skipped, the count under each list tells you which one to check. Point each end at a different card and leave the two lists out of the route. Play checks the link targets against the cards here. It never follows a URL or guesses from a caption. Reasons come from the notes. Check them before acting on them.
 
 Each comparison uses a snapshot. Choose **Find a path** and **Compare links** again after edits. The steps stay in Play for this visit. They don’t change your drawing or travel in a saved playable copy.

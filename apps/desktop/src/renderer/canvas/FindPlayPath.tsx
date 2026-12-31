@@ -50,6 +50,7 @@ export function FindPlayPath({ ctx, cards, title, previous, play, close }: Props
     load: (signal) => readPlayPaths(ctx, [a!, b!], cards, signal),
   });
   const result = read.value;
+  const hasSkipped = result && (result.first.skipped > 0 || result.second.skipped > 0);
   const first = result?.first.edges ?? [];
   const second = result?.second.edges ?? [];
   const linked = result?.linked ?? [];
@@ -118,12 +119,22 @@ export function FindPlayPath({ ctx, cards, title, previous, play, close }: Props
         </IconButton>
       </header>
       <div className="text-muted">
-        Compare two notes with links to cards on this canvas. Use one bullet per step.
-        <code className="mt-1 block select-text text-xs">- [A](A.md) → [B](B.md) — why</code>
+        Compare two notes. In each bullet, link two other cards on this canvas.
+        <code className="my-1 block select-text text-xs">
+          - [[Piano]] → [[Fish Market]] — Take the van.
+        </code>
+        Type <code>[[</code> to pick a page. Links like <code>[Piano](Piano.md)</code> work too.
       </div>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-2 gap-x-3 gap-y-1">
         {source(0)}
         {source(1)}
+        {hasSkipped &&
+          [result.first, result.second].map(({ edges, skipped }, index) => (
+            <p key={index} role="status" className="text-xs text-muted">
+              <span className="sr-only">{index === 0 ? "First note" : "Second note"} · </span>
+              {edges.length} usable · {skipped} skipped
+            </p>
+          ))}
       </div>
       {read.error != null && (
         <p role="alert" className="text-danger">
@@ -141,9 +152,10 @@ export function FindPlayPath({ ctx, cards, title, previous, play, close }: Props
               . Check the links and place both cards on this canvas.
             </p>
           )}
-          {!!(result.first.skipped || result.second.skipped) && (
+          {hasSkipped && (
             <p className="text-xs text-muted">
-              Skipped {result.first.skipped + result.second.skipped} unmatched or invalid steps.
+              For skipped steps, check that each link points to a different file placed once on this
+              canvas. Keep the reason in plain text.
             </p>
           )}
         </>
