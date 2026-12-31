@@ -94,6 +94,7 @@ export function DatasetFormPreview({
 }) {
   const form = useRef<HTMLFormElement>(null);
   const receipt = useRef<HTMLHeadingElement>(null);
+  const editing = useRef(false);
   const [trial, setTrial] = useState<{ key: string; values?: Sample; error?: string } | null>(null);
   const key = fields.map((field) => field.fieldId).join();
   // Keep answers on fields still shown, but never retain a receipt for an older selection.
@@ -101,12 +102,20 @@ export function DatasetFormPreview({
   const sample = trial?.values;
   useLayoutEffect(() => {
     if (sample) receipt.current?.focus();
+    else if (editing.current) {
+      editing.current = false;
+      form.current?.querySelector<HTMLElement>("input:enabled, select:enabled")?.focus();
+    }
   }, [sample]);
+  function editAnswers() {
+    editing.current = true;
+    setTrial(null);
+  }
   const needsApp = fields.some((field) => field.type === "attachment" || field.type === "relation");
   return (
     <section
       aria-label="Local guest preview"
-      className="min-w-0 bg-panel-2 px-5 pb-6 min-[800px]:overflow-y-auto"
+      className={`min-w-0 bg-panel-2 px-5 pb-6 ${guestOnly ? "h-full overflow-y-auto" : "min-[800px]:overflow-y-auto"}`}
     >
       <header className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 bg-panel-2 py-4 text-[13px] font-medium text-ink">
         <span className="flex items-center gap-2">
@@ -135,6 +144,19 @@ export function DatasetFormPreview({
               event.preventDefault();
               if (needsApp || pending) return;
               const values = previewValues(fields, new FormData(event.currentTarget));
+              // Default values bypass the browser's maxLength check.
+              for (const field of fields) {
+                const value = values[field.fieldId];
+                if (typeof value === "string" && value.length > 2000) {
+                  setTrial({
+                    key,
+                    error: `${field.name} uses ${value.length} characters. The limit is 2000 characters.`,
+                  });
+                  const control = event.currentTarget.elements.namedItem(field.fieldId);
+                  if (control instanceof HTMLElement) control.focus();
+                  return;
+                }
+              }
               const bytes = new TextEncoder().encode(JSON.stringify({ values })).byteLength;
               if (bytes > APP_BACKEND_INPUT_BYTES) {
                 setTrial({
@@ -188,15 +210,17 @@ export function DatasetFormPreview({
                 </div>
               ))}
             </dl>
-            <SecondaryButton onClick={() => setTrial(null)}>Edit answers</SecondaryButton>
-            <GhostButton
-              onClick={() => {
-                form.current?.reset();
-                setTrial(null);
-              }}
-            >
-              Start over
-            </GhostButton>
+            <div className="flex flex-wrap gap-2">
+              <SecondaryButton onClick={editAnswers}>Edit answers</SecondaryButton>
+              <GhostButton
+                onClick={() => {
+                  form.current?.reset();
+                  editAnswers();
+                }}
+              >
+                Start over
+              </GhostButton>
+            </div>
           </div>
         )}
       </div>

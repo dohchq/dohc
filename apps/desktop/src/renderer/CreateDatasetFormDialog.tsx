@@ -299,7 +299,11 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
       onClose={pending ? undefined : guestOnly ? () => setGuestOnly(false) : close}
       panelProps={
         guestOnly
-          ? { ...dialogPanel("Local guest preview"), className: "fixed inset-0 bg-panel-2" }
+          ? {
+              ...dialogPanel("Local guest preview"),
+              className:
+                "fixed inset-0 bg-panel-2 pt-[env(titlebar-area-height,40px)] pb-[var(--dohc-toast-room,0px)]",
+            }
           : dialogPanel("Create form")
       }
     >
@@ -314,7 +318,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
         <div
           className={
             guestOnly
-              ? "h-full overflow-y-auto"
+              ? "h-full"
               : "min-h-0 flex-1 overflow-y-auto min-[800px]:grid min-[800px]:grid-cols-[minmax(0,0.85fr)_minmax(0,1fr)] min-[800px]:overflow-hidden"
           }
         >
@@ -335,7 +339,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
             <header>
               <h2 className="m-0 flex items-center gap-2 text-base font-semibold text-ink">
                 <Store size={18} aria-hidden />
-                Front counter
+                Create form
               </h2>
               <p className="m-0 mt-1 wrap-anywhere text-[13px] text-muted">
                 Choose what guests can submit to{" "}

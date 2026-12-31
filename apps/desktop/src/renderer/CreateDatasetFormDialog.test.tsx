@@ -144,6 +144,28 @@ describe("CreateDatasetFormDialog", () => {
     expect(source).not.toMatch(/Cost|873420719|Keep supplier notes|Lina/);
   });
 
+  it("checks defaults against the actual form limit and returns focus when editing a trial", () => {
+    const list = dataset();
+    const field = datasetColumnFields(list.tables[0]!)[1]!;
+    list.tables[0]!.fields[1] = { ...field, default: "x".repeat(2001) };
+    const { onCreate } = setup({ dataset: list });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Name" }));
+    const guest = within(screen.getByRole("region", { name: "Local guest preview" }));
+    const input = guest.getByLabelText("Preview Name");
+    const preview = () => fireEvent.click(guest.getByRole("button", { name: "Preview response" }));
+    preview();
+    expect(guest.getByRole("alert").textContent).toMatch(/2001.*2000/);
+    expect(guest.queryByText("Sample response")).toBeNull();
+    fireEvent.input(input, { target: { value: "x".repeat(2000) } });
+    preview();
+    fireEvent.click(guest.getByRole("button", { name: "Edit answers" }));
+    expect(document.activeElement).toBe(input);
+    preview();
+    fireEvent.click(guest.getByRole("button", { name: "Start over" }));
+    expect(document.activeElement).toBe(input);
+    expect(onCreate).not.toHaveBeenCalled();
+  });
+
   it("drops a sample when the action changes and refuses a retry of an older, wider form", async () => {
     const list = dataset();
     list.operations.push({
