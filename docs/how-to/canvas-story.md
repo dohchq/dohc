@@ -64,3 +64,5 @@ On a private local canvas in Main, open the **dohc** menu and choose **Next roun
 - **Leave out** keeps the widget on the old canvas only.
 
 The new Room starts empty. Browser widgets and private threads stay behind. If a source changes while you review, refresh the preview and check it again. To keep every note linked, use **Duplicate layout** instead.
+
+If dohc stops between notes, choose **Recover partial canvas** in the **dohc** menu. It opens the finished widgets. Check **Files** for any other notes that made it to disk. Your earlier canvas is still there.

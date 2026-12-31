@@ -59,7 +59,14 @@ export function CanvasNextRound(props: Props) {
     ctx.channel.id,
     props.visibility,
     [...props.deletedFolders],
-    layout.cards.map((c) => [c.id, c.reference]),
+    layout.cards.map((c) => [
+      c.id,
+      c.reference,
+      c.bounds,
+      c.z,
+      c.sticky,
+      "view" in c ? c.view : null,
+    ]),
   ]);
   // Retiring a manual query can leave its last successful value readable
   // by an older submit handler. Accept only the very same preview session.
@@ -118,9 +125,9 @@ export function CanvasNextRound(props: Props) {
         throw new NoteUnavailable("The source changed. Refresh the preview before creating.");
       await create({
         title: title.trim(),
-        prepare: (folder) => {
+        prepare: (folder, checkpoint) => {
           destination = folder;
-          return prepareRound(ctx.workspaceId, folder, layout, items, choices, signal);
+          return prepareRound(ctx.workspaceId, folder, layout, items, choices, signal, checkpoint);
         },
       });
       if (!signal.aborted) close();

@@ -1250,29 +1250,87 @@ it("blocks a partial lookup and asks again when a missing widget returns", async
   expect(folder).not.toHaveBeenCalled();
 });
 
-it("never reuses last attempt’s approval when the canvas changes during a retry", async () => {
-  const home = await openHome([card], undefined, undefined, LOCAL);
-  const folder = allowCreation(home).mockRejectedValueOnce(Error("interrupted"));
-  home.known.set(reference, "Prep.pdf").set("b".repeat(43), "Other.pdf");
+it.each(["source", "position"])(
+  "never reuses last attempt’s approval after a %s change during a retry",
+  async (change) => {
+    const home = await openHome([card], undefined, undefined, LOCAL);
+    const folder = allowCreation(home).mockRejectedValueOnce(Error("interrupted"));
+    home.known.set(reference, "Prep.pdf").set("b".repeat(43), "Other.pdf");
+    await startRound(home);
+    await screen.findByRole("combobox", { name: /Prep.pdf/ });
+    const create = screen.getByRole("button", { name: "Create canvas" });
+    fireEvent.click(create);
+    await screen.findByText(/Couldn’t start the canvas/);
+    let release = () => {};
+    home.held.lookup = new Promise((resolve) => (release = resolve));
+    fireEvent.click(create);
+    await home.after(() => {
+      const path = home.folders[0] + "/canvas.dohc.json";
+      const layout = JSON.parse(home.texts.get(path)!) as Layout;
+      if (change === "source") layout.cards[0]!.reference = "b".repeat(43);
+      else layout.cards[0]!.bounds.x += 40;
+      home.texts.set(path, JSON.stringify(layout));
+      home.notifyRenderer({ workspaceId: HOME.workspaceId });
+    });
+    await home.after(release);
+    expect(folder).toHaveBeenCalledOnce();
+    expect(
+      screen.getByRole("combobox", { name: change === "source" ? /Other.pdf/ : /Prep.pdf/ }),
+    ).toBeTruthy();
+    expect(screen.getByText(/The source changed/)).toBeTruthy();
+  },
+);
+
+it("recovers the finished part of a round after restarting between note writes", async () => {
+  const second = { ...card, id: crypto.randomUUID(), reference: "b".repeat(43) };
+  const guide = { ...card, id: crypto.randomUUID(), reference: "c".repeat(43) };
+  const home = await openHome([card, second, guide], undefined, undefined, LOCAL);
+  const folder = allowCreation(home);
+  home.known
+    .set(reference, "Prep.md")
+    .set(second.reference, "Packing.md")
+    .set(guide.reference, "Guide.pdf");
+  home.texts.set("Prep.md", "# Market\n\n- [ ] Fold bags\n");
+  home.texts.set("Packing.md", "# Supplies\n\n- [ ] Count cups\n");
+  home.named.retryEngineYDocSave = vi.fn();
+  home.held.reference = "d".repeat(43);
+  const write = vi.fn(
+    async ({ relativePath, initialText }: { relativePath: string; initialText: string }) => {
+      if (relativePath.endsWith("/Packing.md")) throw Error("stopped");
+      if (home.texts.has(relativePath)) throw Error("exists");
+      home.texts.set(relativePath, initialText);
+    },
+  );
+  home.named.createWorkspaceFile = write;
   await startRound(home);
-  await screen.findByRole("combobox", { name: /Prep.pdf/ });
-  const create = screen.getByRole("button", { name: "Create canvas" });
-  fireEvent.click(create);
-  await screen.findByText(/Couldn’t start the canvas/);
-  let release = () => {};
-  home.held.lookup = new Promise((resolve) => (release = resolve));
-  fireEvent.click(create);
-  await home.after(() => {
-    const path = home.folders[0] + "/canvas.dohc.json";
-    const layout = JSON.parse(home.texts.get(path)!) as Layout;
-    layout.cards[0]!.reference = "b".repeat(43);
-    home.texts.set(path, JSON.stringify(layout));
-    home.notifyRenderer({ workspaceId: HOME.workspaceId });
+  await screen.findByLabelText(/New note preview for Packing/);
+  fireEvent.change(screen.getByRole("textbox", { name: "Canvas name" }), {
+    target: { value: "Saturday" },
   });
-  await home.after(release);
-  expect(folder).toHaveBeenCalledOnce();
-  expect(screen.getByRole("combobox", { name: /Other.pdf/ })).toBeTruthy();
-  expect(screen.getByText(/The source changed/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Create canvas" }));
+  await home.settle();
+  expect(write).toHaveBeenCalledTimes(3);
+  const pending = localStorage.getItem("dohc:canvas:home:pending");
+  expect(pending).toBeTruthy();
+  expect(pending).not.toMatch(/Fold bags|Count cups/);
+  const path = folder.mock.calls[0]![0].relativePath as string;
+  folder.mockRejectedValueOnce(Error("occupied"));
+  home.named.listWorkspaceFiles = async () => ({
+    files: [...home.texts.keys()].map((path) => ({ path, kind: "file" })),
+    folders: [path],
+    visibility: { status: "ready", rules: [] },
+  });
+  await home.restart();
+  fireEvent.click(
+    (await screen.findAllByRole("button", { name: /Recover partial canvas.*Saturday/ }))[0]!,
+  );
+  await home.settle();
+  const plan = JSON.parse(home.texts.get(path + "/canvas.dohc.json")!) as Layout;
+  expect(plan.roomId).toBe("new-room");
+  expect(plan.cards.map((c) => c.reference)).toEqual([home.held.reference, guide.reference]);
+  expect(write).toHaveBeenCalledTimes(3);
+  expect(home.texts.get(path + "/Prep.md")).toContain("Fold bags");
+  expect(localStorage.getItem("dohc:canvas:home:pending")).toBeNull();
 });
 
 it("previews once per source and resumes a round with fresh note identities and a paused app", async () => {

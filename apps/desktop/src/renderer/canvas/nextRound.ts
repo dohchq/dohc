@@ -21,7 +21,11 @@ import { nextNote } from "./nextNote";
 import { ownedPage } from "./timeLens";
 import type { CanvasContext, Source } from "./types";
 
-export type Round = { title: string; prepare(folder: string): Promise<Card[]> };
+type Checkpoint = (cards: Card[], remaining: number) => void;
+export type Round = {
+  title: string;
+  prepare(folder: string, checkpoint: Checkpoint): Promise<void>;
+};
 export type Choice = "carry" | "repeat" | "blank" | "linked" | "omit";
 export type RoundItem = {
   key: string;
@@ -178,49 +182,69 @@ export async function prepareRound(
   items: readonly RoundItem[],
   choices: ReadonlyMap<string, Choice>,
   signal: AbortSignal,
-): Promise<Card[]> {
+  checkpoint: Checkpoint,
+): Promise<void> {
   const used = new Set<string>();
   const originals = new Set(workReferences(layout.cards));
-  const placements = new Map<string, string>();
-  const tables = new Set<string>();
+  const placements = new Map<string, Card>();
+  const notes: RoundItem[] = [];
+  function place(card: WorkCard, reference: string, table = false) {
+    const { bounds, z, sticky } = card;
+    placements.set(card.id, {
+      id: crypto.randomUUID(),
+      reference,
+      bounds,
+      z,
+      sticky,
+      view: table ? card.view : undefined,
+    });
+  }
+  for (const card of layout.cards) {
+    if (isWorkCard(card) && card.reference === "room") place(card, "room");
+  }
   for (const item of items) {
     const choice = choiceFor(item, choices);
     if (choice === "omit") continue;
-    let fresh: string | undefined;
-    if (choice !== "linked") {
-      const initialText =
-        choice === "blank" ? "" : item.note && "carry" in item.note ? item.note[choice] : undefined;
-      if (initialText === undefined) throw Error("Review the note before creating it.");
-      const stem = pageFileStem(fileDisplayName(item.source.path), bridge().platform);
-      const relativePath = nextPagePath(folder, stem, used, bridge().platform);
-      used.add(relativePath.toLowerCase());
-      signal.throwIfAborted();
-      await bridge().createWorkspaceFile({
-        workspaceId,
-        relativePath,
-        expectedVersionId: "main",
-        initialText,
-        exclusive: true,
-      });
-      signal.throwIfAborted();
-      fresh = await referenceFor(workspaceId, { kind: "file", path: relativePath });
-      if (originals.has(fresh)) throw Error("Couldn’t confirm the new note’s identity.");
-      originals.add(fresh);
-    }
-    for (const card of item.cards) {
-      placements.set(card.id, fresh ?? card.reference);
-      if (item.source.kind === "table") tables.add(card.id);
-    }
+    if (choice === "linked") {
+      for (const card of item.cards) place(card, card.reference, item.source.kind === "table");
+    } else notes.push(item);
+  }
+  // Recover even if the window closes between writes. Save only confirmed
+  // references and approved links, in the original stacking order.
+  function save(remaining: number) {
+    checkpoint(
+      layout.cards.flatMap((card) => placements.get(card.id) ?? []),
+      remaining,
+    );
+  }
+  save(notes.length);
+  for (const [index, item] of notes.entries()) {
+    const choice = choiceFor(item, choices);
+    const initialText =
+      choice === "blank"
+        ? ""
+        : item.note && "carry" in item.note && (choice === "carry" || choice === "repeat")
+          ? item.note[choice]
+          : undefined;
+    if (initialText === undefined) throw Error("Review the note before creating it.");
+    const stem = pageFileStem(fileDisplayName(item.source.path), bridge().platform);
+    const relativePath = nextPagePath(folder, stem, used, bridge().platform);
+    used.add(relativePath.toLowerCase());
+    signal.throwIfAborted();
+    await bridge().createWorkspaceFile({
+      workspaceId,
+      relativePath,
+      expectedVersionId: "main",
+      initialText,
+      exclusive: true,
+    });
+    signal.throwIfAborted();
+    const fresh = await referenceFor(workspaceId, { kind: "file", path: relativePath });
+    signal.throwIfAborted();
+    if (originals.has(fresh)) throw Error("Couldn’t confirm the new note’s identity.");
+    originals.add(fresh);
+    for (const card of item.cards) place(card, fresh);
+    save(notes.length - index - 1);
   }
   signal.throwIfAborted();
-  const cards: Card[] = [];
-  for (const card of layout.cards) {
-    if (!isWorkCard(card)) continue;
-    const reference = card.reference === "room" ? "room" : placements.get(card.id);
-    if (!reference) continue;
-    const { bounds, z, sticky } = card;
-    const view = tables.has(card.id) ? card.view : undefined;
-    cards.push({ id: crypto.randomUUID(), reference, bounds, z, sticky, view });
-  }
-  return cards;
 }

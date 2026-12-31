@@ -11,16 +11,24 @@ const wikilink = /!?\[\[([^[\]|\n]+)(?:\|([^[\]\n]*))?\]\]/g;
 /** The preview and the new file use the same Markdown, independent of either folder. */
 export function nextNote(markdown: string, mode: "carry" | "repeat" = "carry"): string {
   const body = markdownEditorBody(markdown.replace(/^\uFEFF/, ""));
+  const writtenLines = body.split(/\r\n?|\n/);
   const source = (node: Nodes) =>
     body.slice(node.position!.start.offset, node.position!.end.offset);
 
   // Use visible words, never destinations, definitions, HTML or formatting.
-  function words(node: PhrasingContent): string {
+  function words(node: PhrasingContent, indent: number): string {
     if (node.type === "text") {
+      // GFM consumes both indented wraps and unindented prose in a list
+      // paragraph. The text node has already lost the original indentation.
+      let row = node.position!.start.line;
+      const value = node.value.replace(/\r\n?|\n/g, () => {
+        const prefix = /^[ \t>]*/.exec(writtenLines[row++] ?? "")![0];
+        return prefix.replaceAll("\t", "    ").length >= indent ? " " : "\n";
+      });
       // GFM reads wikilinks as text. Leave escaped brackets literal on the next round.
-      if (!node.value.includes("[[")) return node.value;
+      if (!value.includes("[[")) return value;
       const written = new Set(source(node).match(wikilink));
-      return node.value.replace(wikilink, (link, target: string, alias?: string) => {
+      return value.replace(wikilink, (link, target: string, alias?: string) => {
         if (!written.has(link)) return link;
         const extension = link.startsWith("!") ? /\.[^.]+$/ : /\.md$/i;
         return alias || basenameOf(target).replace(extension, "");
@@ -31,20 +39,21 @@ export function nextNote(markdown: string, mode: "carry" | "repeat" = "carry"): 
     if (node.type === "delete") return "";
     if (node.type === "image" || node.type === "imageReference")
       return node.alt?.replace(/<!--[\s\S]*?(?:-->|$)/g, "") ?? "";
-    return "children" in node ? node.children.map(words).join("") : "";
+    return "children" in node ? node.children.map((child) => words(child, indent)).join("") : "";
   }
 
-  function label(node: Heading | Paragraph) {
-    const text = node.children.map(words).join("");
+  function label(node: Heading | Paragraph, indent = 0) {
+    const text = node.children.map((child) => words(child, indent)).join("");
     // A list paragraph can absorb unrelated prose on the following line.
     const title = node.type === "paragraph" ? text.split(/[\r\n]/, 1)[0]! : text;
     // This is a single line already inside a heading or checkbox. Keep
     // ordinary punctuation readable while quoting markup and autolinks.
-    return title
+    const plain = title
       .trim()
       .replace(/\s+/g, " ")
-      .replace(/[\\`*_{}[\]<>#|~&@]|:(?=\/\/)|(?<=www)\.|\$(?=.*\$)/gi, "\\$&")
+      .replace(/[\\`*_{}[\]<>#|~&@]|:(?=\/\/)|(?<=www)\./gi, "\\$&")
       .replace(/^(?:[-+=]|\d+[.)])(?= |$)/, (prefix) => prefix.slice(0, -1) + "\\" + prefix.at(-1));
+    return plain.indexOf("$") === plain.lastIndexOf("$") ? plain : plain.replaceAll("$", "\\$");
   }
 
   const items = new Map<ListItem, string>();
@@ -70,7 +79,9 @@ export function nextNote(markdown: string, mode: "carry" | "repeat" = "carry"): 
       const open = typeof node.checked === "boolean";
       if (first?.type === "paragraph" && (open || items.size > before)) {
         // GFM reads a checkbox without a label as a plain bullet.
-        const title = !open && /^\[[ xX]\]$/.test(source(first).trim()) ? "" : label(first);
+        const marker = /^(?:[-+*]|\d+[.)])[ \t]+/.exec(source(node))?.[0] ?? "- ";
+        const indent = node.position!.start.column - 1 + marker.length;
+        const title = !open && /^\[[ xX]\]$/.test(source(first).trim()) ? "" : label(first, indent);
         if (title) items.set(node, (open ? "- [ ] " : "- ") + title);
       }
     }

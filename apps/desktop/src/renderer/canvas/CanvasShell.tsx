@@ -377,10 +377,11 @@ type Sheet =
   | "file";
 // Only this device needs the source to finish copying its style and background.
 // Plain creations and older pending copies stored the layout by itself.
-type Creation = { plan: Layout; sourceId?: string };
+type Creation = { plan: Layout; sourceId?: string; remaining?: number };
 const Creation = z.union([
   Layout.transform((plan): Creation => ({ plan })),
   z.object({ plan: Layout, sourceId: z.uuid() }),
+  z.object({ plan: Layout, remaining: z.number().int().positive() }),
 ]);
 
 const Preferences = z.object({
@@ -2403,7 +2404,7 @@ function Desk({
     inFlight.current = true;
     setCreating(true);
     navigateOnCreate.current = true;
-    const creation = creatingPlan.current ?? {
+    const creation: Creation = creatingPlan.current ?? {
       plan: round
         ? newCanvas(round.title)
         : cards
@@ -2432,20 +2433,25 @@ function Desk({
       function remember() {
         creatingPlan.current = creation;
         pauseSelectedApps(creation);
-        localStorage.setItem(pendingKey, JSON.stringify(sourceId ? creation : plan));
+        localStorage.setItem(
+          pendingKey,
+          JSON.stringify(sourceId || creation.remaining ? creation : plan),
+        );
       }
-      // A round becomes resumable once every new note has its own reference.
-      // Never put the preview or a link to last week's note in a pending copy.
+      // A round first checkpoints the approved links, then each new note.
+      // Never store preview text or substitute a link to last week's note.
       if (!round) remember();
       const result = await createCanvas(
         workspaceId,
         plan,
         versionId,
         round &&
-          (async (folder) => {
-            plan.cards = await round.prepare(folder);
-            remember();
-          }),
+          ((folder) =>
+            round.prepare(folder, (cards, remaining) => {
+              plan.cards = cards;
+              creation.remaining = remaining;
+              remember();
+            })),
       );
       if (!live.current) return;
       const room = result.layout.cards.find((card) => card.reference === "room");
@@ -2454,6 +2460,14 @@ function Desk({
       setPending(undefined);
       insert(result);
       copyAppearance(creation);
+      if (creation.remaining) {
+        const count = creation.remaining;
+        notice(
+          `Recovered “${plan.title}” with the finished widgets. ${count} ${count === 1 ? "note was" : "notes were"} interrupted. Check Files for any saved copies.`,
+          undefined,
+          { warning: true, identity: "partial-round-" + plan.id },
+        );
+      }
       setPrefs((p) => ({ ...p, order: [...(p.order ?? []), plan.id] }));
       if (navigateOnCreate.current) {
         select(plan.id);
@@ -2487,9 +2501,15 @@ function Desk({
         );
       } else {
         setPending(creation);
-        report("Couldn’t create " + plan.title + ".", cause, () => {
-          if (creatingPlan.current === creation) void create();
-        });
+        report(
+          creation.remaining
+            ? `Stopped creating “${plan.title}”. Recover the partial canvas to open the finished widgets. Check Files for any other saved notes.`
+            : "Couldn’t create " + plan.title + ".",
+          cause,
+          () => {
+            if (creatingPlan.current === creation) void create();
+          },
+        );
       }
     } finally {
       inFlight.current = false;
@@ -2883,7 +2903,11 @@ function Desk({
   const hasCanvas = !!current;
   useEffect(() => setList(false), [hasCanvas]);
   if (!current && menu) setMenu(false);
-  const createLabel = pendingPlan ? "Resume creating " + pendingPlan.title : "New canvas";
+  const createLabel = pending?.remaining
+    ? "Recover partial canvas · " + pending.plan.title
+    : pendingPlan
+      ? "Resume creating " + pendingPlan.title
+      : "New canvas";
   const starting = !current && (creating || activation?.target === "first-canvas");
   const firstCanvas = !allRecords.length && !unavailableIds.length;
   const canStartWithFiles =
