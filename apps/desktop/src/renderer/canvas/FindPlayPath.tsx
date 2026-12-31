@@ -137,9 +137,7 @@ export function FindPlayPath({ ctx, cards, title, previous, play, close }: Props
           {(!first.length || !second.length) && (
             <p role="status" className="text-muted">
               No usable steps in{" "}
-              {[!first.length && name(a!), !second.length && name(b!)]
-                .filter(Boolean)
-                .join(" or ")}
+              {[!first.length && name(a!), !second.length && name(b!)].filter(Boolean).join(" or ")}
               . Check the links and place both cards on this canvas.
             </p>
           )}

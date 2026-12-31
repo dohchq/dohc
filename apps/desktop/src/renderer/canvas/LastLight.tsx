@@ -257,7 +257,9 @@ export function LastLight({ story, initial, back, review }: Props) {
             value={end}
             onChange={(event) => setEnd(event.currentTarget.valueAsNumber)}
           />
-          <bdi>{end} · {pages.at(-1)!.title}</bdi>
+          <bdi>
+            {end} · {pages.at(-1)!.title}
+          </bdi>
         </label>
       )}
       <p>

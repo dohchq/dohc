@@ -184,8 +184,8 @@ it("drops a withdrawn destination from an open received map and leaves out autho
 function crossing(received = false) {
   const ctx = canvasContext({ folder: "canvas-1", directOpen: true });
   ctx.channel = { ...ctx.channel, id: "room", fileLinks: { kind: "any" } };
-  const stops = ["Piano", "Fish Market", "Shipyard", "Lighthouse", "Vans", "Boats"].map(
-    (name, i) => widget(name, i * 500),
+  const stops = ["Piano", "Fish Market", "Shipyard", "Lighthouse", "Vans", "Boats"].map((name, i) =>
+    widget(name, i * 500),
   );
   const readWorkspaceText = vi.fn(async ({ relativePath }: { relativePath: string }) => ({
     text: relativePath === "Vans.md" ? vans : boats,

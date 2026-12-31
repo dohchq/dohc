@@ -32,7 +32,10 @@ test("@canvas-play-path two notes connect real cards without changing the files"
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     const shot = async (name: string) => {
       await cameraStill(page);
-      await page.screenshot({ path: test.info().outputPath(name + ".png"), animations: "disabled" });
+      await page.screenshot({
+        path: test.info().outputPath(name + ".png"),
+        animations: "disabled",
+      });
     };
     await openWorkspaceFromFirstRun(page, workspace);
     await button("Start with files").click();
