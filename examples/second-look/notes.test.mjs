@@ -114,7 +114,7 @@ test("the recipient gets editable pages without source names, hidden dates or di
 
 \## 01 · 2025-06-10
 
-&gt; The baker wears a blue coat.
+&gt; Write to \\&lt;bo&#64;example&#46;com&#92;&gt;. Keep \\&amp;\\#64; as it is.
 
 \## Back cover
 
@@ -122,7 +122,7 @@ test("the recipient gets editable pages without source names, hidden dates or di
   const fromPage = reopen(page);
   assert.equal(fromPage.title, book.title);
   assert.equal(fromPage.ink, book.ink);
-  assert.equal(fromPage.pages[0].text, "The baker wears a blue coat.");
+  assert.equal(fromPage.pages[0].text, "Write to <bo@example.com>. Keep &#64; as it is.");
   assert.equal(fromPage.pages[0].date, "2025-06-10");
   assert.equal(fromPage.dedication, book.dedication);
   assert.equal(reopen(page + "\nMore notes after the book."), null);

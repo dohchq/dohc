@@ -235,12 +235,16 @@ export function markdown(book) {
 
 // A dohc page treats a plain-text paste as literal text. Copying those
 // paragraphs back out adds one layer of Markdown escapes and references.
-const pageEscapes = { amp: "&", lt: "<", gt: ">", "#42": "*", "#92": "\\", "#95": "_", "#96": "`" };
+// Between angle brackets, even the @ and dots in an address can be
+// numeric references. Decode once so a literal reference stays literal.
+const pageEscapes = { amp: "&", lt: "<", gt: ">" };
 function fromPage(line) {
-  return line.replace(
-    /\\([\\#])|&(amp|lt|gt|#42|#92|#95|#96);/g,
-    (_, mark, entity) => mark ?? pageEscapes[entity],
-  );
+  return line.replace(/\\([\\#])|&(?:(amp|lt|gt)|#(\d{2,3}));/g, (match, mark, name, code) => {
+    if (mark) return mark;
+    if (name) return pageEscapes[name];
+    const ascii = Number(code);
+    return ascii >= 32 && ascii <= 126 ? String.fromCharCode(ascii) : match;
+  });
 }
 
 // Accept only a complete edition. A partial match must not quietly throw
