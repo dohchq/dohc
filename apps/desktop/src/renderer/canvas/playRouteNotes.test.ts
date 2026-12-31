@@ -198,7 +198,9 @@ it.each([
   expect(first.edges[0]?.reason).toBe(expected);
   const path: PlayPath = {
     sources: [vans.id, boats.id],
-    from: piano.id, destination: market.id, edges: first.edges,
+    from: piano.id,
+    destination: market.id,
+    edges: first.edges,
   };
   const checked = await checkWalk(
     canvasContext({ folder: "Bay" }),
@@ -263,6 +265,16 @@ it("keeps delimiters in a filename and quoted link syntax in advice through a no
     ["shop", "lamp", "Copy [[Sign]] on *paper*."],
     ["lamp", "sign", "Use 5% ink."],
   ]);
+});
+
+it("preserves a minus sign when a route starts with a temperature", async () => {
+  const { first, second } = await compare(
+    [piano, market],
+    ["- [[Piano]] → [[Fish Market]] -18°C"],
+    ["- [[Fish Market]] → [[Piano]] - Return the van."],
+  );
+  expect(first.edges[0]?.label).toBe("Vans · -18°C");
+  expect(second.edges[0]?.label).toBe("Boats · Return the van.");
 });
 
 it("does not guess from captions, distant namesakes or repeated cards", async () => {

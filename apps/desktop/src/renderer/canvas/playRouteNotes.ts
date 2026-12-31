@@ -112,7 +112,7 @@ function routeLinks(
       const why = reason
         .join("")
         .trim()
-        .replace(/^[-–—]\s*/, "")
+        .replace(/^[-–—]\s+/, "")
         .replace(/\s+/g, " ");
       edges.push({
         from,
@@ -190,7 +190,10 @@ export async function checkWalk(
 // Use the editor's escaped punctuation nodes so it stays that way on reopen.
 function adviceNodes(reason: string): JSONContent[] {
   const nodes: JSONContent[] = [];
-  for (const [i, text] of (" — " + reason).split(/([[\]\\*_~`$<>{}=])/).entries()) {
+  // Two instructions can form a new ++underline++ when combined. A literal
+  // address or URL must also stay plain text when Markdown is read again.
+  const literal = /([[\]\\*_~`$<>{}=+@]|:(?=\/\/)|(?<=www)\.)/i;
+  for (const [i, text] of (" — " + reason).split(literal).entries()) {
     if (i % 2) nodes.push({ type: "escapedPunctuation", attrs: { value: text } });
     else if (text) nodes.push({ type: "text", text });
   }

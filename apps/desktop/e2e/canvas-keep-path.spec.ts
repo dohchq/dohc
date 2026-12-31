@@ -8,6 +8,7 @@ import {
   cameraStill,
   canvasWidget,
   cleanupDesktopWorkspace,
+  createCanvas,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   placeCanvasFile,
@@ -93,6 +94,18 @@ test("@canvas-keep-path edit a lantern repair and use it after restart to put on
     desktop = await launchDesktopApp({ workspace });
     page = desktop.page;
     await expect(canvasWidget(page, "Lantern")).toContainText("Dim the room.");
+    const title = await page.locator("[data-current-canvas]").getAttribute("aria-label");
+    const before = await lantern();
+    await createCanvas(page);
+    const stage = await page.locator("[data-current-canvas]").getAttribute("data-current-canvas");
+    expect(stage).not.toBe(canvas);
+    // Reuse the saved page and just the stops it needs, without the two source notes.
+    for (const path of ["Bench.md", "Lamp #2.md", "Glow.md"]) await placeCanvasFile(page, path);
+    await placeCanvasFile(
+      page,
+      join(canvasFolder(canvas!), "Lantern.md").replaceAll("\\", "/"),
+      title!,
+    );
     for (const file of show) await placeCanvasFile(page, file.path);
     await compare("Lantern", "Shadows", 3);
     await page.screenshot({ path: test.info().outputPath("only-together.png") });
@@ -110,7 +123,8 @@ test("@canvas-keep-path edit a lantern repair and use it after restart to put on
     await button("Create page").click();
     const plan = canvasWidget(page, "Shadow show").getByTestId("markdown-editor");
     await expect(plan).toContainText("Hold up the paper bird.");
-    const combined = await read(join(canvasFolder(canvas!), "Shadow show.md"));
+    const combined = await read(join(canvasFolder(stage!), "Shadow show.md"));
+    expect(await lantern()).toBe(before);
     expect(combined.trimEnd().split("\n")).toHaveLength(3);
     expect(combined).toContain("Connect USB. Dim the room.");
     expect(combined).not.toMatch(/Private|Spare|Repairs|Power|batteries|Lantern|Shadows/);
