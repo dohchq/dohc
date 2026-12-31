@@ -28,7 +28,7 @@
   & > section {border-block-start:1px solid var(--cv-line);padding-block:11px}
   & label {display:flex;gap:8px;align-items:center;font-weight:500}
   & label svg {color:var(--cv-muted);flex:none}
-  & [data-choice=carry] svg,& [data-choice=blank] svg {color:var(--cv-accent)}
+  & [data-choice=carry] svg,& [data-choice=repeat] svg,& [data-choice=blank] svg {color:var(--cv-accent)}
   & span {flex:auto;overflow-wrap:anywhere}
   & select {
     flex:none;max-width:64%;font:inherit;font-size:12px;padding:6px 8px;
@@ -42,5 +42,6 @@
     font-size:12px;line-height:1.6;
   }
   & section p {margin:5px 0 0 24px}
+  & section .cv-btn {margin-top:5px;font-size:12px;color:var(--cv-accent)}
   & :is(select,pre):focus-visible {outline:2px solid var(--cv-accent);outline-offset:1px}
 }

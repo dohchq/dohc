@@ -105,6 +105,24 @@ test("@canvas-next-round a second market has fresh prep, live stock and a new Ro
     await expect(flour).toHaveText(["Flour 9 kg"]);
     await expect(editor).toContainText("Sold out by noon.");
     expect(await read("Prep.md")).toBe(original);
+
+    // Starting from the workspace menu, reopen even the completed tasks.
+    await page.getByRole("button", { name: "Workspace menu" }).click();
+    await page.getByRole("menuitem", { name: "Next round…", exact: true }).click();
+    await dialog.getByRole("button", { name: "Reopen completed tasks" }).click();
+    await expect(dialog.getByRole("combobox", { name: /Prep/ })).toHaveValue("repeat");
+    const repeated = carried.replace(
+      "- [ ] Feed starter",
+      "- [ ] Pay for flour\n- [ ] Feed starter",
+    );
+    await expect(dialog.locator("pre")).toHaveText(repeated);
+    await name.fill("Market Jan 16");
+    await name.press("Enter");
+    await expect(tab("Market Jan 16")).toHaveAttribute("aria-current", "page");
+    const third = await layout();
+    expect(await read(join(canvasFolder(third.id), "Prep.md"))).toBe(repeated);
+    expect(await read("Prep.md")).toBe(original);
+    expect(await fresh()).toContain("[x] Feed starter");
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }

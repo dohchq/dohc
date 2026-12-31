@@ -2,6 +2,18 @@ import { markdownVerdict } from "@dohc/ydoc-projection/lossy-markdown";
 import { expect, it } from "vitest";
 import { nextNote } from "./nextNote";
 
+it("keeps explicit task continuations and ordinary punctuation when reopening a checklist", () => {
+  const source =
+    "# Market 8:00 - 12:00\n\n- [ ] Bring $50 (small bills) for 12.5 kg flour.  \n  No sesame!\n- [x] Count bags\\\n  twice\nLast week's conversation.";
+  const open =
+    "# Market 8:00 - 12:00\n\n- [ ] Bring $50 (small bills) for 12.5 kg flour. No sesame!\n";
+  expect(nextNote(source)).toBe(open);
+  const repeated = open + "- [ ] Count bags twice\n";
+  expect(nextNote(source, "repeat")).toBe(repeated);
+  expect(nextNote(repeated)).toBe(repeated);
+  expect(markdownVerdict(repeated)).toBe("clear");
+});
+
 it("keeps the outline and only the branches needed to find unfinished work", () => {
   const next = nextNote(`Market
 ======

@@ -1216,6 +1216,65 @@ function allowCreation(home: Awaited<ReturnType<typeof openHome>>) {
   return folder;
 }
 
+async function startRound(home: Awaited<ReturnType<typeof openHome>>) {
+  await home.after(() => home.sync({ files: false }));
+  const fair = screen.getByRole("button", { name: "Fair" });
+  fireEvent.click(fair);
+  await home.settle();
+  fireEvent.contextMenu(fair);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Next round…", hidden: true }));
+}
+
+it("blocks a partial lookup and asks again when a missing widget returns", async () => {
+  const stock = { ...card, id: crypto.randomUUID(), reference: "s".repeat(43) };
+  const extra = { ...card, id: crypto.randomUUID(), reference: "t".repeat(43) };
+  const home = await openHome([card, stock, extra], undefined, undefined, LOCAL);
+  const folder = allowCreation(home);
+  home.known.set(reference, "Prep.pdf").set(stock.reference, "Prices.xlsx");
+  home.failing.add(stock.reference);
+  await startRound(home);
+  await screen.findByText(/Couldn’t check every widget/);
+  const create = screen.getByRole("button", { name: "Create canvas" }) as HTMLButtonElement;
+  expect(create.disabled).toBe(true);
+  home.failing.clear();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh preview" }));
+  await screen.findByText(/1 unavailable or unsupported widget/);
+  const prices = screen.getByRole("combobox", { name: /Prices.xlsx/ });
+  const prep = screen.getByRole("combobox", { name: /Prep.pdf/ });
+  for (const select of [prep, prices]) fireEvent.change(select, { target: { value: "omit" } });
+  expect(create.disabled).toBe(true);
+  fireEvent.change(prices, { target: { value: "linked" } });
+  home.known.set(extra.reference, "Back.pdf");
+  fireEvent.click(create);
+  await screen.findByText(/The source changed/);
+  expect(folder).not.toHaveBeenCalled();
+});
+
+it("never reuses last attempt’s approval when the canvas changes during a retry", async () => {
+  const home = await openHome([card], undefined, undefined, LOCAL);
+  const folder = allowCreation(home).mockRejectedValueOnce(Error("interrupted"));
+  home.known.set(reference, "Prep.pdf").set("b".repeat(43), "Other.pdf");
+  await startRound(home);
+  await screen.findByRole("combobox", { name: /Prep.pdf/ });
+  const create = screen.getByRole("button", { name: "Create canvas" });
+  fireEvent.click(create);
+  await screen.findByText(/Couldn’t start the canvas/);
+  let release = () => {};
+  home.held.lookup = new Promise((resolve) => (release = resolve));
+  fireEvent.click(create);
+  await home.after(() => {
+    const path = home.folders[0] + "/canvas.dohc.json";
+    const layout = JSON.parse(home.texts.get(path)!) as Layout;
+    layout.cards[0]!.reference = "b".repeat(43);
+    home.texts.set(path, JSON.stringify(layout));
+    home.notifyRenderer({ workspaceId: HOME.workspaceId });
+  });
+  await home.after(release);
+  expect(folder).toHaveBeenCalledOnce();
+  expect(screen.getByRole("combobox", { name: /Other.pdf/ })).toBeTruthy();
+  expect(screen.getByText(/The source changed/)).toBeTruthy();
+});
+
 it("previews once per source and resumes a round with fresh note identities and a paused app", async () => {
   const other = (letter: string, x: number) => ({
     ...card,
@@ -1242,9 +1301,7 @@ it("previews once per source and resumes a round with fresh note identities and 
     },
   );
   home.named.createWorkspaceFile = write;
-  await home.after(() => home.sync({ files: false }));
-  fireEvent.contextMenu(screen.getByRole("button", { name: "Fair" }));
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Next round…", hidden: true }));
+  await startRound(home);
   const preview = (await screen.findByLabelText(/New note preview for Prep/)).textContent;
   expect(preview).toContain("Fold bags");
   expect(preview).not.toContain("Roast nuts");
@@ -1289,9 +1346,7 @@ it("refuses a stale checklist and rechecks the Room even after switching to a bl
   home.known.set(reference, "Prep.md");
   home.texts.set("Prep.md", "# Prep\n\n- [ ] Wrap bread\n");
   home.named.retryEngineYDocSave = vi.fn();
-  await home.after(() => home.sync({ files: false }));
-  fireEvent.contextMenu(screen.getByRole("button", { name: "Fair" }));
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Next round…", hidden: true }));
+  await startRound(home);
   const prep = await screen.findByRole("combobox", { name: /Prep/ });
   home.texts.set("Prep.md", "# Prep\n\n- [x] Wrap bread\n");
   fireEvent.click(screen.getByRole("button", { name: "Create canvas" }));

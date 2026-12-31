@@ -131,7 +131,7 @@ it("gives identically titled canvases distinct rooms and resumes only the marked
   const plan = newCanvas("Print fair");
   const prepare = vi.fn(async (folder: string) => {
     expect(desk.folders.has(folder)).toBe(true);
-    expect(desk.files.has(folder + "/canvas.dohc.json")).toBe(false);
+    expect(desk.files.has(folder + "/canvas.dohc.json")).toBe(true);
   });
   const first = await createCanvas(home, plan, "main", prepare);
   const second = await createCanvas(home, newCanvas("Print fair"));
@@ -144,6 +144,17 @@ it("gives identically titled canvases distinct rooms and resumes only the marked
   desk.folders.add("canvas-" + orphan.id);
   await expect(createCanvas(home, orphan)).rejects.toThrow(/new folder/);
   expect(desk.channels).toHaveLength(2);
+});
+it("never prepares notes or a pending round before its folder has a marker", async () => {
+  const plan = newCanvas("Saturday");
+  const prepare = vi.fn(async () => {});
+  const marker = vi.spyOn(desk, "createWorkspaceFile").mockRejectedValueOnce(Error("full"));
+  try {
+    await expect(createCanvas(home, plan, "main", prepare)).rejects.toThrow("full");
+    expect(prepare).not.toHaveBeenCalled();
+  } finally {
+    marker.mockRestore();
+  }
 });
 it("reapplies edits to untouched cards when another window changes the title", async () => {
   const first = await createCanvas(home, newCanvas("Shop"));

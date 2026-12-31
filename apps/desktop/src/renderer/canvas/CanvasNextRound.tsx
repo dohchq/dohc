@@ -61,6 +61,12 @@ export function CanvasNextRound(props: Props) {
     [...props.deletedFolders],
     layout.cards.map((c) => [c.id, c.reference]),
   ]);
+  // Retiring a manual query can leave its last successful value readable
+  // by an older submit handler. Accept only the very same preview session.
+  const revision = useRef(0);
+  useLayoutEffect(() => {
+    revision.current++;
+  }, [key]);
   const preview = useWorkspaceQuery(session, {
     key,
     load: (signal) => readRound(props, signal),
@@ -71,6 +77,11 @@ export function CanvasNextRound(props: Props) {
     load: (signal) => readRound(props, signal, choices),
   });
   const items = preview.value ?? [];
+  const browsers = layout.cards.filter((card) => card.reference === "browser").length;
+  const unavailable =
+    layout.cards.filter((card) => card.reference !== "room").length -
+    browsers -
+    items.reduce((n, item) => n + item.cards.length, 0);
   const details = fileDetails(
     items.map(({ source }) => source.path),
     ctx.canvasTitles,
@@ -79,10 +90,11 @@ export function CanvasNextRound(props: Props) {
     !saving &&
     !preview.pending &&
     !preview.error &&
-    items.length > 0 &&
-    items.every(
-      (item) => choiceFor(item, choices) !== "carry" || (item.note && "text" in item.note),
-    );
+    items.some((item) => choiceFor(item, choices) !== "omit") &&
+    items.every((item) => {
+      const choice = choiceFor(item, choices);
+      return (choice !== "carry" && choice !== "repeat") || (item.note && "carry" in item.note);
+    });
 
   async function submit() {
     if (attempt.current || !ready || !title.trim()) return;
@@ -94,10 +106,15 @@ export function CanvasNextRound(props: Props) {
     try {
       // A task may have been checked off in another window. Never silently
       // replace what the person saw, or copy after the Room became shared.
+      const started = revision.current;
       await check.retry();
       if (signal.aborted) return;
       if (check.error) throw check.error;
-      if (!check.value || !stillCurrent(items, check.value, choices))
+      if (
+        started !== revision.current ||
+        !check.value ||
+        !stillCurrent(items, check.value, choices)
+      )
         throw new NoteUnavailable("The source changed. Refresh the preview before creating.");
       await create({
         title: title.trim(),
@@ -155,6 +172,16 @@ export function CanvasNextRound(props: Props) {
           {items.length > 0 && <Footprint items={items} choices={choices} />}
         </div>
         <p>New notes are separate. Linked widgets edit the originals. The Room starts empty.</p>
+        {preview.value &&
+          !preview.pending &&
+          !preview.error &&
+          (browsers > 0 || unavailable > 0) && (
+            <p role="status">
+              {browsers > 0 && "Browser widgets stay on this canvas. "}
+              {unavailable > 0 &&
+                `${unavailable} unavailable or unsupported widget${unavailable === 1 ? " stays" : "s stay"} here.`}
+            </p>
+          )}
         <div className="cv-round-items">
           {preview.pending || (!preview.value && !preview.error) ? (
             <p role="status">Reading the latest edits…</p>
@@ -170,6 +197,10 @@ export function CanvasNextRound(props: Props) {
             items.map((item) => {
               const { source, cards, note, key } = item;
               const choice = choiceFor(item, choices);
+              const tasks =
+                note && "carry" in note && (choice === "carry" || choice === "repeat")
+                  ? note[choice]
+                  : "";
               const name =
                 (source.kind === "table" &&
                   (names[appKey(layout.id, cards[0]!.id)] || basenameOf(dirnameOf(source.path)))) ||
@@ -200,22 +231,33 @@ export function CanvasNextRound(props: Props) {
                       }
                     >
                       {note && <option value="carry">Headings &amp; open tasks</option>}
+                      {note && <option value="repeat">Repeat checklist</option>}
                       {note && <option value="blank">Blank note</option>}
                       <option value="linked">Keep linked</option>
                       <option value="omit">Leave out</option>
                     </select>
                   </label>
-                  {choice === "carry" &&
+                  {(choice === "carry" || choice === "repeat") &&
                     note &&
                     ("error" in note ? (
                       <p role="alert">{note.error} Choose another option or refresh.</p>
-                    ) : note.text ? (
+                    ) : tasks ? (
                       <pre aria-label={`New note preview for ${name}`} tabIndex={0}>
-                        {note.text}
+                        {tasks}
                       </pre>
                     ) : (
-                      <p>No headings or open tasks. The new note will be blank.</p>
+                      <p>The new note will be blank.</p>
                     ))}
+                  {choice === "carry" && note && "carry" in note && note.repeat !== note.carry && (
+                    <button
+                      className="cv-btn"
+                      type="button"
+                      disabled={saving}
+                      onClick={() => setChoices(new Map(choices).set(key, "repeat"))}
+                    >
+                      Reopen completed tasks
+                    </button>
+                  )}
                   {choice === "linked" && source.kind === "app" && <p>Starts paused.</p>}
                 </section>
               );

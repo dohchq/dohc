@@ -2389,7 +2389,15 @@ function Desk({
     paths,
     round,
   }: { source?: Layout; cards?: Card[]; paths?: readonly string[]; round?: Round } = {}) {
-    if (round && (!canStartRound || selected.current !== id || creatingPlan.current)) return;
+    if (
+      round &&
+      (!canStartRound ||
+        selected.current !== id ||
+        creatingPlan.current ||
+        inFlight.current ||
+        !live.current)
+    )
+      throw Error("This canvas is no longer ready for a new round.");
     if (inFlight.current || !live.current || (paths && (selected.current || creatingPlan.current)))
       return;
     inFlight.current = true;
@@ -2645,7 +2653,19 @@ function Desk({
     else look();
     announce("Tidied the widgets.", canvas, step);
   }
-  function canvasActions(record: CanvasRecord): MenuEntry[] {
+  const roundActions: MenuEntry[] = canStartRound
+    ? [
+        {
+          id: "next-round",
+          label: "Next round…",
+          description: "Start fresh notes and keep the widgets you still need.",
+          icon: <ArrowRightFromLine size={15} />,
+          disabled: creating || !!pendingPlan,
+          onSelect: () => show("next-round"),
+        },
+      ]
+    : [];
+  function canvasActions(record: CanvasRecord, inTab = true): MenuEntry[] {
     const canvas = record.layout.id;
     const pinned = pinnedSet.has(canvas);
     const settled = settledSet.has(canvas);
@@ -2673,18 +2693,7 @@ function Desk({
         disabled: creating || !!pendingPlan,
         onSelect: () => void create({ source: record.layout }),
       },
-      ...(canvas === id && canStartRound
-        ? [
-            {
-              id: "next-round",
-              label: "Next round…",
-              description: "Start fresh notes and keep the widgets you still need.",
-              icon: <ArrowRightFromLine size={15} />,
-              disabled: creating || !!pendingPlan,
-              onSelect: () => show("next-round"),
-            },
-          ]
-        : []),
+      ...(inTab && canvas === id ? roundActions : []),
       ...(canvas === id &&
       !expanded &&
       record.layout.cards.length + (localThreads?.length ?? 0) > 1 &&
@@ -3492,6 +3501,7 @@ function Desk({
       disabled: creating,
       onSelect: () => void create(),
     },
+    ...roundActions,
     ...(!multiple && (settledCount || unavailableIds.length)
       ? [
           {
@@ -3525,7 +3535,7 @@ function Desk({
     workspaceActions.push(
       "separator",
       { section: current.layout.title },
-      ...canvasActions(current),
+      ...canvasActions(current, false),
     );
   const lastVersionEpochRef = useRef(runtime.versionEpoch);
   useEffect(() => {

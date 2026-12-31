@@ -1,13 +1,18 @@
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
-import { isCanvasFile, isWorkCard, workReferences } from "@dohc/workspace-contracts/canvas";
+import {
+  isCanvasBackground,
+  isCanvasFile,
+  isWorkCard,
+  workReferences,
+} from "@dohc/workspace-contracts/canvas";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
+import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { isMain, widgetSource, type Card, type Layout, type WorkCard } from "../../canvasLayout";
 import type { WorkspaceListingVisibility } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
 import { canLinkInRoom } from "./CanvasRoom";
-import { startingFile } from "./StartWithFiles";
 import { referenceFor, resolveCardsReporting } from "./canvasStore";
 import { maxTakeParseLength } from "./canvasTakeLinks";
 import { NoteUnavailable, readTakeNotes } from "./canvasTakeNotes";
@@ -17,12 +22,12 @@ import { ownedPage } from "./timeLens";
 import type { CanvasContext, Source } from "./types";
 
 export type Round = { title: string; prepare(folder: string): Promise<Card[]> };
-export type Choice = "carry" | "blank" | "linked" | "omit";
+export type Choice = "carry" | "repeat" | "blank" | "linked" | "omit";
 export type RoundItem = {
   key: string;
   source: Exclude<Source, { kind: "room" | "browser" }>;
   cards: WorkCard[];
-  note?: { text: string } | { error: string };
+  note?: { carry: string; repeat: string } | { error: string };
 };
 
 export type RoundSource = {
@@ -53,7 +58,7 @@ export async function readRound(
   choices?: ReadonlyMap<string, Choice>,
 ) {
   const { workspaceId } = ctx;
-  const [{ channels }, { activeVersionId }, { sources }] = await Promise.all([
+  const [{ channels }, { activeVersionId }, { sources, missed }] = await Promise.all([
     bridge().listChatChannels({ workspaceId, localOnly: true, omitFileThreads: true }),
     bridge().listWorkspaceVersions({ workspaceId }),
     resolveCardsReporting<Source>(
@@ -74,6 +79,8 @@ export async function readRound(
     visibility.status !== "ready"
   )
     throw new NoteUnavailable("Next round needs a private local canvas in Main.");
+  if (missed)
+    throw new NoteUnavailable("Couldn’t check every widget. Refresh the preview to try again.");
 
   const policy = prepareVisibilityPolicy(visibility.rules, visibility.ignoresCase);
   const groups = new Map<string, RoundItem>();
@@ -87,9 +94,14 @@ export async function readRound(
     if (
       access.visibility !== "visible" ||
       access.export !== "included" ||
+      isSharedWithMePath(path) ||
       insideFolders(deletedFolders, path) ||
       classifyEngineFilePath(path).kind !== "tracked" ||
-      (source.kind === "file" && (isCanvasFile(path) || !startingFile({ path, kind: "file" })))
+      (source.kind === "file" &&
+        (isCanvasFile(path) ||
+          isCanvasBackground(path) ||
+          path.startsWith(".") ||
+          path.includes("/.")))
     )
       continue;
     const key = source.kind === "file" ? "file:" + path : card.reference;
@@ -103,7 +115,8 @@ export async function readRound(
   for (const item of items) {
     const { source } = item;
     if (source.kind !== "file" || !ownedPage(source.path)) continue;
-    if (choices && (choices.get(item.key) ?? "carry") !== "carry") continue;
+    const choice = choices?.get(item.key) ?? "carry";
+    if (choice !== "carry" && choice !== "repeat") continue;
     signal.throwIfAborted();
     const note = { ...item.cards[0]!, source };
     const result = await readTakeNotes(ctx, [note], signal).catch((error: unknown) => {
@@ -121,7 +134,7 @@ export async function readRound(
           ? {
               error: `Preview reads up to ${maxTakeParseLength.toLocaleString()} UTF-16 units. This note has ${text.length.toLocaleString()}.`,
             }
-          : { text: nextNote(text) };
+          : { carry: nextNote(text), repeat: nextNote(text, "repeat") };
     } catch {
       item.note = { error: "Couldn’t preview this Markdown." };
     }
@@ -135,9 +148,9 @@ export function stillCurrent(
   choices: ReadonlyMap<string, Choice>,
 ) {
   const now = new Map(latest.map((item) => [item.key, item]));
+  if (now.size !== items.length) return false;
   return items.every((item) => {
     const choice = choiceFor(item, choices);
-    if (choice === "omit") return true;
     const other = now.get(item.key);
     if (
       !other ||
@@ -147,10 +160,10 @@ export function stillCurrent(
       item.cards.some((card, i) => card.reference !== other.cards[i]?.reference)
     )
       return false;
-    if (choice !== "carry") return true;
-    if (!item.note || !("text" in item.note) || !other.note || !("text" in other.note))
+    if (choice !== "carry" && choice !== "repeat") return true;
+    if (!item.note || !("carry" in item.note) || !other.note || !("carry" in other.note))
       return false;
-    return item.note.text === other.note.text;
+    return item.note[choice] === other.note[choice];
   });
 }
 
@@ -176,7 +189,7 @@ export async function prepareRound(
     let fresh: string | undefined;
     if (choice !== "linked") {
       const initialText =
-        choice === "blank" ? "" : item.note && "text" in item.note ? item.note.text : undefined;
+        choice === "blank" ? "" : item.note && "carry" in item.note ? item.note[choice] : undefined;
       if (initialText === undefined) throw Error("Review the note before creating it.");
       const stem = pageFileStem(fileDisplayName(item.source.path), bridge().platform);
       const relativePath = nextPagePath(folder, stem, used, bridge().platform);

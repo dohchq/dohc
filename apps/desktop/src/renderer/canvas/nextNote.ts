@@ -4,13 +4,12 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { markdownEditorBody } from "../markdown/frontmatter";
 import { basenameOf } from "../path";
-import { paperText } from "./paperText";
 
 const parser = unified().use(remarkParse).use(remarkGfm).freeze();
 const wikilink = /!?\[\[([^[\]|\n]+)(?:\|([^[\]\n]*))?\]\]/g;
 
 /** The preview and the new file use the same Markdown, independent of either folder. */
-export function nextNote(markdown: string): string {
+export function nextNote(markdown: string, mode: "carry" | "repeat" = "carry"): string {
   const body = markdownEditorBody(markdown.replace(/^\uFEFF/, ""));
   const source = (node: Nodes) =>
     body.slice(node.position!.start.offset, node.position!.end.offset);
@@ -28,7 +27,7 @@ export function nextNote(markdown: string): string {
       });
     }
     if (node.type === "inlineCode") return node.value;
-    if (node.type === "break") return "\n";
+    if (node.type === "break") return " ";
     if (node.type === "delete") return "";
     if (node.type === "image" || node.type === "imageReference")
       return node.alt?.replace(/<!--[\s\S]*?(?:-->|$)/g, "") ?? "";
@@ -39,7 +38,13 @@ export function nextNote(markdown: string): string {
     const text = node.children.map(words).join("");
     // A list paragraph can absorb unrelated prose on the following line.
     const title = node.type === "paragraph" ? text.split(/[\r\n]/, 1)[0]! : text;
-    return paperText(title.trim().replace(/\s+/g, " "));
+    // This is a single line already inside a heading or checkbox. Keep
+    // ordinary punctuation readable while quoting markup and autolinks.
+    return title
+      .trim()
+      .replace(/\s+/g, " ")
+      .replace(/[\\`*_{}[\]<>#|~&@]|:(?=\/\/)|(?<=www)\.|\$(?=.*\$)/gi, "\\$&")
+      .replace(/^(?:[-+=]|\d+[.)])(?= |$)/, (prefix) => prefix.slice(0, -1) + "\\" + prefix.at(-1));
   }
 
   const items = new Map<ListItem, string>();
@@ -57,12 +62,12 @@ export function nextNote(markdown: string): string {
         hiddenUntil = end < 0 ? body.length : end + 3;
       }
     }
-    // Only retain a plain bullet if an unfinished descendant needs it.
+    // Only retain a plain bullet if a selected descendant needs it.
     const before = items.size;
     if ("children" in node) node.children = node.children.filter(select);
-    if (node.type === "listItem" && node.checked !== true) {
+    if (node.type === "listItem" && (node.checked !== true || mode === "repeat")) {
       const first = node.children[0];
-      const open = node.checked === false;
+      const open = typeof node.checked === "boolean";
       if (first?.type === "paragraph" && (open || items.size > before)) {
         // GFM reads a checkbox without a label as a plain bullet.
         const title = !open && /^\[[ xX]\]$/.test(source(first).trim()) ? "" : label(first);

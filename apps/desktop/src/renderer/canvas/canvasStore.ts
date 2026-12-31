@@ -209,7 +209,8 @@ export async function createCanvas(
     }
   }
   if (fresh) {
-    if (prepare) await prepare(folderPath);
+    // Claim the folder before preparing any notes. A retry can only resume
+    // a marked creation. The final save fills in the new references and Room.
     await bridge().createWorkspaceFile({
       workspaceId,
       relativePath: marker(plan.id),
@@ -217,6 +218,7 @@ export async function createCanvas(
       exclusive: true,
       ...(versionId !== undefined && { expectedVersionId: versionId }),
     });
+    if (prepare) await prepare(folderPath);
   }
   const createRoom = () =>
     bridge().createChatChannel({
