@@ -19,7 +19,7 @@ const old = "Bay/Light.jpg";
 const next = "Bay/Blue #7.png";
 const another = "Pier/Blue #7.png";
 
-function wall(extra: string[] = []) {
+function wall(extra: string[] = [], arrange?: (frames: Picture[]) => void) {
   const room = { id: "studio", fileLinks: { kind: "any" } } as CanvasContext["channel"];
   const files = [
     old,
@@ -44,6 +44,7 @@ function wall(extra: string[] = []) {
     bounds: { x: -320 + (i % 3) * 400, y: 90 + Math.floor(i / 3) * 300, width: 320, height: 230 },
     z: i,
   }));
+  arrange?.(frames);
   const candidate = "c".repeat(43);
   const links = new Map(frames.map((p) => [p.reference, p.source.path]));
   const make = vi.fn(async ({ target }: { target: { path: string } }) => {
@@ -82,7 +83,7 @@ function wall(extra: string[] = []) {
   );
   const view = render(show());
   const ready = async (path: string) => {
-    const preview = screen.getByAltText<HTMLImageElement>(path);
+    const preview = await screen.findByAltText<HTMLImageElement>(path);
     const board = screen.getByRole("group", { name: "Pictures on this canvas" });
     for (const img of board.querySelectorAll("button img")) fireEvent.load(img);
     fireEvent.load(preview);
@@ -240,4 +241,83 @@ it("does not accept new bytes behind the same preview when moving to another pla
   expect(keep).not.toHaveBeenCalled();
   expect(screen.getByRole("alert").textContent).toContain("changed");
   expect(make).not.toHaveBeenCalled();
+});
+
+it("waits for the newly checked original and candidate even if both were already on screen", async () => {
+  const user = userEvent.setup();
+  const { ready, tokens, keep, make } = wall();
+  await ready(next);
+  const sand = "Bay/Sand.jpg";
+  const original = () => button("Try in place of " + sand).querySelector("img")!;
+  const seen = original().src;
+  const thumb = button("Try " + another).querySelector("img")!;
+  fireEvent.load(thumb);
+  const thumbnail = thumb.src;
+  tokens.set(sand, "f".repeat(32));
+  await user.keyboard("{ArrowDown}[Space>][/Space]{Enter}");
+  expect(make).not.toHaveBeenCalled();
+  expect(original().src).not.toBe(seen);
+  fireEvent.load(original());
+  await waitFor(() => expect(button("Keep change").getAttribute("aria-disabled")).toBe("false"));
+  tokens.set(another, "e".repeat(32));
+  await user.keyboard("{ArrowRight}{Enter}");
+  expect(make).not.toHaveBeenCalled();
+  const preview = await screen.findByAltText<HTMLImageElement>(another);
+  expect(preview.src).not.toBe(thumbnail);
+  fireEvent.error(preview);
+  await user.keyboard("{Enter}");
+  expect(keep).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toContain("open both pictures");
+});
+
+it("keeps keyboard focus and readable local arrangements across a long wall and a distant place", async () => {
+  const user = userEvent.setup();
+  const { ready, dialog, make } = wall(
+    Array.from({ length: 9 }, (_, i) => `Line ${i}.jpg`),
+    (frames) => {
+      frames.forEach(({ bounds }, i) => {
+        bounds.x = i === 10 ? 8000 : 0;
+        bounds.y = i * 300;
+      });
+    },
+  );
+  const preview = await ready(next);
+  expect(parseFloat(preview.style.height)).toBeGreaterThan(30);
+  expect(dialog.querySelectorAll("[data-picture-place]").length).toBeLessThan(5);
+  await user.keyboard("g{PageDown}");
+  const selected = () => dialog.querySelector('.pw-options [aria-pressed="true"]');
+  expect(document.activeElement).toBe(selected());
+  const options = screen.getByRole("group", { name: "Choose an arrangement" });
+  for (const option of within(options).getAllByRole("button")) {
+    const replacement = option.querySelector<HTMLElement>(".pw-replacement")!;
+    expect(parseFloat(replacement.style.width)).toBeGreaterThan(20);
+    expect(parseFloat(replacement.style.height)).toBeGreaterThan(30);
+  }
+  await user.keyboard("{End}{Enter}");
+  const last = button("Try in place of Line 8.jpg");
+  expect(last.getAttribute("aria-pressed")).toBe("true");
+  last.focus();
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(button("Try in place of " + old));
+  expect(make).not.toHaveBeenCalled();
+});
+
+it("leaves a partly covered picture behind its neighbour in both views, even when selected", async () => {
+  const user = userEvent.setup();
+  const { ready } = wall(["C.jpg"], ([front, back]) => {
+    front.bounds = { x: 0, y: 0, width: 400, height: 300 };
+    front.z = 10;
+    back.bounds = { ...front.bounds, x: 200, y: 100 };
+  });
+  await ready(next);
+  await user.keyboard("{ArrowDown}");
+  const preview = await ready(next);
+  const front = button("Try in place of " + old);
+  const back = button("Try in place of Bay/Sand.jpg");
+  expect(Number(front.style.zIndex)).toBeGreaterThan(Number(back.style.zIndex));
+  expect(preview.style.zIndex).toBe(back.style.zIndex);
+  await user.keyboard("g");
+  const option = button("See " + next + " in place of Bay/Sand.jpg");
+  const images = option.querySelectorAll("img");
+  expect(Number(images[0].style.zIndex)).toBeGreaterThan(Number(images[1].style.zIndex));
 });
