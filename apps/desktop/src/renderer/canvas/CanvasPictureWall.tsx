@@ -1,0 +1,482 @@
+import { ArrowRight, ChevronLeft, ChevronRight, Eye, Grid2X2, Search, X } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent, PointerEvent } from "react";
+import { assetUrl } from "../editor/imageSrc";
+import { dialogPanel, Overlay, PortalOverlays } from "../Overlay";
+import { basenameOf, dirnameOf } from "../path";
+import { IconButton, PrimaryButton, SecondaryButton } from "../ui/controls";
+import { useFocusSurface } from "../ui/focusReturn";
+import { isComposingKey } from "../ui/keys";
+import { foldCase } from "../workbench/quick-open-rank";
+import { useShownWorkspaceId } from "../workspace/workspaceSession";
+import { pictureWall, samePicture, type Picture } from "./pictureWall";
+import { enclosingBounds } from "./stageGeometry";
+import type { Bounds, CanvasContext, Placement } from "./types";
+import { usePictureTrial, type KeepPicture } from "./usePictureTrial";
+import "./pictureWall.css";
+
+type Props = {
+  ctx: CanvasContext;
+  placements: readonly Placement[];
+  start: Picture;
+  deletedFolders: ReadonlySet<string>;
+  keep: KeepPicture;
+  close(): void;
+};
+
+const pageSize = 48;
+const arrangementsPerPage = 6;
+
+export function CanvasPictureWall(props: Props) {
+  const { ctx } = props;
+  const shown = useShownWorkspaceId();
+  if (
+    shown !== ctx.workspaceId ||
+    ctx.openVersion ||
+    ctx.channel.roomShared ||
+    ctx.channel.fileLinks?.kind !== "any"
+  )
+    return null;
+  return (
+    <PortalOverlays.Provider value>
+      <Wall key={JSON.stringify([shown, ctx.folder, ctx.channel.id, ctx.versionEpoch])} {...props} />
+    </PortalOverlays.Provider>
+  );
+}
+
+// Fit the pictures as one composition, including the gaps the owner left between them.
+function place(b: Bounds, box: Bounds) {
+  return {
+    left: ((b.x - box.x) / box.width) * 100 + "%",
+    top: ((b.y - box.y) / box.height) * 100 + "%",
+    width: (b.width / box.width) * 100 + "%",
+    height: (b.height / box.height) * 100 + "%",
+  };
+}
+
+function fit(box: Bounds) {
+  return {
+    aspectRatio: box.width / box.height,
+    width: "min(100cqw, " + (100 * box.width) / box.height + "cqh)",
+  };
+}
+
+function Wall({ ctx, placements, start, deletedFolders, keep, close }: Props) {
+  const { frames, choices } = useMemo(
+    () => pictureWall(placements, ctx.files, deletedFolders, start),
+    [placements, ctx.files, deletedFolders, start],
+  );
+  const [target, aim] = useState(start);
+  const [picked, pick] = useState<string>();
+  const [search, filter] = useState("");
+  const [original, showOriginal] = useState(false);
+  const [held, peek] = useState(false);
+  const [all, showAll] = useState(false);
+  const before = original || held;
+  const panel = useRef<HTMLDivElement>(null);
+  const strip = useRef<HTMLDivElement>(null);
+  const board = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ id: number; path: string } | null>(null);
+  const swept = useRef(false);
+  const help = useId();
+  useFocusSurface(panel, () => panel.current);
+
+  const needle = foldCase(search.trim());
+  const found = useMemo(
+    () =>
+      needle
+        ? choices.filter((path) =>
+            foldCase(path + " " + (ctx.canvasTitles?.get(dirnameOf(path)) ?? "")).includes(needle),
+          )
+        : choices,
+    [choices, needle, ctx.canvasTitles],
+  );
+  const index = frames.findIndex((p) => samePicture(target, p));
+  const path = picked ?? found[0];
+  // A new file sorting ahead of this one must not change the picture being tried.
+  if (path && !picked) pick(path);
+  const at = path ? found.indexOf(path) : -1;
+  const first = Math.floor(Math.max(0, at) / pageSize) * pageSize;
+  const valid = index >= 0 && at >= 0;
+  const pictures = useMemo(
+    () => new Set([...choices, ...frames.map((p) => p.source.path)]),
+    [choices, frames],
+  );
+  const trial = usePictureTrial(ctx, target, valid ? path : undefined, pictures, keep, close);
+  const url = (file: string, id?: string) =>
+    assetUrl(ctx.workspaceId, file, id) + (id === undefined ? "?" : "&") + "read=" + trial.read;
+  const preview = valid && path ? url(path) : null;
+  const [decoded, setDecoded] = useState<{ src: string; ok: boolean }>();
+  const [opened, setOpened] = useState<Map<string, boolean>>(new Map());
+  useLayoutEffect(() => setOpened(new Map()), [trial.read]);
+  const originalReady = opened.get(url(target.source.path, target.source.expectedObjectId));
+  const loaded = decoded?.src === preview ? decoded.ok : undefined;
+  const box = enclosingBounds(frames.map((p) => p.bounds));
+  const problem =
+    index < 0
+      ? "That place changed. Select a picture on the wall again."
+      : picked && at < 0
+        ? "That picture is no longer available. Choose another."
+        : originalReady === false || loaded === false
+          ? "Couldn’t open both pictures."
+          : trial.error;
+  const ready = originalReady && loaded && trial.ready && !before && !problem && !trial.busy;
+  const overview = all && !!preview && frames.length > 1;
+  const offset = Math.floor(Math.max(index, 0) / arrangementsPerPage) * arrangementsPerPage;
+  const places = frames.slice(offset, offset + arrangementsPerPage);
+  const paging = overview && frames.length > arrangementsPerPage;
+
+  useEffect(() => {
+    const release = () => {
+      peek(false);
+      drag.current = null;
+    };
+    window.addEventListener("blur", release);
+    return () => window.removeEventListener("blur", release);
+  }, []);
+  useLayoutEffect(() => {
+    const selected = (group: HTMLDivElement | null) =>
+      group?.querySelector<HTMLButtonElement>('[aria-pressed="true"]:not([hidden] *)');
+    const thumb = selected(strip.current);
+    thumb?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    for (const group of [board.current, strip.current]) {
+      if (group?.contains(document.activeElement)) selected(group)?.focus({ preventScroll: true });
+    }
+  }, [target, path, overview]);
+
+  function overviewMode(show: boolean) {
+    showAll(show);
+    showOriginal(false);
+    panel.current?.focus({ preventScroll: true });
+  }
+
+  function tryAt(frame: Picture, choice = path) {
+    if (trial.busy) return;
+    aim(frame);
+    pick(choice);
+    showOriginal(false);
+  }
+  function step(places: boolean, by: number) {
+    const count = places ? frames.length : found.length;
+    if (!count) return;
+    const next = ((places ? index : at) + by + count) % count;
+    if (places) tryAt(frames[next]!);
+    else tryAt(target, found[next]);
+  }
+  function turn(by: number) {
+    if (!paging) return step(true, by);
+    const page = offset / arrangementsPerPage;
+    const count = Math.ceil(frames.length / arrangementsPerPage);
+    tryAt(frames[((page + by + count) % count) * arrangementsPerPage]!);
+  }
+  function key(event: KeyboardEvent<HTMLDivElement>) {
+    if (
+      event.defaultPrevented ||
+      event.metaKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      isComposingKey(event) ||
+      event.target instanceof HTMLInputElement ||
+      trial.busy
+    )
+      return;
+    const onWall =
+      event.target === panel.current ||
+      board.current?.contains(event.target as Node) ||
+      strip.current?.contains(event.target as Node);
+    if (event.key === "ArrowLeft") step(false, -1);
+    else if (event.key === "ArrowRight") step(false, 1);
+    else if (event.key === "ArrowUp") step(true, -1);
+    else if (event.key === "ArrowDown") step(true, 1);
+    else if (paging && event.key === "PageDown") turn(1);
+    else if (paging && event.key === "PageUp") turn(-1);
+    else if (event.key.toLowerCase() === "g" && frames.length > 1 && valid) {
+      if (!event.repeat) overviewMode(!overview);
+    } else if (onWall && event.key === " ") peek(true);
+    else if (onWall && event.key === "Enter") {
+      if (!event.repeat && overview) overviewMode(false);
+      else if (ready && !event.repeat) void trial.commit();
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  // This is a local pointer gesture. No drag payload, file copy or canvas move.
+  function begin(event: PointerEvent<HTMLButtonElement>, file?: string) {
+    swept.current = false;
+    if (!file || trial.busy || event.button !== 0 || !event.isPrimary || overview) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = { id: event.pointerId, path: file };
+  }
+  function scrub(event: PointerEvent<HTMLDivElement>) {
+    const active = drag.current;
+    if (active?.id !== event.pointerId) return;
+    const frame = document
+      .elementFromPoint(event.clientX, event.clientY)
+      ?.closest<HTMLElement>("[data-picture-place]");
+    if (!frame || !board.current?.contains(frame)) return;
+    const next = frames.find((p) => p.id === frame.dataset.picturePlace);
+    if (next && (next.id !== target.id || active.path !== path)) {
+      swept.current = true;
+      tryAt(next, active.path);
+    }
+  }
+
+  return (
+    <Overlay
+      panelRef={panel}
+      onClose={close}
+      panelProps={{
+        ...dialogPanel("Try another picture"),
+        "aria-describedby": help,
+        className: "pw-wall dohc-elevated rounded-xl border border-line bg-panel text-ink",
+        onKeyDown: key,
+        onKeyUp: (event) => {
+          if (event.key === " ") peek(false);
+        },
+        onPointerMove: scrub,
+        onLostPointerCapture: () => {
+          drag.current = null;
+        },
+      }}
+    >
+      <header>
+        <div className="pw-heading">
+          <strong>Try another picture</strong>
+          <small>Both files stay in their folders.</small>
+        </div>
+        {frames.length > 1 && (
+          <SecondaryButton
+            aria-pressed={overview}
+            aria-keyshortcuts="G"
+            disabled={!valid || trial.busy}
+            onClick={() => overviewMode(!overview)}
+          >
+            <Grid2X2 size={15} aria-hidden /> All places
+          </SecondaryButton>
+        )}
+        <SecondaryButton
+          aria-keyshortcuts="Space"
+          aria-pressed={before}
+          disabled={!valid || trial.busy}
+          onClick={() => showOriginal(!original)}
+        >
+          <Eye size={15} aria-hidden /> Original
+        </SecondaryButton>
+        <PrimaryButton
+          aria-keyshortcuts="Enter"
+          aria-disabled={!ready || overview}
+          aria-busy={trial.busy}
+          onClick={() => ready && !overview && void trial.commit()}
+        >
+          {trial.busy ? "Checking…" : "Keep change"}
+        </PrimaryButton>
+        <IconButton className="size-8" aria-label="Cancel" title="Cancel (Esc)" onClick={close}>
+          <X size={17} aria-hidden />
+        </IconButton>
+      </header>
+      <div className="pw-paper" ref={board}>
+        {!!frames.length && (
+          <div
+            hidden={overview}
+            className="pw-board"
+            role="group"
+            aria-label="Pictures on this canvas"
+            style={fit(box)}
+          >
+            {frames.map((frame, i) => (
+              <button
+                type="button"
+                key={frame.id}
+                data-picture-place={frame.id}
+                aria-label={"Try in place of " + frame.source.path}
+                title={frame.source.path}
+                tabIndex={i === Math.max(index, 0) ? 0 : -1}
+                aria-pressed={i === index}
+                style={{ ...place(frame.bounds, box), zIndex: i === index ? 1 : 0 }}
+                onPointerDown={(event) => begin(event, path)}
+                onClick={(event) => {
+                  // Pointer capture sends a drag's final click back to the starting frame.
+                  if (!event.detail || !swept.current) tryAt(frame);
+                }}
+              >
+                <img
+                  draggable={false}
+                  alt={basenameOf(frame.source.path)}
+                  src={url(frame.source.path, frame.source.expectedObjectId)}
+                  onLoad={(event) => {
+                    const src = event.currentTarget.getAttribute("src")!;
+                    setOpened((all) => new Map(all).set(src, true));
+                  }}
+                  onError={(event) => {
+                    const src = event.currentTarget.getAttribute("src")!;
+                    setOpened((all) => new Map(all).set(src, false));
+                  }}
+                />
+              </button>
+            ))}
+            {preview && (
+              <img
+                key={preview}
+                className="pw-preview"
+                style={place(target.bounds, box)}
+                hidden={before || !loaded}
+                alt={path}
+                draggable={false}
+                src={preview}
+                onLoad={() => setDecoded({ src: preview, ok: true })}
+                onError={() => setDecoded({ src: preview, ok: false })}
+              />
+            )}
+          </div>
+        )}
+        {overview && (
+          <div
+            className="pw-options"
+            role="group"
+            aria-label="Choose an arrangement"
+            data-count={places.length}
+          >
+            {places.map((placeHere, i) => (
+              <button
+                key={placeHere.id}
+                type="button"
+                aria-pressed={i + offset === index}
+                aria-label={"See " + path + " in place of " + placeHere.source.path}
+                title={placeHere.source.path}
+                tabIndex={i + offset === index ? 0 : -1}
+                onClick={() => {
+                  tryAt(placeHere);
+                  overviewMode(false);
+                }}
+              >
+                <span style={fit(box)}>
+                  {frames.map((frame) => {
+                    const here = frame === placeHere;
+                    return (
+                      <img
+                        alt=""
+                        draggable={false}
+                        key={frame.id}
+                        style={{ ...place(frame.bounds, box), zIndex: here ? 1 : 0 }}
+                        src={
+                          here && !before
+                            ? preview
+                            : url(frame.source.path, frame.source.expectedObjectId)
+                        }
+                      />
+                    );
+                  })}
+                </span>
+                <small>{i + offset + 1}</small>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="pw-current">
+        <IconButton
+          aria-label={paging ? "Previous arrangements" : "Previous place"}
+          onClick={() => turn(-1)}
+        >
+          <ChevronLeft size={16} />
+        </IconButton>
+        <span>
+          {paging ? `${offset + 1}–${offset + places.length}` : index + 1} / {frames.length}
+        </span>
+        <IconButton
+          aria-label={paging ? "Next arrangements" : "Next place"}
+          onClick={() => turn(1)}
+        >
+          <ChevronRight size={16} />
+        </IconButton>
+        {problem ? (
+          <span role="alert">
+            {problem}
+            {valid && (
+              <SecondaryButton size="compact" onClick={trial.refresh}>
+                Refresh
+              </SecondaryButton>
+            )}
+          </span>
+        ) : (
+          <span role="status">
+            <span title={target.source.path}>{target.source.path}</span>
+            {before ? (
+              <strong>Original</strong>
+            ) : path ? (
+              <>
+                <ArrowRight size={15} aria-label="replaced by" />
+                <strong title={path}>{path}</strong>
+              </>
+            ) : null}
+          </span>
+        )}
+      </div>
+      <div className="pw-choices">
+        <label>
+          <Search size={15} aria-hidden />
+          <input
+            type="search"
+            placeholder="Find a picture"
+            aria-label="Find a picture or folder"
+            value={search}
+            disabled={trial.busy}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !isComposingKey(event)) {
+                event.preventDefault();
+                panel.current?.focus();
+              }
+            }}
+            onChange={(event) => {
+              filter(event.target.value);
+              pick(undefined);
+              showOriginal(false);
+            }}
+          />
+        </label>
+        <IconButton aria-label="Previous picture" onClick={() => step(false, -1)}>
+          <ChevronLeft size={16} />
+        </IconButton>
+        <div className="pw-strip" ref={strip} role="group" aria-label="Other pictures in this home">
+          {found.slice(first, first + pageSize).map((file, i) => (
+            <button
+              type="button"
+              key={file}
+              aria-label={"Try " + file}
+              title={file}
+              tabIndex={first + i === Math.max(at, 0) ? 0 : -1}
+              aria-pressed={file === path}
+              onClick={() => tryAt(target, file)}
+              onPointerDown={(event) => begin(event, file)}
+            >
+              <img src={url(file)} loading="lazy" alt="" draggable={false} />
+              <span>{basenameOf(file)}</span>
+            </button>
+          ))}
+          {!found.length && (
+            <span role="status">
+              {choices.length
+                ? "No matching pictures"
+                : "Add another picture to this home to try it here."}
+            </span>
+          )}
+        </div>
+        <IconButton aria-label="Next picture" onClick={() => step(false, 1)}>
+          <ChevronRight size={16} />
+        </IconButton>
+        {!!found.length && (
+          <span>
+            {at + 1} / {found.length}
+          </span>
+        )}
+      </div>
+      <p id={help}>
+        {overview ? "Choose one to see it larger." : "Drag a picture or click a place."}
+        <kbd>← →</kbd> pictures <kbd>↑ ↓</kbd> places <kbd>Space</kbd> hold for original
+        <kbd>Enter</kbd> {overview ? "see larger" : "keep"}
+      </p>
+    </Overlay>
+  );
+}
