@@ -194,7 +194,11 @@ export function StartWithFiles({
           const selection = offerSets
             ? gapSelection(picked, pick.evidence, grouped ? sets : null).selection
             : undefined;
-          start(picked, selection?.gaps ? selection : undefined);
+          // A lone folder can't be inferred again once its siblings stay behind.
+          // For a partial series of named pairs, let removing one file reveal a new gap.
+          const partial =
+            selection?.by === "name" && !selection.gaps && selection.rows.length > selection.sets;
+          start(picked, partial ? undefined : selection);
         }}
       >
         {picked.length

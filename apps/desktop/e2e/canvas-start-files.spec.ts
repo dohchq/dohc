@@ -11,6 +11,35 @@ import {
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
+test("line up file sets after choosing one complete folder with unrelated filenames", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [
+      { path: "East/Brief.md", contents: "Leave by the blue gate." },
+      { path: "East/Board.txt", contents: "Tea and coffee" },
+      { path: "West/Summary.md", contents: "Leave by the red gate." },
+      { path: "West/Menu.txt", contents: "Juice" },
+    ]);
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await openWorkspaceFromFirstRun(page, workspace);
+    await button("Start with files").click();
+    await button("2 sets by folder").click();
+    const matching = page.getByRole("group", { name: "Matching sets" });
+    await matching.getByRole("button", { name: /^East/ }).click();
+    await button("Start with 2 files").click();
+    await expect(page.locator('[data-current-canvas] [data-cv-kind="file"]')).toHaveCount(2);
+    await button("Line up 1 set by folder").click();
+    const sets = page.getByRole("group", { name: "File sets" });
+    await sets.getByRole("combobox", { name: "Follow file type" }).selectOption("Text");
+    await expect(sets).toContainText("East");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
 test("line up file sets, fill a middle gap and undo both choices", async () => {
   const workspace = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
