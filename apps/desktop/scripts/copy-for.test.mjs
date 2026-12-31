@@ -318,6 +318,13 @@ test("checks both quotation edges even when both outside letters survive", async
       return letter < at + extra.length ? pos + 100 : pos - extra.length;
     });
     assert.equal(live.selected.place, marked.copies[0].place);
+    // Another reader may have explicitly received the longer selection
+    // at the very same place. Only their copy still matches.
+    const both = prepareCopy(marked, "Stage manager", live.selected);
+    const [crew, stage] = reviewCopies(both.after, live.resolve);
+    assert.equal(crew.thread.latest.audience, "Crew");
+    assert.equal(crew.live, null);
+    assert.equal(stage.live.text, live.selected.text);
     const api = history(before, after);
     for (const index of [live, editor(after, 20)]) {
       const [row] = await review(api, index, marked);

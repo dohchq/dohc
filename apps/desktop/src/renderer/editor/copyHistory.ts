@@ -4,7 +4,13 @@ import type {
   HistoryCursor,
 } from "../../ipc/bridgeContract";
 import type { copyBlocks, passages } from "./copyPassages";
-import type { Copy, Passage, SavedPlace, Source } from "./copyReceipt";
+import {
+  grewAtEdge,
+  type Copy,
+  type Passage,
+  type SavedPlace,
+  type Source,
+} from "./copyReceipt.ts";
 
 type Blocks = ReturnType<typeof copyBlocks>;
 type Index = ReturnType<typeof passages>;
@@ -103,6 +109,14 @@ function textAt(blocks: Blocks, { block, left, right }: Range) {
   return text.slice(left, text.length - right);
 }
 
+// An edit outside the selection can leave the wrong occurrence in the
+// common prefix or suffix. Look for a twin that crosses into the changed
+// span, including one that shares part of the unchanged text.
+function touchesTwin(text: string, quote: string, prefix: number, suffix: number) {
+  const at = text.indexOf(quote, Math.max(0, prefix - quote.length + 1));
+  return at !== -1 && at < text.length - suffix;
+}
+
 // A small edit elsewhere in this paragraph may shift the selected words.
 // A correction inside them must be a small substitution with surviving prose.
 // Never widen a selection to include a new prefix, suffix, or adjacent lines.
@@ -114,15 +128,25 @@ function follow(old: string, now: string, range: Range): Range | null {
   const shortest = Math.min(old.length, now.length);
   while (head < shortest && old[head] === now[head]) head++;
   while (tail < shortest && old.at(-1 - tail) === now.at(-1 - tail)) tail++;
+  // When more than one edit position fits, trust only the characters
+  // that are on the same side of every possible edit.
+  const insertionOrDeletion = head + tail >= shortest;
   const overlap = Math.max(0, head + tail - shortest);
+  head -= overlap;
+  tail -= overlap;
   const delta = now.length - old.length;
-  if (head - overlap > old.length - right) return { ...range, right: right + delta };
-  if (tail - overlap > old.length - left) return { ...range, left: left + delta };
-  if (head - overlap < left || tail - overlap < right) return null;
-  if (delta > 0 && (head === overlap || tail === overlap)) return null;
-  if (head + tail >= shortest && (head - overlap === left || tail - overlap === right)) return null;
-  const prefix = old.slice(0, head - overlap);
-  const suffix = old.slice(old.length - tail + overlap);
+  const quote = old.slice(left, old.length - right);
+  const editAfter = head > old.length - right;
+  if (editAfter || tail > old.length - left) {
+    if (touchesTwin(old, quote, head, tail) || touchesTwin(now, quote, head, tail)) return null;
+    return editAfter ? { ...range, right: right + delta } : { ...range, left: left + delta };
+  }
+  if (head < left || tail < right) return null;
+  if (grewAtEdge(quote, now.slice(left, now.length - right))) return null;
+  if (delta > 0 && (!head || !tail)) return null;
+  if (insertionOrDeletion && (head === left || tail === right)) return null;
+  const prefix = old.slice(0, head);
+  const suffix = old.slice(old.length - tail);
   if (!/[\p{L}\p{N}]\s/u.test(prefix) && !/\s[\p{L}\p{N}]/u.test(suffix)) return null;
   const removed = old.slice(prefix.length, old.length - suffix.length);
   const added = now.slice(prefix.length, now.length - suffix.length);

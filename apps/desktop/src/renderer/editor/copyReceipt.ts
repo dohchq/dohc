@@ -147,6 +147,15 @@ export function threads(copies: Copy[]) {
   })).reverse();
 }
 
+// Outside letters can keep both their IDs even as text is inserted next to
+// the selection. A closing period or opening quote can survive too. If the
+// original words are intact inside a longer passage, ask for a new selection.
+export function grewAtEdge(before: string, after: string) {
+  if (after.length <= before.length) return false;
+  const words = before.match(/[\p{L}\p{N}](?:.*[\p{L}\p{N}])?/su)?.[0];
+  return !words || after.includes(words);
+}
+
 export function reviewCopies(
   copies: Copy[],
   resolve: (place: string) => Passage | null,
@@ -159,7 +168,10 @@ export function reviewCopies(
     const { latest, confirmed } = thread;
     const key = latest.anchor ?? latest.place;
     if (!found.has(key)) found.set(key, resolve(key));
-    const match = found.get(key) ?? restored?.get(latest) ?? null;
+    // Share the lookup, never the decision. Two audiences at the same
+    // place can have copied different words.
+    const candidate = found.get(key) ?? restored?.get(latest);
+    const match = candidate && !grewAtEdge(latest.text, candidate.text) ? candidate : null;
     const live =
       match && match.place !== latest.place
         ? { text: match.text, place: latest.place, anchor: match.place }
