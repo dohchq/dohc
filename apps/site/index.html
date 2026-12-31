@@ -120,7 +120,13 @@
     <h2 id="demo-title" class="visually-hidden">Try dohc and save a Markdown file</h2>
     <!-- canvas-demo -->
   </section>
-  <p class="demo-foot"><button type="button" data-start-list data-demo hidden>Make a checklist</button><a href="/examples">See more examples</a></p>
+  <div class="demo-foot">
+    <button type="button" data-start-list data-demo hidden>Make a checklist</button>
+    <button type="button" data-open-list data-demo hidden>Open a checklist</button>
+    <input type="file" data-list-file data-demo hidden accept=".md,.markdown,text/markdown">
+    <a href="/examples">See more examples</a>
+    <p data-open-status data-demo role="status"></p>
+  </div>
 
   <section class="overnight" id="agents" aria-labelledby="agents-title" data-phase="morning" data-demo>
     <div class="sky" aria-hidden="true">

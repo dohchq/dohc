@@ -100,11 +100,11 @@ export function startDesk(root: HTMLElement) {
     text.value = finished.slice(0, at) + words + finished.slice(at + to.length);
     get(".work-caret").textContent = finished.slice(0, at) + words;
   };
-  // Touching the scene ends the run and leaves it finished.
-  const takeOver = () => {
+  // Save freezes the words on screen, even before the first scripted edit.
+  const takeOver = (finish = true) => {
     stop();
     if (!yours && motion) {
-      put(to);
+      if (finish) put(to);
       save();
     }
     yours = true;
@@ -114,7 +114,7 @@ export function startDesk(root: HTMLElement) {
     if (!yours) wifi(false);
     takeOver();
   });
-  get("[data-save-note]").addEventListener("click", takeOver);
+  get("[data-save-note]").addEventListener("click", () => takeOver(false));
   get(".router").addEventListener("click", () => {
     takeOver();
     wifi(!root.hasAttribute("data-wifi"));

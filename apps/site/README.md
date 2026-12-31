@@ -5,7 +5,8 @@ The site uses plain HTML, CSS and a little TypeScript.
 The canvas on the home page is a small demo written for this site in `src/canvas`.
 It doesn't use the desktop app's code. The build renders the first canvas into the
 HTML, so it shows before any script loads. Reloading clears the demo. **Save file**
-lets visitors take away a Markdown page. The browser makes it in memory.
+lets visitors take away a Markdown page. **Open a checklist** reads a copy on a new
+canvas, even when the same file is already open. Both operations run in the browser.
 
 | File | What it holds |
 | --- | --- |
@@ -13,12 +14,13 @@ lets visitors take away a Markdown page. The browser makes it in memory.
 | `view.ts` | The functions that draw a canvas as HTML, in the build and in the browser |
 | `canvas.ts` | Moving, adding and removing widgets, drawing and switching canvases |
 | `store.ts` | The guest list, print stock and sales book shared by the widgets |
-| `checklist.ts` | The checkable view of the visitor’s own lines |
+| `checklist.ts` | The checkable view of typed lines and local Markdown files |
 | `markdown.ts` | The open canvas’s notes, list data, watering choices and posted Room messages |
 
 `src/files.ts` previews the exact text before a visitor downloads, shares or copies it.
-The page leaves out unsent drafts, layout, drawings and images. Sharing a file and sharing
-plain text are labeled separately because some phones refuse Markdown attachments.
+The page leaves out unsent drafts, agent threads, layout, drawings and images. Sharing a
+file and sharing plain text are labeled separately because some phones refuse Markdown
+attachments.
 
 Print fair and Shop share the stock and sales book. The prints are WebP previews of the
 artwork in `examples/little-shop/catalogue`.
@@ -39,17 +41,28 @@ When the desktop canvas changes, check that the demo still matches it.
 
 ## Try the phone handoff
 
-1. On a phone, choose **Make a checklist**. Paste three lines, tick the second
-   and choose **Save file**. On desktop the shortcut is below the demo. Ctrl+S
-   or Command+S in the canvas also opens the file preview.
-2. Choose **Share file** to send it to your computer if your phone supports it.
-   Otherwise choose **Download .md** and transfer the file as you would any document.
-   Cancelling the share should leave the preview open and start no download.
+1. On a phone, choose **Make a checklist**. Enter “Clés”, “Clés” and “Tea” on separate
+   lines, tick the second and choose **Save file**. On desktop the shortcut is below
+   the demo. Ctrl+S or Command+S in the canvas also opens the file preview.
+2. Choose **Download .md** and transfer the file to your computer, or use **Share file**.
+   Cancelling a share should leave the preview open and start no download. If the browser
+   refuses the attachment, **Share text** needs a new tap.
 3. Drop the saved file onto an empty part of a test canvas in desktop dohc v0.5.0.
-   Check that only the second task is ticked. Open the original file in a text editor
-   or paste its text into a fresh demo to see the same list.
-4. For a different example, sell the last ferry print and undo the sale.
-   The file from **Print fair** should show one copy left and a cancelled sale.
+   Check that only the second task is ticked. Tick “Tea” and take the edited Markdown
+   page back to the phone.
+4. In a fresh browser choose **Open a checklist** below the demo and pick that page.
+   Check for **2 of 3 done**. Choose **+ Add item**, type “Passport” and save a copy.
+   Open the same file again. The previous tab should still have “Passport”.
+5. Remove the widget on each of the two canvases. Go back to the first and choose
+   **Restore checklist**. Undo should still restore the second one. Cancel **Reset demo**
+   and check both lists again.
+
+The picker accepts UTF-8 `.md` and `.markdown` files with Markdown task lines like
+`- [ ] Keys`. The editor keeps surrounding text and indentation. It normalizes line
+endings to LF and drops a leading UTF-8 byte order mark. It recognizes task lines
+outside backtick and tilde fences. It doesn't render Markdown or fetch linked images.
+The file limit is 1 MiB and the row limit is 10,000 tasks. The standalone checks
+exercise a 6,000-task file and both rejection paths.
 
 Run `node --test apps/site/checks/markdown.mjs` from the repository root with Node 24.
 It needs no install or server. The browser interaction tests live in `src/canvas/canvas.test.ts`.

@@ -148,6 +148,18 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
   }
   /** The removed widget that Undo can bring back. */
   let removed: { card: HTMLElement; from: HTMLElement } | undefined;
+  // Checklist drafts outlive their Undo toast, even across multiple removals.
+  const hiddenLists = new Map<string, () => void>();
+  const restore = document.createElement("button");
+  restore.type = "button";
+  restore.className = "cx-restore";
+  restore.textContent = "Restore checklist";
+  restore.addEventListener("click", () => hiddenLists.get(open)?.());
+  function showRestore() {
+    if (hiddenLists.has(open)) shell.querySelector(".cx-tools")!.before(restore);
+    else restore.remove();
+  }
+
   /** A phone swipe moves the canvas, not the widget, so a wider view needs a wider widget. */
   function widen(card: HTMLElement, by: number) {
     if (by <= 0) return;
@@ -271,10 +283,17 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     card.remove();
     removed = { card, from: parent };
     connect(parent);
-    say(words.removed.replace("{name}", widget.title), () => {
+    const undo = () => {
       home.widgets.splice(at, 0, widget);
-      parent.insertBefore(card, next);
-      removed = undefined;
+      parent.insertBefore(card, next?.parentElement === parent ? next : null);
+      if (removed?.card === card) {
+        removed = undefined;
+        toast.replaceChildren();
+      }
+      if (widget.checklist) {
+        hiddenLists.delete(home.id);
+        showRestore();
+      }
       connect(parent);
       if (open !== home.id) show(home.id);
       const body = card.querySelector(".cx-body");
@@ -283,7 +302,12 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
       const grip = card.querySelector<HTMLElement>(".cx-grip")!;
       grip.focus({ preventScroll: true });
       reveal(grip, card);
-    });
+    };
+    if (widget.checklist) {
+      hiddenLists.set(home.id, undo);
+      showRestore();
+    }
+    say(words.removed.replace("{name}", widget.title), undo);
     toast.querySelector("button")?.focus({ preventScroll: true });
   }
 
@@ -503,6 +527,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     // The open canvas comes first so fitCanvas finds it.
     if (stage.firstElementChild !== next) stage.prepend(next);
     shell.dataset.open = id;
+    showRestore();
     setPaper(canvas().paper);
 
     for (const tab of tabs.querySelectorAll<HTMLElement>("[data-tab]"))
@@ -519,23 +544,40 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     latest(next);
   }
 
+  function addCanvas(next: Canvas) {
+    canvases.push(next);
+    tabs.insertAdjacentHTML("beforeend", tabHtml(next, false));
+    show(next.id);
+  }
+
   function newCanvas() {
     const id = `new-${++made}`;
     const count = canvases.filter((c) => c.id.startsWith("new-")).length;
-    const next: Canvas = {
+    addCanvas({
       id,
       name: count ? `Canvas ${count + 1}` : "Canvas",
       paper: PAPERS[(count + 2) % 4]!,
       widgets: [],
       arrows: [],
       room: [],
-    };
-    canvases.push(next);
-    tabs.insertAdjacentHTML("beforeend", tabHtml(next, false));
-    show(id);
+    });
   }
 
   function reset() {
+    const hasDraft =
+      hiddenLists.size > 0 ||
+      [...shell.querySelectorAll<HTMLTextAreaElement>(".cx-checklist textarea")].some(
+        (input) => input.value !== "",
+      );
+    if (
+      hasDraft &&
+      !window.confirm(
+        "Reset every demo canvas? Your checklists and edits here will be lost. Only files you’ve saved elsewhere will remain.",
+      )
+    )
+      return;
+    hiddenLists.clear();
+    removed = undefined;
     closePop();
     clearTimeout(script);
     turns.forEach(clearTimeout);
@@ -999,16 +1041,30 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     startList() {
       stopDrawing();
       show("mine");
-      // Reuse the draft across tab switches. If it was removed, start again
-      // at its original size so there's room for both the input and the tasks.
-      const original = seed.canvases.find((c) => c.id === "mine")!.widgets[0]!;
-      const card =
-        plane().querySelector<HTMLElement>(`[data-widget="${original.id}"]`) ??
-        addWidget(original.kind, original.title, original);
+      hiddenLists.get(open)?.();
+      const card = plane().querySelector<HTMLElement>('[data-widget="checklist"]')!;
       raise(card);
       const input = card.querySelector("textarea")!;
       reveal(input, card);
       input.focus({ preventScroll: true });
+    },
+    openList(name: string, text: string) {
+      // The filename is a label only. Even reopening the same file makes a
+      // separate copy, so a draft or another version can stay beside it.
+      const copy = structuredClone(seed.canvases.find((c) => c.id === "mine")!);
+      copy.id = `file-${++made}`;
+      copy.name = name;
+      let number = 2;
+      while (canvases.some((c) => c.name === copy.name)) copy.name = `${name} (${number++})`;
+      copy.widgets[0]!.title = copy.name;
+      copy.widgets[0]!.checklist = "markdown";
+      stopDrawing();
+      addCanvas(copy);
+      const input = plane().querySelector("textarea")!;
+      input.value = text;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      // Leave the phone keyboard closed so the first tap can tick an item.
+      plane().querySelector<HTMLElement>(".cx-grip")!.focus({ preventScroll: true });
     },
   };
 }

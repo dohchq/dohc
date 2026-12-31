@@ -1,5 +1,5 @@
 import type { startCanvas } from "./canvas/canvas.ts";
-import { connectChecklists } from "./canvas/checklist.ts";
+import { connectChecklists, readChecklist } from "./canvas/checklist.ts";
 import { canvasMarkdown } from "./canvas/markdown.ts";
 import { isHandheld } from "./handheld.ts";
 
@@ -28,6 +28,7 @@ function filePreview(dialog: HTMLDialogElement) {
   const status = dialog.querySelector('[role="status"]')!;
   let url: string | undefined;
   let data: ShareData | undefined;
+  let fileBlocked = false;
   let revision = 0;
 
   function clear() {
@@ -36,8 +37,17 @@ function filePreview(dialog: HTMLDialogElement) {
     url = undefined;
     data = undefined;
     download.removeAttribute("href");
+    download.download = "";
+    title.textContent = "";
     preview.value = "";
     status.textContent = "";
+  }
+  function offer(options: ShareData | undefined) {
+    data = options;
+    share.hidden = !data;
+    share.textContent = data?.files ? "Share file" : "Share text";
+    download.classList.toggle("btn-primary", !data?.files);
+    share.classList.toggle("btn-primary", !!data?.files);
   }
   dialog.querySelector("button[data-close]")!.addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => {
@@ -51,10 +61,16 @@ function filePreview(dialog: HTMLDialogElement) {
       await navigator.share(data);
     } catch (error) {
       if (current !== revision) return;
-      status.textContent =
-        error instanceof Error && error.name === "AbortError"
-          ? "Sharing cancelled."
-          : "Sharing didn’t work. Try downloading or copying instead.";
+      const reason = error && typeof error === "object" && "name" in error ? error.name : "";
+      if (reason === "AbortError") {
+        status.textContent = "Sharing cancelled.";
+      } else if (data.files) {
+        // Chrome can accept a File in canShare but refuse its type in share.
+        // A different payload needs its own explicit tap.
+        fileBlocked = reason === "NotAllowedError";
+        offer({ text: preview.value });
+        status.textContent = "Couldn’t share the .md file. You can share the text instead.";
+      } else status.textContent = "Sharing didn’t work. Try downloading or copying instead.";
     }
   });
   copy.addEventListener("click", async () => {
@@ -76,9 +92,7 @@ function filePreview(dialog: HTMLDialogElement) {
     preview.value = text;
     preview.scrollTop = 0;
     scope.textContent = details;
-    data = shareOptions(name, text);
-    share.hidden = !data;
-    share.textContent = data?.files ? "Share file" : "Share text";
+    offer(fileBlocked ? { text } : shareOptions(name, text));
     download.download = name;
     try {
       url = URL.createObjectURL(new Blob([text], { type: markdown }));
@@ -87,8 +101,6 @@ function filePreview(dialog: HTMLDialogElement) {
       status.textContent = "This browser can’t make a download. Copy the text instead.";
     }
     download.hidden = !url;
-    download.classList.toggle("btn-primary", !data?.files);
-    share.classList.toggle("btn-primary", !!data?.files);
     if (data?.files) download.before(share);
     else download.after(share);
     dialog.showModal();
@@ -100,11 +112,49 @@ export function startFiles(shell: HTMLElement, demo: ReturnType<typeof startCanv
   connectChecklists(shell);
   const phone = isHandheld();
   document.querySelector<HTMLElement>("[data-download-primary]")!.hidden = phone;
+  const reveal = () =>
+    document.querySelector("#demo")!.scrollIntoView({ block: "start", behavior: "instant" });
+  const picker = document.querySelector<HTMLInputElement>("[data-list-file]")!;
+  const open = document.querySelector<HTMLButtonElement>(".demo-foot [data-open-list]")!;
+  const status = document.querySelector<HTMLElement>("[data-open-status]")!;
+  const hint = "Open a .md file on a new canvas. Nothing is uploaded.";
+  let request = 0;
+  function cancelRead() {
+    request++;
+    status.textContent = hint;
+  }
+  open.hidden = false;
+  status.textContent = hint;
+  open.addEventListener("click", () => picker.click());
+  shell.addEventListener("click", ({ target }) => {
+    if (!(target instanceof Element)) return;
+    if (target.closest("[data-do=reset]")) cancelRead();
+    if (target.closest("[data-open-list]")) picker.click();
+  });
+  picker.addEventListener("change", async () => {
+    const file = picker.files?.[0];
+    if (!file) return;
+    picker.value = "";
+    const current = ++request;
+    status.textContent = "Reading checklist…";
+    const result = await readChecklist(file);
+    if (current !== request) return;
+    if ("error" in result) {
+      status.textContent = result.error;
+      status.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    status.textContent = hint;
+    demo.openList(result.name, result.text);
+    reveal();
+  });
+
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-start-list]")) {
     button.hidden = !!button.closest(".hero") && !phone;
     button.addEventListener("click", () => {
+      cancelRead();
       demo.startList();
-      document.querySelector("#demo")!.scrollIntoView({ block: "start", behavior: "instant" });
+      reveal();
     });
   }
 
@@ -129,8 +179,8 @@ export function startFiles(shell: HTMLElement, demo: ReturnType<typeof startCanv
       `${canvas.name}.md`,
       text,
       canvas.widgets.length === 1 && canvas.widgets[0]?.checklist
-        ? "You can paste this text back into the demo to pick up where you left off."
-        : "Text from this canvas only, including posted Room messages. Drafts, pictures, drawings and layout stay here.",
+        ? "To continue on any device, save a copy and choose “Open a checklist” below the demo."
+        : "Only this canvas, including posted Room messages. Drafts, agent threads, pictures, drawings and layout stay here.",
     );
   });
   shell.addEventListener("keydown", (event) => {

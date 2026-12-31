@@ -29,12 +29,13 @@ export function canvasMarkdown(canvas: Canvas, lists: Lists, noteText: (id: stri
   };
   for (const widget of canvas.widgets) {
     if (widget.kind === "note") {
-      const text = noteText(widget.id);
-      if (widget.checklist) {
-        const items = tasks(text).map(({ done, label }) => taskLine(done, label));
-        if (canvas.widgets.length === 1) return items.length ? items.join("\n") + "\n" : "";
-        add(widget.title, items.join("\n"));
-      } else add(widget.title, text);
+      let text = noteText(widget.id);
+      if (widget.checklist === "lines") {
+        const items = tasks(text).map(({ indent, done, label }) => indent + taskLine(done, label));
+        text = items.length ? items.join("\n") + "\n" : "";
+      }
+      if (widget.checklist && canvas.widgets.length === 1) return text.trim() ? text : "";
+      add(widget.title, text);
     }
     if (widget.list) sources.add(widget.list);
     if (widget.app === "trip-planner") sources.add("Guests");

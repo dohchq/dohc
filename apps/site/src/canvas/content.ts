@@ -59,8 +59,8 @@ export interface Widget {
   /** A note's first line and its list, or the whole page as HTML. */
   lines?: readonly string[];
   html?: string;
-  /** A plain-text note with a live, checkable view of its lines. */
-  checklist?: boolean;
+  /** A new list turns lines into tasks. An opened page keeps the original Markdown. */
+  checklist?: "lines" | "markdown";
   image?: { src: string; dark?: string; alt: string };
   /** The page about a pictured app. */
   href?: string;
@@ -423,7 +423,7 @@ const canvases: Canvas[] = [
       {
         id: "checklist",
         kind: "note",
-        checklist: true,
+        checklist: "lines",
         title: "My list",
         box: [0, 0, 590, 410],
         phone: [0, 0, 300, 476],

@@ -99,6 +99,20 @@ it("turns off the Wi-Fi, then still saves the change you see typed", () => {
   expect(section.dataset.typing).toBeUndefined();
 });
 
+it("saves the time on screen when tapped before the scripted edit", () => {
+  start(".folder", startDesk);
+  arrive();
+  const note = get<HTMLTextAreaElement>("textarea");
+  const visible = note.value;
+  expect(visible).toContain("Doors open at 10\n");
+  let exported = "";
+  get("[data-save-note]").addEventListener("click", () => (exported = note.value));
+  click("[data-save-note]");
+  expect(exported).toBe(visible);
+  vi.runAllTimers();
+  expect(note.value).toBe(visible);
+});
+
 it("never types over what you wrote", () => {
   start(".folder", startDesk);
   const note = get<HTMLTextAreaElement>("textarea");

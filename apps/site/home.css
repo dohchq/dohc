@@ -305,22 +305,30 @@ main img { image-rendering: pixelated; }
 .demo-foot { position: relative; display: flex; flex-wrap: wrap; gap: 0 22px; justify-content: center; margin: 19px 12px 0; font-size: clamp(14px, 3.7vw, 17px); }
 .demo-foot :is(a, button) { padding-block: 10px; }
 .demo-foot button { background: none; border: 0; text-decoration-line: underline; }
+.demo-foot [data-open-status]:not(:empty) { flex-basis: 100%; text-align: center; font-size: 14px; color: var(--muted); text-wrap: balance; }
+.demo-section .cx-tabs [data-tab^="file-"] span { max-width: min(26ch, 30vw); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .cx .cx-save { flex: none; border: 0; min-height: 44px; padding: 0 17px; border-radius: 16px; font-weight: 620; background: var(--cx-ink); color: var(--cx-card); }
 .cx .cx-save:hover { background: var(--cx-accent); }
+.cx .cx-restore { min-height: 44px; border: 0; padding: 0 10px; border-radius: 14px; background: var(--cx-card); color: var(--cx-accent); font-weight: 620; }
+.demo-section .cx:has(.cx-restore) .cx-empty { display: none; }
 .cx-top:has(.cx-save) { gap: 10px; }
 .cx-save, .cx-save ~ .cx-hint { margin-right: auto; }
 
 /* The text is also the source of the checkable page. */
-.cx-checklist { display: flex; flex-direction: column; height: 100%; min-height: 315px; padding: 18px 20px 8px; }
-.cx-checklist > label { display: grid; gap: 8px; font-size: 15px; font-weight: 600; }
-.cx-checklist textarea { width: 100%; padding: 10px 13px; background: var(--cx-paper); border: 1px solid var(--cx-line); border-radius: 10px; font: 400 16px/1.45 var(--font-sans); color: var(--cx-ink); resize: none; }
+.cx-checklist { display: flex; flex-direction: column; height: 100%; min-height: 315px; padding: 6px 20px 10px; }
+.cx-list-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: 15px; font-weight: 600; }
+.cx .cx-list-head button { background: none; color: var(--cx-accent); border: 0; min-height: 44px; padding: 0 3px; }
+.cx-list-head button:hover, .cx-restore:hover { text-decoration: underline; text-underline-offset: 3px; }
+.cx-checklist textarea { flex: none; width: 100%; padding: 10px 13px; background: var(--cx-paper); border: 1px solid var(--cx-line); border-radius: 10px; font: 400 16px/1.45 var(--font-sans); color: var(--cx-ink); resize: none; }
 .cx-checklist textarea::placeholder { color: var(--cx-muted); opacity: 1; }
 .cx-progress { display: flex; align-items: center; gap: 14px; padding-block: 16px 8px; font-weight: 620; }
 .cx-progress progress { flex: 1; min-width: 0; height: 10px; accent-color: var(--cx-accent); }
 .cx-tasks { overflow: auto; scrollbar-width: thin; }
 .cx-tasks + p { color: var(--cx-muted); line-height: 1.55; }
 .cx-tasks:not(:empty) + p { display: none; }
+.cx-checklist small { margin-top: auto; padding-top: 8px; color: var(--cx-muted); font-size: 13px; }
 .cx-tasks label { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 7px 4px; border-top: 1px solid var(--cx-line); font-size: 16px; overflow-wrap: anywhere; cursor: pointer; }
+.cx-tasks .cx-nested { margin-inline-start: 18px; }
 .cx-tasks input { flex: none; }
 .cx-tasks input:checked + span { text-decoration: line-through; color: var(--cx-muted); }
 .cx-body:has(.cx-note:focus-visible) { outline: 2px solid var(--cx-accent); }
@@ -331,9 +339,10 @@ main img { image-rendering: pixelated; }
   .cx .cx-save { font-size: 13px; padding-inline: 11px; }
   .cx-top:has(.cx-save) .cx-hint { min-width: 0; line-height: 1.2; }
   .cx-top:has(.cx-save) .cx-tools { flex: none; }
-  .cx[data-open="mine"] .cx-card:has(.cx-checklist) { width: min(100vw - 56px, 420px); }
+  .cx .cx-restore { font-size: 13px; line-height: 1.2; }
+  .cx .cx-card:has(.cx-checklist) { width: min(100vw - 56px, 420px); }
   .cx-checklist { padding-inline: 14px; }
-  .cx-checklist > label { font-size: 14px; }
+  .cx-list-head { font-size: 14px; }
 }
 
 /* A local file, separate from the installer links. */

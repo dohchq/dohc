@@ -1,6 +1,7 @@
 // node --test apps/site/checks/markdown.mjs (Node 24, no install or server)
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readChecklist, tasks, toggleTask } from "../src/canvas/checklist.ts";
 import { home } from "../src/canvas/content.ts";
 import { canvasMarkdown } from "../src/canvas/markdown.ts";
 import { cellAt, lists, loadLists, sellPrint, undoSale } from "../src/canvas/store.ts";
@@ -10,15 +11,68 @@ import { isHandheld } from "../src/handheld.ts";
 const canvas = (id) => structuredClone(home.canvases.find((item) => item.id === id));
 const list = (text) => canvasMarkdown(canvas("mine"), {}, () => text);
 
-test("a pasted list keeps duplicate lines, Unicode and ticks across a second export", () => {
+await test("a pasted list keeps duplicate lines, Unicode and ticks across a second export", () => {
   const expected = "- [x] 水 🌿\n- [ ] 水 🌿\n- [ ] Tea & milk\n";
   assert.equal(list("  * [X] 水 🌿\r\n\r\n• 水 🌿\nTea & milk"), expected);
   assert.equal(list("  \n"), "");
   const long = expected.repeat(2000);
   assert.equal(list(long), long);
+  assert.equal(
+    list("Pack\n  - charger\n  - [X] cable"),
+    "- [ ] Pack\n  - [ ] charger\n  - [x] cable\n",
+  );
 });
 
-test("Print fair and Shop agree after a sale and cancellation, with separate notes", () => {
+await test("opening and ticking a Markdown copy keeps the surrounding page", async () => {
+  const source = [
+    "# Café 🌿",
+    "",
+    "- [X] Crème",
+    "  * [ ] Crème  ",
+    "  + [x] <img src=x>",
+    "",
+    "~~~md",
+    "- [ ] example",
+    "~~~",
+    "Meet at −18°C.",
+    "",
+  ].join("\n");
+  const file = new File(["\uFEFF" + source.replaceAll("\n", "\r\n")], "Café.md");
+  const opened = await readChecklist(file);
+  assert.deepEqual(opened, { name: "Café", text: source });
+  const rows = tasks(opened.text, true);
+  assert.deepEqual(
+    rows.map(({ index, done, label }) => [index, done, label]),
+    [
+      [2, true, "Crème"],
+      [3, false, "Crème"],
+      [4, true, "<img src=x>"],
+    ],
+  );
+  const lines = opened.text.split("\n");
+  lines[3] = toggleTask(lines[3], true);
+  const copy = canvas("mine");
+  copy.widgets[0].checklist = "markdown";
+  const saved = canvasMarkdown(copy, {}, () => lines.join("\n"));
+  assert.equal(saved, source.replace("* [ ]", "* [x]"));
+  assert.equal((await readChecklist(new File([saved], "Café.md"))).text, saved);
+  const many = list("Clés\nClés\n🌿").repeat(2000);
+  assert.equal((await readChecklist(new File([many], "My list.md"))).text, many);
+});
+
+await test("explains invalid files and refuses oversized files before reading", async () => {
+  const error = async (file) => (await readChecklist(file)).error;
+  assert.match(await error(new File(["- [x] Keys"], "keys.html")), /\.md/);
+  assert.match(await error(new File(["# No tasks\n"], "Notes.md")), /- \[ \]/);
+  assert.match(await error(new File(["- [ ] a\0b"], "Binary.md")), /UTF-8/);
+  assert.match(await error(new File([new Uint8Array([255])], "Bad.md")), /UTF-8/);
+  const large = { name: "Huge.md", size: 1234567, arrayBuffer: assert.fail };
+  assert.match(await error(large), /1234567 bytes.*1048576 bytes/);
+  const crowded = new File(["- [ ] x\n".repeat(10001)], "Crowded.md");
+  assert.match(await error(crowded), /10001 tasks.*10000 tasks/);
+});
+
+await test("Print fair and Shop agree after a sale and cancellation, with separate notes", () => {
   loadLists(home.lists);
   sellPrint(0);
   sellPrint(1);
@@ -32,7 +86,7 @@ test("Print fair and Shop agree after a sale and cancellation, with separate not
   assert.doesNotMatch(fair, /Bring tape/);
 });
 
-test("trip includes one live table, posted messages and only notes still on this canvas", () => {
+await test("trip includes one live table, posted messages and notes still on this canvas", () => {
   loadLists(home.lists);
   cellAt("Guests/1/3").set(true);
   const trip = canvas("trip");
@@ -44,7 +98,7 @@ test("trip includes one live table, posted messages and only notes still on this
   assert.doesNotMatch(canvasMarkdown(trip, lists, assert.fail), /Meet at four|Keys/);
 });
 
-test("garden captures the visitor’s choice even while its scripted answer is pending", () => {
+await test("garden captures the visitor’s choice even while its scripted answer is pending", () => {
   const garden = canvas("garden");
   garden.threads.reminders.answer = "6 pm";
   garden.watered = [0];
@@ -53,7 +107,7 @@ test("garden captures the visitor’s choice even while its scripted answer is p
   assert.match(text, /6 pm/);
 });
 
-test("only offer a file to a compatible share sheet, with a text fallback", async (t) => {
+await test("only offer a file to a compatible share sheet, with a text fallback", async (t) => {
   const text = list("Check 🌱");
   const device = { share: assert.fail, canShare: ({ files }) => files[0].name === "My list.md" };
   t.mock.getter(globalThis, "navigator", () => device);
@@ -71,7 +125,7 @@ test("only offer a file to a compatible share sheet, with a text fallback", asyn
   assert.equal(options(), undefined);
 });
 
-test("offer mobile and iPad visitors a checklist and keep desktop downloads", (t) => {
+await test("offer mobile and iPad visitors a checklist and keep desktop downloads", (t) => {
   const device = { platform: "MacIntel", maxTouchPoints: 5 };
   t.mock.getter(globalThis, "navigator", () => device);
   assert.ok(isHandheld());
