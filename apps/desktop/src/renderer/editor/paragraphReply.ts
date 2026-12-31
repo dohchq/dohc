@@ -32,9 +32,8 @@ export function lendingProblem(state: EditorState, index: number) {
 }
 
 // Nothing in the returned file selects a home, opens a page or supplies an
-// edit. Recompute an opaque match on the already-open page. Bind to both
-// the slot and the Yjs items so a move or a replacement can't retarget it.
-// The changing lengths of earlier paragraphs deliberately don't participate.
+// edit. Bind to the original block and its Yjs items, not its position.
+// Adding an earlier paragraph leaves the lent one in place.
 export function paragraphKey(state: EditorState, source: Source, index: number) {
   const loaded = currentCollaborationExtensionsLoad();
   if (loaded.status !== "ready") return null;
@@ -51,7 +50,6 @@ export function paragraphKey(state: EditorState, source: Source, index: number) 
     source.versionId,
     source.objectId,
     source.path,
-    index,
     [block.client, block.clock],
     [start.client, start.clock],
     [end.client, end.clock],

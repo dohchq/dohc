@@ -134,6 +134,34 @@ async function lend() {
   return { ...note, bring };
 }
 
+it("lends the middle slip with the keyboard without tabbing through later paragraphs", async () => {
+  const { open } = await openNote("Private start\n\nMeet at dawn.\n\nPrivate end", true);
+  await open();
+  const user = userEvent.setup();
+  act(() => screen.getByDisplayValue("Meet at dawn.").focus());
+  await user.keyboard("{Alt>}{Enter}{/Alt}");
+  expect(screen.getByRole("article").textContent).toBe("Meet at dawn.");
+});
+
+it("keeps a reply attached when a new paragraph arrives above the original", async () => {
+  const { editor, open, bring } = await lend();
+  const { state } = editor;
+  act(() =>
+    editor.view.dispatch(
+      state.tr.insert(
+        0,
+        state.schema.nodes.paragraph!.create(null, state.schema.text("New preface")),
+      ),
+    ),
+  );
+  await open();
+  bring("Meet at noon.");
+  fireEvent.click(await screen.findByRole("button", { name: "Keep reply" }));
+  expect(editor.state.doc.child(0).textContent).toBe("New preface");
+  expect(editor.state.doc.child(2).textContent).toBe("Meet at noon.");
+  expect(editor.state.doc.child(3).textContent).toBe("Private end");
+});
+
 it("previews a literal reply after other writing and undoes only the approved paragraph", async () => {
   const { ydoc, editor, open, bring } = await lend();
   act(() => {
@@ -183,7 +211,7 @@ it("follows the slip through a private reorder but never writes after a version 
   expect(yDocToMarkdown(ydoc)).toBe(before);
 });
 
-it("requires the same original, slot and source even if the answer carries a valid id", async () => {
+it("requires the same original, block and source even if the answer carries a valid id", async () => {
   vi.stubGlobal("crypto", webcrypto);
   const { editor } = await openNote("A\n\nB\n\n**Bold**", true);
   const { state } = editor;

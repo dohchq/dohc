@@ -158,6 +158,8 @@ function Desk(session: Session & SlipDesk) {
   const dirty = !matchesNote(original, slips);
   const clearDraft = useSlipRecovery(origin, history.doc, dirty ? slips : null);
   const canGather = dirty && !stale && !leaving && lifted === undefined;
+  const canLend = !!lending && !dirty && !stale && !leaving && lifted === undefined;
+  const modifier = window.dohcDesktop?.platform === "darwin" ? "Option" : "Alt";
 
   // Reparenting a focused piece can send focus to the document body. Keep
   // the caret through a keyboard move, and follow a cut to its tail.
@@ -328,9 +330,8 @@ function Desk(session: Session & SlipDesk) {
       <div className="slip-work">
         <div className="slip-desk">
           <p id={instructions}>
-            Drag the numbered edge or press{" "}
-            {window.dohcDesktop?.platform === "darwin" ? "Option" : "Alt"} + ↑ ↓ to move. Enter
-            splits a slip.
+            Drag the numbered edge or press {modifier} + ↑ ↓ to move. Enter splits a slip.
+            {canLend && ` ${modifier} + Enter lends a paragraph.`}
           </p>
           <ol
             ref={list}
@@ -353,7 +354,18 @@ function Desk(session: Session & SlipDesk) {
                   onKeyDown={(event) => {
                     if (isComposingKey(event) || lifted !== undefined) return;
                     const field = event.target instanceof HTMLTextAreaElement ? event.target : null;
-                    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                    if (
+                      canLend &&
+                      event.key === "Enter" &&
+                      event.altKey &&
+                      !event.ctrlKey &&
+                      !event.metaKey &&
+                      !event.shiftKey
+                    ) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setExchange(index);
+                    } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
                       if (field && !event.altKey) return;
                       event.preventDefault();
                       event.stopPropagation();
@@ -392,7 +404,11 @@ function Desk(session: Session & SlipDesk) {
                     {canType(node) ? (
                       <textarea
                         aria-label={`Slip ${number}`}
-                        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                        aria-keyshortcuts={
+                          canLend
+                            ? "Alt+ArrowUp Alt+ArrowDown Alt+Enter"
+                            : "Alt+ArrowUp Alt+ArrowDown"
+                        }
                         data-framed-input=""
                         rows={1}
                         autoComplete="off"
@@ -464,7 +480,7 @@ function Desk(session: Session & SlipDesk) {
             </IconButton>
             {lending && lifted === undefined ? (
               <>
-                {!dirty && (
+                {canLend && (
                   <GhostButton size="toolbar" onClick={() => setExchange(selected)}>
                     <Mail size={15} aria-hidden /> Lend a paragraph
                   </GhostButton>
