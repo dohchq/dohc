@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, copyFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, readdir, realpath, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isInsideOrUnknown } from "../security/pathContainment";
-import { isRealFolder, openedCopyFolder } from "./openedCopy";
+import { discardUnopenedCopy, isRealFolder, openedCopyFolder, removeOpenedCopy } from "./openedCopy";
 import { SHARED_WITH_ME_FOLDER } from "./createWorkspaceFolder";
 import type { RegistryEntry } from "./registryStore";
 import { shareViewIsPresent } from "./shareViewMarker";
@@ -13,11 +13,11 @@ import { shareViewIsPresent } from "./shareViewMarker";
 // mark, so the system checks them the way it checks a download, and the other
 // app asks before saving it anywhere. The copies live in the profile folder,
 // which only one running dohc uses. Each copy gets a fresh folder inside this
-// run's folder. Quit removes this run's folder, and the next start removes
-// what earlier runs left.
+// run's folder. Quit cleans up this run's copies and the next start retries
+// earlier runs. Other apps can save files beside those copies.
 
 export interface MarkedCopies {
-  /** This run's folder, inside the profile's `opened` folder. Only copies live here. */
+  /** This run's folder, inside the profile's `opened` folder. */
   readonly folder: string;
   copy(source: string, target: string): Promise<void>;
   mark(path: string): Promise<void>;
@@ -111,39 +111,46 @@ export async function fileOrigin(
 /** Copies the file into a fresh folder, marks the copy and makes it read-only. Opens nothing; throws when any step fails. */
 export async function markedCopyOf(copies: MarkedCopies, source: string): Promise<string> {
   let folder: string | undefined;
+  let created: string | undefined;
   try {
     folder = await openedCopyFolder(copies.folder);
     const target = join(folder, basename(source));
     await copies.copy(source, target);
+    created = target;
     // Mark first: neither system writes the mark to a read-only file.
     await copies.mark(target);
     await chmod(target, 0o444);
     return target;
   } catch (error) {
-    if (folder) await rm(folder, { recursive: true, force: true }).catch(() => undefined);
+    if (folder) await discardUnopenedCopy(folder, created).catch(() => undefined);
     throw new MarkedCopyError(error);
   }
 }
 
+async function removeRun(run: string) {
+  if (!(await isRealFolder(dirname(run))) || !(await isRealFolder(run))) return;
+  for (const name of await readdir(run)) {
+    if (/^open-[a-zA-Z0-9]{6}$/u.test(name))
+      await removeOpenedCopy(join(run, name)).catch(() => undefined);
+  }
+  await rmdir(run).catch(() => undefined);
+}
+
 /** At quit: this run's folder only. A copy another program holds open stays for the next start. */
 export async function removeMarkedCopies(copies: MarkedCopies): Promise<void> {
-  if ((await isRealFolder(dirname(copies.folder))) && (await isRealFolder(copies.folder))) {
-    await rm(copies.folder, { recursive: true, force: true });
-  }
+  await removeRun(copies.folder);
 }
 
 /** At start, after the instance lock: what earlier runs left, never this run's copies. */
 export async function removeEarlierMarkedCopies(copies: MarkedCopies): Promise<void> {
   const root = dirname(copies.folder);
   if (!(await isRealFolder(root))) return;
-  const names = await readdir(root).catch(() => []);
-  await Promise.all(
-    names
-      .filter((name) => name !== basename(copies.folder))
-      .map(async (name) => {
-        const path = join(root, name);
-        // Only a real folder is emptied. A link is removed itself.
-        await rm(path, { recursive: await isRealFolder(path), force: true }).catch(() => undefined);
-      }),
-  );
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (entry.name === basename(copies.folder)) continue;
+    const path = join(root, entry.name);
+    if (entry.isSymbolicLink()) await unlink(path).catch(() => undefined);
+    else if (/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u.test(entry.name))
+      await removeRun(path).catch(() => undefined);
+  }
 }

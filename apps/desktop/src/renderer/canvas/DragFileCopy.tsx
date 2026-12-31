@@ -69,7 +69,7 @@ export function DragFileCopy({
   const name = basenameOf(path);
   const hint = `Drag a copy of ${name} into another app. Esc cancels.`;
   const detail =
-    "This read-only copy includes metadata. Use Save As to keep edits before you quit dohc.";
+    "This read-only copy includes metadata. Use Save As to keep edits outside dohc’s temporary folder.";
   const props = {
     draggable: true,
     "data-cv-drag-copy": key,
