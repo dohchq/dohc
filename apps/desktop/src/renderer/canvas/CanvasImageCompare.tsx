@@ -20,6 +20,7 @@ import { MiddleCutName } from "../ui/MiddleCutName";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { useShownWorkspaceId } from "../workspace/workspaceSession";
 import { imagePair } from "./canvasImageCompareModel";
+import { CopyComparison } from "./CopyComparison";
 import {
   clamp,
   fit,
@@ -58,7 +59,8 @@ export function CanvasImageCompare({
     <PortalOverlays.Provider value>
       <Compare
         key={JSON.stringify([shown, ctx.folder, ctx.versionEpoch, ctx.openVersion?.id, pair])}
-        workspaceId={shown}
+        ctx={ctx}
+        selected={selected}
         pair={pair}
         close={close}
       />
@@ -92,7 +94,7 @@ function usePicture(workspaceId: string, file: Pair[number], letter: Letter) {
       latest.src === current.src ? { src: latest.src, size, failed: !size } : latest,
     );
   }
-  return { ...current, letter, path, name: basenameOf(path), retry, finish };
+  return { ...current, letter, file, path, name: basenameOf(path), retry, finish };
 }
 
 type Drag = {
@@ -105,14 +107,17 @@ type Drag = {
 };
 
 function Compare({
-  workspaceId,
+  ctx,
+  selected,
   pair,
   close,
 }: {
-  workspaceId: string;
+  ctx: CanvasContext;
+  selected: readonly Placement[];
   pair: Pair;
   close: () => void;
 }) {
+  const { workspaceId } = ctx;
   const a = usePicture(workspaceId, pair[0], "A");
   const b = usePicture(workspaceId, pair[1], "B");
   const [flipped, setFlipped] = useState(false);
@@ -129,6 +134,11 @@ function Compare({
   const help = useId();
   const pictures = flipped ? [b, a] : [a, b];
   const ready = !!a.size && !!b.size;
+  const canCopy =
+    ctx.directOpen &&
+    !ctx.openVersion &&
+    ctx.channel.fileLinks?.kind === "any" &&
+    !ctx.channel.roomShared;
   const beside = !solo && mode === "beside";
   const split = !solo && mode === "split";
   const handleX = (size.width * cut) / 100;
@@ -505,6 +515,17 @@ function Compare({
             <Plus size={15} aria-hidden />
           </IconButton>
         </div>
+        {canCopy && (
+          <CopyComparison
+            key={JSON.stringify([ctx.channel.id, a.src, b.src, selected.map((p) => p.reference)])}
+            ctx={ctx}
+            selected={selected}
+            stage={stage}
+            pictures={pictures}
+            view={{ mode, size, frames, cut }}
+            solo={!!solo}
+          />
+        )}
       </footer>
     </Overlay>
   );

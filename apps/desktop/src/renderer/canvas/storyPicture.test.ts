@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { storyPicture } from "./storyPicture";
+import { storyPicture, withPicture } from "./storyPicture";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -53,13 +53,30 @@ it("exports only painted pixels and keeps the shape when it must resize again", 
   expect(width).toBeLessThan(2048);
   expect(width / height).toBeCloseTo(3, 2);
   expect(url).toBe("data:image/webp;base64," + btoa("pixels"));
+  expect(image.removeAttribute).toHaveBeenCalledWith("src");
+
+  // Compare can draw directly from the decoded original, without an
+  // intermediate story-sized WebP. Even a failed paint releases the image.
+  image.removeAttribute.mockClear();
+  const failure = new Error("Picture changed");
+  await expect(
+    withPicture("home", file, new AbortController().signal, async (original, mediaType) => {
+      expect(original).toBe(image);
+      expect(mediaType).toBe(picture.mediaType);
+      await Promise.resolve();
+      expect(image.removeAttribute).not.toHaveBeenCalled();
+      throw failure;
+    }),
+  ).rejects.toBe(failure);
+  expect(image.removeAttribute).toHaveBeenCalledWith("src");
+  expect(convertToBlob).toHaveBeenCalledTimes(3);
 
   readDocumentPreview.mockResolvedValue({ ...picture, mediaType: "image/png" });
   image.naturalWidth = image.naturalHeight = 10_000;
   await expect(
     storyPicture("home", { path: "huge.png" }, new AbortController().signal),
   ).rejects.toThrow(`${(100_000_000).toLocaleString()} pixels`);
-  expect(image.decode).toHaveBeenCalledTimes(1);
+  expect(image.decode).toHaveBeenCalledTimes(2);
 });
 
 it("cancels the exact preview and drops a late reply after a home switch", async () => {

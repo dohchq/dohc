@@ -35,25 +35,28 @@ async function readPicture(
   }
 }
 
-export async function storyPicture(
+const unreadablePicture = () =>
+  new Error("Could not read this picture. Check that it opens, then try again.");
+
+// Keep the original in image mode and only for the lifetime of the paint.
+// Compare needs the original pixels before the story encoder reduces them.
+export async function withPicture<T>(
   workspaceId: string,
   file: PictureFile,
   signal: AbortSignal,
-): Promise<string> {
+  paint: (image: HTMLImageElement, mediaType: string) => T | Promise<T>,
+): Promise<T> {
   const { mediaType, bytes } = await readPicture(workspaceId, file, signal);
   signal.throwIfAborted();
-  // A detached image keeps SVG in image mode. Only a fresh encoding of the
-  // displayed pixels can leave here, even for an already tiny PNG or JPEG.
   const image = new Image();
   const loaded = Promise.withResolvers<void>();
-  const unreadable = new Error("Could not read this picture. Check that it opens, then try again.");
+  const unreadable = unreadablePicture();
   image.onload = () => loaded.resolve();
   image.onerror = () => loaded.reject(unreadable);
   const cancel = () => {
     loaded.reject(signal.reason);
     image.removeAttribute("src");
   };
-  const canvas = new OffscreenCanvas(1, 1);
   signal.addEventListener("abort", cancel, { once: true });
   try {
     image.src = `data:${mediaType};base64,${bytesToBase64(bytes)}`;
@@ -70,6 +73,36 @@ export async function storyPicture(
     }
     await image.decode();
     signal.throwIfAborted();
+    const result = await paint(image, mediaType);
+    signal.throwIfAborted();
+    return result;
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof DOMException) throw unreadable;
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    image.removeAttribute("src");
+  }
+}
+
+export async function storyPicture(
+  workspaceId: string,
+  file: PictureFile,
+  signal: AbortSignal,
+): Promise<string> {
+  return withPicture(workspaceId, file, signal, (image, mediaType) =>
+    encodePicture(image, mediaType, signal),
+  );
+}
+
+// Only a fresh encoding of the displayed pixels can leave here, even for
+// an already tiny PNG or JPEG.
+async function encodePicture(image: HTMLImageElement, mediaType: string, signal: AbortSignal) {
+  const canvas = new OffscreenCanvas(1, 1);
+  try {
+    const { naturalWidth: width, naturalHeight: height } = image;
+    const vector = mediaType === "image/svg+xml";
     const scale = Math.min(vector ? Infinity : 1, LONG_EDGE / Math.max(width, height));
     const context = canvas.getContext("2d");
     if (!context) throw new Error("Could not draw this picture for export.");
@@ -95,17 +128,11 @@ export async function storyPicture(
       draw(scale * Math.sqrt(TARGET_BYTES / encoded.size));
       encoded = await canvas.convertToBlob({ type: "image/webp", quality: 0.84 });
     }
-    if (encoded.type !== "image/png" && encoded.type !== "image/webp") throw unreadable;
+    if (encoded.type !== "image/png" && encoded.type !== "image/webp") throw unreadablePicture();
     const pixels = new Uint8Array(await encoded.arrayBuffer());
     signal.throwIfAborted();
     return `data:${encoded.type};base64,${bytesToBase64(pixels)}`;
-  } catch (error) {
-    signal.throwIfAborted();
-    if (error instanceof DOMException) throw unreadable;
-    throw error;
   } finally {
-    signal.removeEventListener("abort", cancel);
-    image.removeAttribute("src");
     canvas.width = 0;
   }
 }
