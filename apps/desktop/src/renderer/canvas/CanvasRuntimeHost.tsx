@@ -130,6 +130,7 @@ import {
 import { leaveSeenNotes } from "./seenFile";
 import { useStopAndRestore } from "./useStopAndRestoreState";
 import type { Report } from "./types";
+import { OfficeHost } from "./OfficeEditor";
 
 const SHARE_RELAY_POLL_MS = 60_000;
 const SYNC_ACTIVE_POLL_MS = 3_000;
@@ -1815,18 +1816,28 @@ export function CanvasRuntimeHost(props: {
       <div inert={workspaceStopped || undefined} className="relative isolate z-0 h-full w-full">
         <AgentSettingsProvider settings={props.settings?.settings ?? null}>
           <AgentColorContext.Provider value={setAgentColor}>
-            {props.children(
-              embedded
-                ? {
-                    ...runtime,
-                    syncSettings: {
-                      content: syncSheet,
-                      close: closeSync,
-                      covered: Object.keys(dialog).some((kind) => kind !== "settings"),
-                    },
-                  }
-                : runtime,
-            )}
+            <OfficeHost
+              key={workspaceId}
+              workspaceId={workspaceId}
+              showCopy={
+                filePlacement && !workspaceStopped
+                  ? (path) => deskRef.current?.placeFileOnCanvas(path)
+                  : undefined
+              }
+            >
+              {props.children(
+                embedded
+                  ? {
+                      ...runtime,
+                      syncSettings: {
+                        content: syncSheet,
+                        close: closeSync,
+                        covered: Object.keys(dialog).some((kind) => kind !== "settings"),
+                      },
+                    }
+                  : runtime,
+              )}
+            </OfficeHost>
           </AgentColorContext.Provider>
         </AgentSettingsProvider>
       </div>

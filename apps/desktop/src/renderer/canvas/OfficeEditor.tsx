@@ -26,23 +26,14 @@ type Destination = { workspaceId: string; showCopy?: (path: string) => void };
 
 // The card may vanish during sync, a rename or a layout change. Keep the open
 // file and its version in the home until the person saves or discards it.
-export function OfficeHost({
-  children,
-  revisionFor,
-  ...destination
-}: Destination & { children: ReactNode; revisionFor: (path: string) => number }) {
+export function OfficeHost({ children, ...destination }: Destination & { children: ReactNode }) {
   const [path, edit] = useState<string>();
   return (
     <EditOffice.Provider value={edit}>
       {children}
       {path &&
         createPortal(
-          <OfficeEditor
-            {...destination}
-            path={path}
-            revision={revisionFor(path)}
-            close={() => edit(undefined)}
-          />,
+          <OfficeEditor {...destination} path={path} close={() => edit(undefined)} />,
           document.body,
         )}
     </EditOffice.Provider>
@@ -95,12 +86,10 @@ function OfficeEditor({
   workspaceId,
   showCopy,
   path,
-  revision,
   close,
-}: Destination & { path: string; revision: number; close: () => void }) {
+}: Destination & { path: string; close: () => void }) {
   const name = basenameOf(path);
   const [origin] = useState(() => "dohc-office://" + crypto.randomUUID());
-  const [initial] = useState(revision);
   const { value, error } = useWorkspaceQuery(useWorkspaceSession(), {
     key: JSON.stringify([workspaceId, path, origin]),
     load: () => bridge().readOfficeFile({ workspaceId, relativePath: path }),
@@ -326,10 +315,9 @@ function OfficeEditor({
       ) : (
         <>
           <div className="px-4 py-2 text-xs text-muted">
-            {initial !== revision && "The original changed while you were editing. "}
             {confirm && "Choose Save a copy to continue. "}
-            Saves beside the original. People with access to the folder may see the copy. Check
-            formatting and calculations before relying on it.
+            Changes to the original after opening are separate. The copy goes in the same folder and
+            inherits its sharing settings. Check formatting and calculations before relying on it.
           </div>
           {error || problem ? (
             <div role="alert" className="px-4 py-2 text-sm">

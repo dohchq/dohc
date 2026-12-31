@@ -32,9 +32,10 @@ it("keeps the Office draft through unrelated refreshes and only writes an explic
   );
   const widget = (mountContentEpoch: number, removed = false) => (
     <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
-      <OfficeHost workspaceId={ctx.workspaceId} revisionFor={() => 1}>
+      <OfficeHost workspaceId={ctx.workspaceId}>
         {!removed && (
           <FileWidget
+            key={mountContentEpoch}
             ctx={{ ...ctx, mountContentEpoch, versionEpoch: mountContentEpoch }}
             path="Plan.pptx"
             revision={1}
