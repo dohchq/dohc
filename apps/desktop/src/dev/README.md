@@ -2,7 +2,7 @@
 
 Runs a [dohc](https://github.com/dohchq/dohc) app from a terminal, without the dohc desktop app or an account.
 It builds the app, sets up its Data Collections, and serves it at a link on this computer.
-When you save a file, it rebuilds the app and the open page reloads.
+When you run one app, saving a file rebuilds it and reloads the open page.
 
 ## Install
 
@@ -53,6 +53,32 @@ dohc-dev looks for the dohc workspace around `my-app`. Without one, it uses the 
 
 Add `--json` to get one JSON object per line: `created`, `ready` (with the link and the operations), `rebuilt`, `unchanged`, `failed`, `call`, `refused`, `crashed`, `warning` and `checked`.
 
+## Try two apps on the same records
+
+Use `--with` to run a second app in the same temporary store. For example, from the root of the dohc source checkout:
+
+```sh
+dohc-dev examples/when-we-can/host --with examples/when-we-can/guest --root examples
+```
+
+Open both links on this computer. In **When we can**, choose **Open invitation**. In **Count me in**, offer to bring a projector as Jo. Check that Jo appears in the host's plan. Change the offer on Jo’s ticket and watch the plan change. Use **Refresh** if needed.
+
+Press Ctrl+C to discard the run. Run the same command again and open the new links to start over. A pair stays on the builds you started until you restart it, even when you save files.
+
+For a pair, the terminal names the app that stopped or whose operation failed. In JSON, `crashed` and `refused` include its `appRoot`.
+
+To start from a private copy made with `dohc copy create`, run this inside the copy, with both app folders under `when-we-can`:
+
+```sh
+dohc-dev when-we-can/host --with when-we-can/guest
+```
+
+The terminal lists which records came from the copy. Add `--empty` for a fresh start. Neither app writes changes back to the copy.
+
+- Both app folders are relative to your current directory. The two manifests must use the same root and share at least one Data Collection at the same path and revision.
+- Run only apps you trust. Naming both approves each one separately for this run. Each gets its own local link and only its own operations. Both pages stay offline. A guest app runs as a local app, without creating a share or a guest identity.
+- `--port`, `--call` and `--migration` apply to the first app. The second gets a free port and sees any changes to their common records. Use `--check` to build and load both pages once. With `--json`, `ready` includes the first app's `appRoot` and a `companion` with its own `appRoot`, `url` and `operations`. A successful `checked` includes the companion without its URL.
+
 ## Types in your editor
 
 A new app's `tsconfig.json` extends `./.dohc/types/tsconfig.json`. dohc-dev writes that file each time it starts, so your editor and `tsc` know React, the `dohc/*` modules, and the `ctx` each operation gets. With TypeScript 5.9 or newer installed, `tsc -p my-app` checks them. dohc-dev itself doesn't.
@@ -84,9 +110,9 @@ Keep the file. dohc needs it when you approve the change in your workspace.
 
 ## What to expect
 
-- Records are temporary. dohc-dev removes them when it stops, or on its next run if it was killed. A change to a Collection's tables starts them over, then runs each `--call` again.
+- Records are temporary. dohc-dev removes them when it stops, or on its next run if it was killed. In a single running app, a change to a Collection's tables starts them over, then runs each `--call` again.
 - dohc-dev only reads your files. It writes in your app's folder for `--new`, and `.dohc/types` when your `tsconfig.json` asks for it.
-- The page can't reach the internet unless you pass `--allow-network`. In a private copy with records, that also needs `--empty`. The same operations run as in dohc.
+- The page can't reach the internet unless you pass `--allow-network`. This works only with a single app. In a private copy with records, it also needs `--empty`. The same operations run as in dohc.
 - `--call` also runs an action with `needsApproval`, as if you had said yes in dohc. The page can't run it, as in dohc.
 - `--check` builds the app, loads its page and runs its operations. It does not run the page's own code.
 - An app that names its Collection's `revision` in `app.publish.json` is held to it. Remove `revision` and `revisionSha256` there to change the Collection's files.

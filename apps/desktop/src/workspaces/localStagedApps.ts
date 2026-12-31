@@ -68,6 +68,7 @@ export class DatasetSchemaChangedError extends Error {
   constructor(
     readonly collection: string,
     readonly datasetPath: string,
+    readonly datasetId: string,
   ) {
     super(`The schema for "${collection}" changed. Provide a migration file in migrations.`);
   }
@@ -923,7 +924,11 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         let migrationSql: string;
         if (migrationPath === null) {
           if (targetRevision.schemaSha256 !== existing.revision.schemaSha256)
-            throw new DatasetSchemaChangedError(definition.name, descriptorPath);
+            throw new DatasetSchemaChangedError(
+              definition.name,
+              descriptorPath,
+              definition.datasetId,
+            );
           migrationSql = "SELECT 1;";
         } else {
           migrationSql = readCaptured(migrationPath);
