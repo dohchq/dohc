@@ -181,7 +181,7 @@ it("drops a withdrawn destination from an open received map and leaves out autho
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-function crossing(received = false) {
+function crossing(received = false, rules: {path:string; export:"excluded"}[] = []) {
   const ctx = canvasContext({ folder: "canvas-1", directOpen: true });
   ctx.channel = { ...ctx.channel, id: "room", fileLinks: { kind: "any" } };
   const stops = ["Piano", "Fish Market", "Shipyard", "Lighthouse", "Vans", "Boats"].map((name, i) =>
@@ -197,7 +197,7 @@ function crossing(received = false) {
     retryEngineYDocSave: async () => "settled",
     listWorkspaceFiles: async () => ({
       files: stops.map((s) => s.source),
-      visibility: { status: "ready", rules: [], ignoresCase: false },
+      visibility: { status: "ready", rules, ignoresCase: false },
     }),
     listChatChannels: async () => ({ channels: [ctx.channel] }),
     listWorkspaceVersions: async () => versions,
@@ -256,6 +256,34 @@ it("joins the two sample notes without using a shortcut in ink, then plays eithe
   expect(focus).toHaveBeenLastCalledWith("Shipyard");
   change(stops.filter((s) => s.id !== "Boats"));
   expect(screen.queryByText(/deck crane/)).toBeNull();
+  expect(button("Next Lighthouse")).toBeTruthy();
+});
+
+it("plays a local-only stop but keeps it out of a saved path", async () => {
+  crossing(false, [{path:"Shipyard.md",export:"excluded"}]);
+  await suggest();
+  fireEvent.click(button("Compare links"));
+  await screen.findByText("Only together");
+  fireEvent.click(button("Play path"));
+  key("2");
+  key("ArrowRight");
+  fireEvent.click(button("Save this path"));
+  await screen.findByText("Select all");
+  expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+  expect(screen.queryByText("Fish Market")).toBeNull();
+  fireEvent.click(button("Select all"));
+  fireEvent.click(button("Review copy"));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/Shipyard.*out of exports/);
+});
+
+it("returns to ordinary Play without having to exit the canvas", async () => {
+  crossing();
+  await suggest();
+  fireEvent.click(button("Compare links"));
+  await screen.findByText("Only together");
+  fireEvent.click(button("Play path"));
+  fireEvent.click(button("Leave path"));
+  expect(button("Route map")).toBeTruthy();
   expect(button("Next Lighthouse")).toBeTruthy();
 });
 

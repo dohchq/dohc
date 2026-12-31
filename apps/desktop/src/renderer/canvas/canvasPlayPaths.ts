@@ -23,8 +23,20 @@ function distances(edges: readonly PlayEdge[], start: string, blocked?: Readonly
   return hops;
 }
 
+// Ordinary Play presents one choice per destination. Keep the advice
+// from both notes when they describe the same step.
+function combineSteps(steps: PlayEdge[]): PlayEdge[] {
+  const groups = Map.groupBy(steps, ({from, to}) => JSON.stringify([from, to]));
+  return [...groups.values()].map((group) => {
+    const first = group[0]!;
+    if (group.length === 1) return first;
+    const labels = new Set(group.map((step) => step.label).filter(Boolean));
+    return labels.size ? { ...first, label: [...labels].join(" / ") } : first;
+  });
+}
+
 export function comparePaths(a: PlayEdge[], b: PlayEdge[], start?: string) {
-  const edges = [...a, ...b];
+  const edges = combineSteps([...a, ...b]);
   const incoming = new Set(edges.map((edge) => edge.to));
   const from = start ?? edges.find((edge) => !incoming.has(edge.from))?.from ?? edges[0]?.from;
   if (!from) return;

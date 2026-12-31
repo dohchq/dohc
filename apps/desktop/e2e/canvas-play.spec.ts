@@ -27,7 +27,8 @@ test("@canvas-play-path two notes connect real cards without changing the files"
       })),
     );
     await writeWorkspaceFiles(workspace, files);
-    desktop = await launchDesktopApp({ workspace });
+    const saved = join(workspace.baseDir, "Crossing.html");
+    desktop = await launchDesktopApp({ workspace, env: { DOHC_TEST_SAVE_PATH: saved } });
     const { page } = desktop;
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     const shot = async (name: string) => {
@@ -63,6 +64,18 @@ test("@canvas-play-path two notes connect real cards without changing the files"
     await expect(canvasWidget(page, "Lighthouse")).toHaveAttribute("data-cv-active");
     await expect(canvasWidget(page, "Lighthouse")).toContainText("drum kit");
     await shot("arrival");
+    await button("Save this path").click();
+    const copy = page.getByRole("dialog", { name: "Save playable copy" });
+    await expect(copy.getByRole("checkbox")).toHaveCount(3);
+    await expect(copy.getByRole("checkbox", {checked:true})).toHaveCount(0);
+    await copy.getByRole("button", { name: "Select all" }).click();
+    await button("Review copy").click();
+    await expect(copy.getByRole("article").locator("h4 bdi")).toHaveText(["Piano", "Fish Market", "Lighthouse"]);
+    await button("Save HTML file").click();
+    await expect(copy).toBeHidden();
+    const html = await readFile(saved, "utf8");
+    expect(html).toContain("drum kit");
+    expect(html).not.toMatch(/Boats|Vans|Shipyard|tail lift|deck crane/);
     await button("Try another path").click();
     await button("Go to Vans · The flatbed fits the gate. · Shipyard").click();
     await expect(canvasWidget(page, "Shipyard")).toHaveAttribute("data-cv-active");

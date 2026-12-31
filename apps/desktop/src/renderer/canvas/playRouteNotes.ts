@@ -63,7 +63,7 @@ export async function readPlayPaths(
   signal: AbortSignal,
 ) {
   if (!canTakeNotes(notes)) throw new NoteUnavailable("Choose two different notes.");
-  await verifyStoryFiles(ctx, notes, signal);
+  await verifyStoryFiles(ctx, notes, signal, "play");
   const { snapshots, direct } = await readTakeNotes(ctx, notes, signal);
   signal.throwIfAborted();
   if (!direct) throw new NoteUnavailable("Find a path needs a private local canvas in Main.");
@@ -73,6 +73,6 @@ export async function readPlayPaths(
   const used = new Set([...first.edges, ...second.edges].flatMap((e) => [e.from, e.to]));
   const linked = stops.filter((p) => used.has(p.id));
   // A warm card may have kept its old path through a failed lookup.
-  if (linked.length) await verifyStoryFiles(ctx, linked, signal);
+  if (linked.length) await verifyStoryFiles(ctx, linked, signal, "play");
   return { first, second, linked };
 }

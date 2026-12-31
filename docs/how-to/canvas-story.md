@@ -38,9 +38,17 @@ Choose **Play canvas** to follow your widgets in reading order. To make a fork, 
 
 Someone who opens a received canvas in dohc on desktop can play the work they have access to. Drawing an arrow grants no access. Play skips Rooms, private threads and private browsing windows.
 
+### Follow links from two notes
+
+On a private local canvas in Main, place two notes describing possible steps and the files they link to. Try [Piano by sea](../../examples/piano-by-sea/README.md). Choose **Play canvas → Find a path**, pick the two notes and choose **Compare links**. Choose a start and a destination. **Only together** means you need steps from both notes to get there.
+
+Choose **Play path** and follow a crossing. At the last stop, **Save this path** offers just the stops you visited, in order. Choose which files to include and check the copy. The route notes and their instructions stay behind. The back arrow beside the map leaves the path and returns to normal Play.
+
 ## Get an answer from someone without dohc
 
 On a private local canvas in Main, put a question next to two pictures. Choose **Play canvas → Save playable copy**. Give the copy a title and select just the three files. Choose **Review copy** and check everything you are about to send, including the arrow labels and full text of the notes. A note’s links and comments travel as part of the text. The file leaves out the properties at the top of each note. Pictures become still images.
+
+To tell a different story with the same files, choose **Arrange and trim** before review. Drag across cards or click them in reading order, then choose **Gather**. Slide the sun to choose the last stop. Start with a note followed by two pictures to try the reader’s sliding comparison. The copy follows your order and leaves out the arrows. The canvas stays as it was.
 
 Pictures inside a note are left out. To include one, place the picture on the canvas and select it separately. Choose **Save HTML file**. Open it in a browser and try the slider. Send that file to your reader. Anyone with the file can keep or forward a copy. Later edits to the canvas stay in dohc.
 

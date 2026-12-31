@@ -32,6 +32,7 @@ export async function verifyStoryFiles(
   ctx: CanvasContext,
   files: readonly StoryFile[],
   signal: AbortSignal,
+  purpose: "play" | "export" = "export",
 ) {
   if (
     !ctx.directOpen ||
@@ -68,7 +69,9 @@ export async function verifyStoryFiles(
     } of batch) {
       const link = links.find((l) => l.reference === reference);
       const policy = visible(path);
-      if (policy.visibility !== "visible" || policy.export !== "included")
+      if (policy.visibility !== "visible")
+        throw Error("A file is no longer visible. Check the canvas and choose again.");
+      if (purpose === "export" && policy.export !== "included")
         throw Error(
           "This home leaves “" +
             fileDisplayName(path) +

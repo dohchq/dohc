@@ -100,6 +100,17 @@ it("reads uneven rows, follows moves and skips private, missing and relinked wid
   expect(route.paths.get("left")).toEqual([{ from: "left", to: "right" }]);
 });
 
+it("keeps distinct instructions for the same leg from either route note", () => {
+  const leg = { from: "market", to: "pier" };
+  const van = { ...leg, label: "Van · tail lift" };
+  const boat = { ...leg, label: "Boat · quay closed" };
+  const taxi = { ...leg, label: "Boat · water taxi" };
+  const paths = comparePaths([van], [boat, boat, taxi])!;
+  expect(paths.edges).toEqual([{ ...leg, label: "Van · tail lift / Boat · quay closed / Boat · water taxi" }]);
+  expect(paths.first.get("pier")).toBe(1);
+  expect(paths.second.get("pier")).toBe(1);
+});
+
 it("keeps longer alternatives but drops steps that can only finish by retracing the trail", () => {
   const a = [
     { from: "a", to: "b" },

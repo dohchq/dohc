@@ -213,6 +213,7 @@ export function CanvasPlay(props: Props) {
   if (guided && !path) {
     setGuided(undefined);
     setHistory([]);
+    setExporting(false);
   }
   if (finding && !canFind) setFinding(false);
   const route = useMemo(
@@ -338,7 +339,19 @@ export function CanvasPlay(props: Props) {
       >
         <header className="cv-play-head cv-glass">
           {path ? (
-            <RouteMap route={route} trail={trail} preview={preview} />
+            <button
+              type="button"
+              className="cv-btn cv-play-overview"
+              aria-label="Leave path"
+              title="Leave path and return to ordinary Play"
+              onClick={() => {
+                travel([]);
+                setGuided(undefined);
+              }}
+            >
+              <ArrowLeft size={16} />
+              <RouteMap route={route} trail={trail} preview={preview} />
+            </button>
           ) : map || stops.length > 1 ? (
             <button
               type="button"
@@ -369,16 +382,17 @@ export function CanvasPlay(props: Props) {
               <Route size={16} /> <span>Find a path</span>
             </button>
           )}
-          {home && !path && (
+          {home && (!path || current?.id === path.destination) && (
             <button
               type="button"
-              className="cv-icon"
-              aria-label="Save playable copy"
-              title="Save playable copy for anyone to open offline"
+              className={path ? "cv-btn cv-play-find" : "cv-icon"}
+              aria-label={path ? "Save this path" : "Save playable copy"}
+              title={path ? "Choose files from the path you took" : "Save playable copy for anyone to open offline"}
               aria-haspopup="dialog"
               onClick={() => setExporting(true)}
             >
               <Download size={16} />
+              {path && <span>Save this path</span>}
             </button>
           )}
           {stops.length > 1 && (
@@ -529,7 +543,7 @@ export function CanvasPlay(props: Props) {
         </footer>
       </Overlay>
       {exporting && home && (
-        <ExportDialog ctx={home} stops={stops} edges={edges} close={() => setExporting(false)} />
+        <ExportDialog ctx={home} stops={path ? trail.map(at) : stops} edges={path ? [] : edges} close={() => setExporting(false)} />
       )}
       {finding && home && pathKey && (
         <PathDialog

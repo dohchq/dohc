@@ -50,8 +50,8 @@ const steps = {
     intro: "Send one HTML file. A friend can play it offline and save an answer to send back.",
   },
   light: {
-    title: "Last Light",
-    intro: "Your path sets the reading order. Arrows stay behind and the canvas stays as it is.",
+    title: "Arrange and trim",
+    intro: "Draw the order your reader will see. Canvas arrows stay behind.",
   },
   review: {
     title: "Check what goes out",
@@ -65,6 +65,9 @@ function Choose({ ctx, stops, files, edges, close }: Props & { files: StoryFile[
   const [step, setStep] = useState<Step>("files");
   const [busy, setBusy] = useState(false);
   const [title, setTitle] = useState(ctx.title);
+  // When the author goes back for another file, retain only the order
+  // of selected cards. Returning to the editor prepares fresh snapshots.
+  const [path, setPath] = useState<string[]>([]);
   const intro = useId();
   const hint = useId();
   const selected = files.filter((f) => chosen.has(f.id));
@@ -81,7 +84,7 @@ function Choose({ ctx, stops, files, edges, close }: Props & { files: StoryFile[
         "aria-describedby": intro,
         className:
           "cv-export dohc-elevated rounded-xl border border-line bg-bg text-ink" +
-          (step === "light" ? " cv-light" : ""),
+          (step === "light" ? " cv-light-editor" : ""),
       }}
     >
       <header>
@@ -102,6 +105,8 @@ function Choose({ ctx, stops, files, edges, close }: Props & { files: StoryFile[
           busy={busy}
           setBusy={setBusy}
           editing={step === "light"}
+          path={path}
+          rememberPath={setPath}
           setStep={setStep}
           close={close}
         />
@@ -121,19 +126,21 @@ function Choose({ ctx, stops, files, edges, close }: Props & { files: StoryFile[
               <button
                 type="button"
                 className="cv-light-entry"
-                aria-label="Last Light"
+                aria-label="Arrange and trim"
                 aria-describedby={hint}
                 disabled={selected.length < 2 || !title.trim()}
                 onClick={() => setStep("light")}
               >
                 <Sunset size={20} aria-hidden />
-                <strong>Last Light</strong>
+                <strong>Arrange and trim</strong>
                 <span id={hint}>
                   {!title.trim()
                     ? "Give your copy a title"
                     : selected.length < 2
                       ? "Select at least two files to draw a path"
-                      : `Draw a story through ${selected.length} previews`}
+                      : path.some((id) => chosen.has(id))
+                        ? "Continue drawing your path"
+                        : `Draw through ${selected.length} previews and choose the ending`}
                 </span>
                 <ArrowRight size={15} aria-hidden />
               </button>
@@ -144,11 +151,12 @@ function Choose({ ctx, stops, files, edges, close }: Props & { files: StoryFile[
               </span>
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  if (chosen.size === files.length) setPath([]);
                   setChosen(
                     chosen.size === files.length ? new Set() : new Set(files.map((f) => f.id)),
-                  )
-                }
+                  );
+                }}
               >
                 {chosen.size === files.length ? "Clear selection" : "Select all"}
               </button>
@@ -164,7 +172,10 @@ function Choose({ ctx, stops, files, edges, close }: Props & { files: StoryFile[
                     onChange={(e) => {
                       const next = new Set(chosen);
                       if (e.currentTarget.checked) next.add(id);
-                      else next.delete(id);
+                      else {
+                        next.delete(id);
+                        setPath(path.filter((stop) => stop !== id));
+                      }
                       setChosen(next);
                     }}
                   />
@@ -205,6 +216,8 @@ function Review({
   busy,
   setBusy,
   editing,
+  path,
+  rememberPath,
   setStep,
   close,
 }: Pick<Props, "ctx" | "edges" | "close"> & {
@@ -213,6 +226,8 @@ function Review({
   busy: boolean;
   setBusy(value: boolean): void;
   editing: boolean;
+  path: string[];
+  rememberPath(ids: string[]): void;
   setStep(step: Step): void;
 }) {
   const session = useWorkspaceSession();
@@ -278,11 +293,15 @@ function Review({
     }
   }
   if (editing && reading.value) {
+    const positions = new Map(sources.map(({ id }, index) => [id, index]));
     return (
       <LastLight
         story={reading.value}
-        initial={cut}
-        back={() => setStep("files")}
+        initial={cut ?? { order: path.map((id) => positions.get(id)!).filter((i) => i !== undefined), end: 0 }}
+        back={(draft) => {
+          rememberPath(draft.order.map((i) => sources[i]!.id));
+          setStep("files");
+        }}
         review={(next) => {
           setCut(next);
           setStep("review");

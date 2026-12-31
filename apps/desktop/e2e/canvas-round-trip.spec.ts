@@ -14,6 +14,52 @@ import {
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
+test("@canvas-round-trip draw a reading order and trim the private ending", async ({page: reader}) => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    const files = [
+      {path:"A.md", contents:"Keep this private"},
+      {path:"B.md", contents:"Second scene"},
+      {path:"C.md", contents:"Opening scene"},
+    ];
+    const copyPath=join(workspace.baseDir, "Opening.html");
+    await writeWorkspaceFiles(workspace, files);
+    desktop = await launchDesktopApp({workspace,env:{DOHC_TEST_SAVE_PATH:copyPath}});
+    const {page}=desktop;
+    const button=(name:string)=>page.getByRole("button",{name,exact:true});
+    await openWorkspaceFromFirstRun(page,workspace);
+    await button("Start with files").click();
+    for (const file of files) await button(file.path).click();
+    await button("Start with 3 files").click();
+    await button("Play canvas").click();
+    await button("Save playable copy").click();
+    await button("Select all").click();
+    await button("Arrange and trim").click();
+    const field = page.getByRole("group",{name:"Story cards"});
+    const card = (name:string)=>field.getByRole("button",{name,exact:true});
+    await card("C").hover();
+    await page.mouse.down();
+    await card("A").hover();
+    await page.mouse.up();
+    await button("Gather 3").click();
+    await page.getByRole("slider",{name:"Last stop in the copy"}).press("ArrowLeft");
+    await button("Review copy").click();
+    const review = page.getByRole("dialog",{name:"Save playable copy"});
+    await expect(review.getByRole("article")).toHaveCount(2);
+    await expect(review).not.toContainText("Keep this private");
+    await button("Save HTML file").click();
+    await expect(review).toBeHidden();
+    expect(await readFile(copyPath,"utf8")).not.toContain("Keep this private");
+    await reader.context().setOffline(true);
+    await reader.goto(pathToFileURL(copyPath).href);
+    await expect(reader.getByRole("article",{name:"C",exact:true})).toContainText("Opening scene");
+    expect(await readFile(join(workspace.rootPath,"A.md"),"utf8")).toBe("Keep this private");
+  } finally {
+    await cleanupDesktopWorkspace(desktop,workspace);
+  }
+});
+
 test("@canvas-round-trip compare an offline reader’s reply", async ({ page: reader }) => {
   const workspace = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
