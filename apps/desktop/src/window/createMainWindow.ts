@@ -1,4 +1,12 @@
-import { app, BrowserWindow, nativeTheme, screen, type Input, type WebContents } from "electron";
+import {
+  app,
+  BrowserWindow,
+  nativeImage,
+  nativeTheme,
+  screen,
+  type Input,
+  type WebContents,
+} from "electron";
 import { readFileSync, writeFileSync } from "node:fs";
 import { cpus, totalmem } from "node:os";
 import { join } from "node:path";
@@ -20,6 +28,7 @@ import { resolveDesktopIconDirectory, resolveSystemThemeIconPath } from "../syst
 import { stateDir } from "../workspaces/WorkspaceRegistry";
 import { installRendererCrashRecovery } from "./rendererCrashRecovery";
 import { installTextContextMenu } from "./textContextMenu";
+import { trackFileDrags } from "./nativeFileDrag";
 import { machineProfileFor, machineProfilePreloadArguments } from "./machineProfile";
 import { installWebviewGate } from "./webviewGate";
 import {
@@ -290,6 +299,8 @@ export function createMainWindow(options: {
     },
   });
   installWebviewGate(window.webContents, machineProfile.keptAppViews);
+  if (role === "workspace")
+    trackFileDrags(window, () => nativeImage.createFromPath(icon).resize({ width: 32 }));
 
   // CDP input bypasses OS hit testing. Keep the real pointer out of e2e
   // windows without forwarding mousemove events or changing keyboard focus.

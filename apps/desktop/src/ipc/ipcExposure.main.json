@@ -134,6 +134,7 @@
     "desktop:engine-ydoc-wait-admission",
     "desktop:exit-round",
     "desktop:exit-round-answer",
+    "desktop:drag-canvas-file",
     "desktop:export-document-file",
     "desktop:export-workspace-zip",
     "desktop:find-automation-collection",

@@ -1,20 +1,10 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import {
-  chmod,
-  copyFile,
-  lstat,
-  mkdir,
-  mkdtemp,
-  readdir,
-  realpath,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, copyFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isInsideOrUnknown } from "../security/pathContainment";
+import { isRealFolder, openedCopyFolder } from "./openedCopy";
 import { SHARED_WITH_ME_FOLDER } from "./createWorkspaceFolder";
 import type { RegistryEntry } from "./registryStore";
 import { shareViewIsPresent } from "./shareViewMarker";
@@ -122,11 +112,7 @@ export async function fileOrigin(
 export async function markedCopyOf(copies: MarkedCopies, source: string): Promise<string> {
   let folder: string | undefined;
   try {
-    for (const path of [dirname(copies.folder), copies.folder]) {
-      await mkdir(path, { recursive: true, mode: 0o700 });
-      if (!(await isRealFolder(path))) throw new Error(`${path} is a link or not a folder.`);
-    }
-    folder = await mkdtemp(join(copies.folder, "open-"));
+    folder = await openedCopyFolder(copies.folder);
     const target = join(folder, basename(source));
     await copies.copy(source, target);
     // Mark first: neither system writes the mark to a read-only file.
@@ -160,10 +146,4 @@ export async function removeEarlierMarkedCopies(copies: MarkedCopies): Promise<v
         await rm(path, { recursive: await isRealFolder(path), force: true }).catch(() => undefined);
       }),
   );
-}
-
-// A link here would lead outside, so dohc works only through a real folder.
-async function isRealFolder(path: string): Promise<boolean> {
-  const info = await lstat(path).catch(() => null);
-  return info !== null && !info.isSymbolicLink() && info.isDirectory();
 }
