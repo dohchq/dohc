@@ -137,7 +137,7 @@ test("@canvas-takes Time lens recovers an image passage beside its page in a can
     desktop = await launchDesktopApp({ workspace });
     const { page } = desktop;
     const { workspaceId } = await openWorkspaceFromFirstRun(page, workspace);
-    const title = await createCanvas(page);
+    await createCanvas(page);
     const current = await page.locator("[data-current-canvas]").getAttribute("data-current-canvas");
     const folder = "canvas-" + current + "/Table for Two";
     const path = folder + "/Last shift.md";
@@ -159,6 +159,7 @@ test("@canvas-takes Time lens recovers an image passage beside its page in a can
         const api = window.dohcDesktop!;
         const file = { workspaceId, relativePath: path };
         const read = await api.readWorkspaceText(file);
+        if (read.truncated) throw new Error("Unexpected truncated fixture");
         const result = await api.writeWorkspaceText({
           ...file,
           expectedContentHash: read.contentHash,
@@ -169,7 +170,7 @@ test("@canvas-takes Time lens recovers an image passage beside its page in a can
       { workspaceId, path },
     );
     await expect.poll(async () => (await saves())?.length).toBeGreaterThanOrEqual(2);
-    await placeCanvasFile(page, path, title + "/Table for Two");
+    await placeCanvasFile(page, path);
     await cameraStill(page);
     await page.getByRole("button", { name: "Time lens", exact: true }).click();
     const lens = page.getByRole("dialog", { name: "Time lens" });

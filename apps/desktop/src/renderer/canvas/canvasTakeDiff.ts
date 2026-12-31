@@ -143,5 +143,5 @@ export function composeNote(parts: TakePart[], choices: PickSide[]) {
     append(part.B.text, { side: "B", change });
   }
   // The preview gets the source of each passage. Only plain Markdown is saved.
-  return { base, pieces, text: pieces.map((piece) => piece.text).join("") };
+  return { pieces, text: pieces.map((piece) => piece.text).join("") };
 }

@@ -34,7 +34,7 @@ import { canTakeNotes, type TakeNote } from "./canvasTakesModel";
 import { inCanvasOrder } from "./canvasPlayModel";
 import { compareNotes, composeNote, type PickSide } from "./canvasTakeDiff";
 import { compareProse, Marked, readProse } from "./CanvasTakeProse";
-import { canSaveSibling, checkTakeLinks, linkedSources } from "./canvasTakeLinks";
+import { canSaveSibling, linkedSources, type LinkSources } from "./canvasTakeLinks";
 import {
   NoteUnavailable,
   readTakeNotes,
@@ -125,11 +125,11 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
   }
 
   const snapshots = read.value?.snapshots;
-  const checkLinks = useMemo(
-    () => copying && snapshots && checkTakeLinks(snapshots),
+  const copyLinks = useMemo(
+    () => (copying && snapshots ? linkedSources(snapshots) : null),
     [copying, snapshots],
   );
-  const automatic = copying && ctx.directOpen && read.value?.direct && !checkLinks;
+  const automatic = copying && ctx.directOpen && read.value?.direct && !copyLinks?.notes.length;
   useEffect(() => {
     if (automatic && snapshots) void create(snapshots[0]!.text);
   }, [automatic, snapshots]);
@@ -139,13 +139,7 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
   const access = privateLocal
     ? null
     : "Anyone with access to this canvas folder can read the new note.";
-  const location = useSaveFolder(
-    ctx,
-    checkLinks && snapshots ? snapshots : [],
-    privateLocal,
-    busy,
-    "copy",
-  );
+  const location = useSaveFolder(ctx, copyLinks, privateLocal, busy, "copy");
   const title = copying ? "Try another version" : "Compare notes";
   if (copying && ctx.directOpen && !slow && !read.error && !failed && (!snapshots || automatic))
     return (
@@ -219,7 +213,7 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
                 </button>
                 <button
                   className="cv-primary"
-                  aria-describedby={checkLinks ? "cv-take-links" : undefined}
+                  aria-describedby={location.notice ? "cv-take-links" : undefined}
                   disabled={busy}
                   onClick={() => create(snapshots[0]!.text, location.folder)}
                 >
@@ -238,43 +232,55 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
   );
 }
 
-// The file's real folder is what makes relative links keep working after
-// reopen. Offer a sibling only when every chosen path has the same base.
+// A path shared by both drafts belongs to either folder. Keep the person's
+// choice when they switch a paragraph that has nothing to do with that path.
 function useSaveFolder(
   ctx: CanvasContext,
-  linked: readonly Snapshot[],
+  linked: LinkSources<Snapshot> | null,
   privateLocal: boolean,
   busy: boolean,
   mode: "copy" | "mix",
 ) {
   const [chosen, setChosen] = useState<string>();
-  const from = linked.find((note) => note.moved);
-  if (!from) return { folder: ctx.folder, notice: null };
+  const from = linked?.notes.find((note) => note.moved);
+  if (!linked || !from) return { folder: ctx.folder, notice: null };
   const original = dirnameOf(from.path);
-  const same = linked.every((note) => dirnameOf(note.path) === original);
-  const offer = same && canSaveSibling(ctx, from.path, privateLocal);
-  const beside = offer && (chosen === undefined ? mode === "copy" : chosen === original);
+  const same = linked.notes.every((note) => dirnameOf(note.path) === original);
+  const ambiguous = !same && linked.commonOnly;
+  const options = (same ? [from] : ambiguous ? linked.notes : []).filter(
+    (note) => note.moved && canSaveSibling(ctx, note.path, privateLocal),
+  );
+  const preferred = chosen ?? (mode === "copy" ? original : ctx.folder);
+  const index = options.findIndex((note) => dirnameOf(note.path) === preferred);
+  const beside = index >= 0;
   const notice = (
-    <div className="cv-take-links" data-beside={beside}>
+    <div className="cv-take-links" data-beside={beside && !ambiguous}>
       <Link2 size={16} aria-hidden />
       <div>
-        {offer && (
+        {options.length > 0 && (
           <label>
             Save in
             <select
               disabled={busy}
-              value={beside ? "original" : "canvas"}
-              onChange={(event) =>
-                setChosen(event.target.value === "original" ? original : ctx.folder)
-              }
+              value={index === 0 ? "original" : index === 1 ? "other" : "canvas"}
+              onChange={(event) => {
+                const picked = options[event.target.selectedIndex];
+                setChosen(picked ? dirnameOf(picked.path) : ctx.folder);
+              }}
             >
-              <option value="original">{from.folder} · Original folder</option>
+              {options.map((note, i) => (
+                <option key={note.path} value={i === 0 ? "original" : "other"}>
+                  {note.folder} · {options.length === 1 ? "Original folder" : "Note " + sides[i]}
+                </option>
+              ))}
               <option value="canvas">{ctx.title} · Canvas folder</option>
             </select>
           </label>
         )}
         <div id="cv-take-links" role="status">
-          {beside ? (
+          {ambiguous ? (
+            "Both notes use the same relative paths. The save folder determines which files open."
+          ) : beside ? (
             "Relative links and images will use the same folder as the original."
           ) : (
             <>
@@ -287,7 +293,7 @@ function useSaveFolder(
       </div>
     </div>
   );
-  return { folder: beside ? original : ctx.folder, notice };
+  return { folder: beside ? preferred : ctx.folder, notice };
 }
 
 function endings(text: string) {
@@ -332,7 +338,7 @@ function Compare({
   const previewProse = useMemo(() => (preview ? readProse(pieces) : null), [preview, pieces]);
   const hasProse = (previewProse ?? prose).size > 0;
   const linked = useMemo(
-    () => (changes > 0 ? linkedSources(snapshots, mix) : []),
+    () => (changes > 0 ? linkedSources(snapshots, mix) : null),
     [changes, snapshots, mix],
   );
   const location = useSaveFolder(ctx, linked, access === null, busy, "mix");
