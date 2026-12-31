@@ -118,7 +118,10 @@ it("copies a note only on request and downloads just the edited Markdown", async
   });
   find("#write").click();
   const draft = find("#draft") as HTMLTextAreaElement;
+  const canLeave = () =>
+    reader.dispatchEvent(new reader.Event("beforeunload", { cancelable: true }));
   expect(draft.value).toBe("");
+  expect(canLeave()).toBe(true);
   find("#use").click();
   expect(draft.value).toBe(original);
   const answer = "# Tess,\n\nSunday at six. ☕\n";
@@ -127,9 +130,14 @@ it("copies a note only on request and downloads just the edited Markdown", async
   find("#again").click();
   find("#use").click();
   expect(draft.value).toBe(answer);
+  expect(canLeave()).toBe(false);
   expect(click).not.toHaveBeenCalled();
   find("#save").click();
   expect(click).toHaveBeenCalledOnce();
   expect(filename).toBe("Reply.md");
   expect(await downloaded!.text()).toBe(answer);
+  expect(canLeave()).toBe(true);
+  draft.value += "P.S. Bring everyone.";
+  draft.dispatchEvent(new reader.Event("input"));
+  expect(canLeave()).toBe(false);
 });

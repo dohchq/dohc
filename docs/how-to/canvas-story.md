@@ -37,3 +37,15 @@ Choose **Play canvas** to follow your widgets in reading order. To make a fork, 
 - Press **Esc** to leave the map, then again to return to your canvas.
 
 Someone who opens a received canvas in dohc on desktop can play the work they have access to. Drawing an arrow grants no access. Play skips Rooms, private threads and private browsing windows.
+
+## Get an answer from someone without dohc
+
+On a private local canvas in Main, put a question next to two pictures. Choose **Play canvas → Save playable copy**. Give the copy a title and select just the three files. Choose **Review copy** and check everything you are about to send, including the arrow labels and full text of the notes. A note’s links and comments travel as part of the text. The file leaves out the properties at the top of each note. Pictures become still images.
+
+Choose **Save HTML file**. Open it in a browser and try the slider. Send that file to your reader. Anyone with the file can keep or forward a copy. Later edits to the canvas stay in dohc.
+
+The reader can open the file offline in a browser, choose **Write back** and type a reply. They can also select a passage and add it to the reply, or choose **Start with this note**. **Save reply (.md)** downloads a Markdown file. The reader sends it back separately. The draft lives only in that browser tab.
+
+Drop the reply onto the original canvas or choose **+ → Import files**. Select the original note and the reply and choose **Compare**. Pick the words to keep in a new note.
+
+For a reply in pictures, try [Meet me halfway](../../examples/halfway/README.md). Each person adds one half of a photograph and the finished postcard comes back as a PNG.

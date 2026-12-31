@@ -224,6 +224,15 @@
   }
 
   const status = get("answer").querySelector('[role="status"]');
+  let downloaded = "";
+  // The recipient may be offline and on someone else's computer. Keep the
+  // reply in this tab, and ask the browser to warn before losing changes.
+  window.addEventListener("beforeunload", (event) => {
+    if (draft.value && draft.value !== downloaded) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+  });
   function changed() {
     status.textContent = "";
     get("original").hidden = !notes.length || !!draft.value;
@@ -261,6 +270,7 @@
     link.download = "Reply.md";
     link.href = URL.createObjectURL(file);
     link.click();
+    downloaded = draft.value;
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
     status.textContent = "Send the downloaded file back to the person who shared this story.";
   };
