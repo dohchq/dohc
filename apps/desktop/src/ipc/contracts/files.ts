@@ -253,6 +253,7 @@ export const DragCanvasFilePayload = z.strictObject({
   cardId: z.uuid(),
   reference: WorkReference,
   path: SAFE_RELATIVE_PATH,
+  expectedObjectId: OPAQUE_ID.optional(),
 });
 export type DragCanvasFilePayload = z.infer<typeof DragCanvasFilePayload>;
 

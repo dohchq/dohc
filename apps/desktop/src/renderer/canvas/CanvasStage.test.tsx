@@ -89,6 +89,38 @@ it("releases a file at the edge when its placement is replaced or leaves the pri
   expect(held()).toBeNull();
 });
 
+it("keeps the edge preview on the chosen object and releases it if that path changes hands", () => {
+  const ctx = {
+    channel: { id: "original" },
+    workspaceId: "home",
+    directOpen: true,
+    revision: 4,
+  } as NonNullable<StageProps["passageContext"]>;
+  const show = (expectedObjectId: string) => (
+    <CanvasStage
+      {...stageDefaults}
+      passageContext={ctx}
+      placements={[
+        {
+          id: "picture",
+          reference: "A".repeat(43),
+          source: { kind: "file", path: "Dawn.png", expectedObjectId },
+          z: 1,
+          bounds: stock,
+        },
+      ]}
+    />
+  );
+  const { rerender } = render(show("my&photo"));
+  fireEvent.click(screen.getByRole("button", { name: "Drag a copy of Dawn.png" }));
+  const held = screen.getByRole("group", { name: "File at hand" });
+  const url = new URL(held.querySelector("img")!.src);
+  expect(url.searchParams.get("objectId")).toBe("my&photo");
+  expect(url.searchParams.get("v")).toBe("4");
+  rerender(show("replacement"));
+  expect(held.isConnected).toBe(false);
+});
+
 function setup(wheelZoom = true, zoom = initial.zoom) {
   const ref = createRef<CanvasStageHandle>();
   const camera = { current: { ...initial, zoom } };

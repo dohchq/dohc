@@ -1,4 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
+import type { Item } from "electron";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -40,7 +41,7 @@ test("@canvas-drag-copy drag a placed photo without moving its card or original"
     const owner = await app.browserWindow(page);
     const offered = await owner.evaluateHandle((window) => {
       const files: string[] = [];
-      window.webContents.startDrag = (item) => {
+      window.webContents.startDrag = (item: Item) => {
         if (!item.file || item.files) throw new Error("Expected one staged file.");
         files.push(item.file);
       };
@@ -50,12 +51,19 @@ test("@canvas-drag-copy drag a placed photo without moving its card or original"
     const received = () => offered.evaluate((files) => files.slice());
     // Even a script that knows the exact placement cannot trigger the drag.
     await handle.evaluate(async (button) => {
-      const [workspaceId, channelId, cardId, reference, path] = JSON.parse(
+      const [workspaceId, channelId, cardId, reference, path, expectedObjectId] = JSON.parse(
         button.getAttribute("data-cv-drag-copy")!,
       );
       button.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true }));
-      const allowed = await window.dohcDesktop!
-        .dragCanvasFile({ workspaceId, channelId, cardId, reference, path })
+      const allowed = await window
+        .dohcDesktop!.dragCanvasFile({
+          workspaceId,
+          channelId,
+          cardId,
+          reference,
+          path,
+          expectedObjectId: expectedObjectId ?? undefined,
+        })
         .then(
           () => true,
           () => false,
@@ -68,13 +76,16 @@ test("@canvas-drag-copy drag a placed photo without moving its card or original"
       const box = (await target.boundingBox())!;
       await page.mouse.down();
       try {
-        await page.mouse.move(box.x + 8, box.y + box.height + 35, { steps: 8 });
+        // Release over the handle. Even when Chromium delivers a click after
+        // the cancelled HTML drag, it must not pin or jump back to the widget.
+        await page.mouse.move(box.x + 8, box.y + box.height / 2, { steps: 8 });
         await expect.poll(received).toHaveLength(count);
       } finally {
         await page.mouse.up();
       }
     };
     await drag(handle, 1);
+    await expect(handle).toHaveAttribute("aria-pressed", "false");
 
     // Pick the file up, pan away, attach it again from the fixed handle,
     // then go back to the exact widget. No saved layout change.
@@ -82,6 +93,9 @@ test("@canvas-drag-copy drag a placed photo without moving its card or original"
     const held = page.getByRole("group", { name: "File at hand" });
     const edge = held.getByRole("button", { name: /Drag Dawn.png/ });
     await expect(edge).toBeVisible();
+    await expect
+      .poll(() => edge.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth))
+      .toBe(32);
     const at = await edge.boundingBox();
     const from = (await card.boundingBox())!;
     await handle.hover();
@@ -92,6 +106,7 @@ test("@canvas-drag-copy drag a placed photo without moving its card or original"
     expect((await card.boundingBox())!.x).toBeLessThan(from.x - 50);
     expect(await edge.boundingBox()).toEqual(at);
     await drag(edge, 2);
+    await expect(held).toBeVisible();
     await edge.click();
     await expect(held).toHaveCount(0);
     await cameraStill(page);

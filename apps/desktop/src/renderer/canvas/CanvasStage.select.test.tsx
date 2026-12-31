@@ -111,6 +111,30 @@ it("adds one widget from its menu without a Shift key", () => {
   expect(onAskInRoom).toHaveBeenCalledExactlyOnceWith([reference]);
 });
 
+it("keeps Delete on the held file away from the selected widgets and releases it with Escape", () => {
+  const file = {
+    ...a,
+    source: { kind: "file" as const, path: "A.pdf" },
+    reference: "A".repeat(43),
+  };
+  const { grip, selected, props } = setup({
+    placements: [file, b],
+    passageContext: {
+      directOpen: true,
+      channel: { id: "original" },
+      workspaceId: "home",
+    } as NonNullable<StageProps["passageContext"]>,
+  });
+  fireEvent.keyDown(grip("a"), { key: "Enter", ...shift });
+  fireEvent.click(screen.getByRole("button", { name: "Drag a copy of A.pdf" }));
+  const release = screen.getByRole("button", { name: "Release file" });
+  fireEvent.keyDown(release, { key: "Delete" });
+  expect(props.onRemove).not.toHaveBeenCalled();
+  fireEvent.keyDown(release, { key: "Escape" });
+  expect(release.isConnected).toBe(false);
+  expect(selected()).toEqual(["a"]);
+});
+
 it("offers distinct pictures in canvas order only in the open menu, keeping the Shift selection", () => {
   const photo = (id: string, path: string, x: number, expectedObjectId = id) => ({
     ...card(id, x),

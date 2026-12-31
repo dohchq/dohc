@@ -15,6 +15,7 @@ export function fileDragTarget(ctx: CanvasContext | undefined, card: Placement |
   if (
     !ctx?.directOpen ||
     ctx.openVersion ||
+    ctx.channel.roomShared ||
     card?.source?.kind !== "file" ||
     card.privateThread ||
     card.decision ||
@@ -30,6 +31,7 @@ export function fileDragTarget(ctx: CanvasContext | undefined, card: Placement |
     cardId: card.id,
     reference: card.reference,
     path: card.source.path,
+    expectedObjectId: card.source.expectedObjectId,
   };
 }
 
@@ -60,11 +62,13 @@ export function DragFileCopy({
   onClick(): void;
   onRelease?(): void;
 }) {
-  const { workspaceId, path } = input;
+  const { workspaceId, path, expectedObjectId } = input;
   const key = dragIdentity(input);
   const requests = useRequestSequence([key, ctx.versionEpoch]);
   const name = basenameOf(path);
-  const hint = `Drag a copy of ${name} into another app. Esc cancels. The original stays here.`;
+  const hint = `Drag a copy of ${name} into another app. Esc cancels.`;
+  const detail =
+    "The copy includes metadata and lasts until you quit dohc. Save any edits separately.";
   const props = {
     draggable: true,
     "data-cv-drag-copy": key,
@@ -88,14 +92,24 @@ export function DragFileCopy({
         <button
           type="button"
           {...props}
-          title={hint + " Click to return to the widget."}
+          title={hint + " Click to return to the widget.\n" + detail}
+          aria-description={detail}
           aria-label={`Drag ${name} into another app or click to return to its widget`}
         >
           <GripVertical size={16} aria-hidden />
           {/\.pdf$/i.test(path) ? (
             <FileType size={28} className="cv-red" aria-hidden />
           ) : (
-            <img alt="" src={assetUrl(workspaceId, path) + "?v=" + ctx.revision} draggable={false} />
+            <img
+              alt=""
+              src={
+                assetUrl(workspaceId, path, expectedObjectId) +
+                (expectedObjectId === undefined ? "?" : "&") +
+                "v=" +
+                ctx.revision
+              }
+              draggable={false}
+            />
           )}
           <span>
             <bdi>{name}</bdi>
@@ -119,10 +133,19 @@ export function DragFileCopy({
     <button
       type="button"
       {...props}
-      title={hint + (held ? " Click to release." : " Click to keep it at the edge while you pan.")}
+      title={
+        hint +
+        (held ? " Click to release." : " Click to keep it at the edge while you pan.") +
+        "\n" +
+        detail
+      }
       aria-label={`Drag a copy of ${name}`}
       aria-pressed={held}
-      aria-description="Click to keep the handle at the edge of the canvas. Esc releases it."
+      aria-description={
+        (held
+          ? "Click or press Esc to release. "
+          : "Click to keep the handle at the edge of the canvas. ") + detail
+      }
     >
       <GripVertical size={14} aria-hidden />
       Drag a copy

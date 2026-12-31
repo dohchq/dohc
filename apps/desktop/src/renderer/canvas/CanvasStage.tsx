@@ -218,7 +218,7 @@ export function canvasHears(focus: EventTarget | null) {
     focus.matches(".cv-stage, .cv-card, .cv-grip") ||
     (focus.matches("button:not([data-cv-undo])") &&
       !focus.closest('[role="menu"], .cv-pop, .cv-quick') &&
-      !!focus.closest(".cv-top, .cv-footer, .cv-head, .cv-held-file"))
+      !!focus.closest(".cv-top, .cv-footer, .cv-head"))
   );
 }
 
@@ -1571,6 +1571,12 @@ function CanvasStageInner(props: Props) {
       }
     }
     if (event.key === "Escape") {
+      if (target.closest(".cv-held-file")) {
+        releaseFile();
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (target.closest(".cv-selection")) stage.current?.focus({ preventScroll: true });
       if (escape()) {
         event.preventDefault();
@@ -2027,7 +2033,9 @@ function CanvasStageInner(props: Props) {
                         held={heldCard === p}
                         onClick={() => {
                           setFileAtHand(
-                            heldCard === p ? undefined : { input: dragFile, epoch: ctx.versionEpoch },
+                            heldCard === p
+                              ? undefined
+                              : { input: dragFile, epoch: ctx.versionEpoch },
                           );
                         }}
                       />

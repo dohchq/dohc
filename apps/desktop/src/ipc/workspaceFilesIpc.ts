@@ -112,8 +112,11 @@ export function createWorkspaceFilesIpc<
   shell: { openPath(path: string): Promise<string> };
   // Where and how a file from another person becomes the copy the OS opens.
   markedCopies: MarkedCopies;
-  beginFileDrag(event: Event): (file: string) => boolean;
-  resolveReference(workspace: Workspace, reference: string): Promise<WorkReferenceResolution | null>;
+  beginFileDrag(event: Event): { pressed(): boolean; start(file: string): boolean };
+  resolveReference(
+    workspace: Workspace,
+    reference: string,
+  ): Promise<WorkReferenceResolution | null>;
   withRendererWorkspaceOperation<Result>(
     sender: Sender,
     workspaceId: string,
@@ -568,7 +571,7 @@ export function createWorkspaceFilesIpc<
       );
     },
     dragCanvasFile: async (input, { event, operation }) => {
-      const start = dependencies.beginFileDrag(event);
+      const drag = dependencies.beginFileDrag(event);
       const { workspace } = operation;
       const { exportRoom, resolveReference, readOwnedWorkspaceAssetFor } = dependencies;
       const unavailable = "Drag a file from a private local canvas on Main.";
@@ -587,6 +590,7 @@ export function createWorkspaceFilesIpc<
       try {
         const room = await withVersionLock(workspace, async (versionId) => {
           if (versionId !== "main") throw new Error(unavailable);
+          if (!drag.pressed()) return;
           const room = await exportRoom(workspace, input.channelId);
           if (!room || !privateRoom(workspace, room)) throw new Error(unavailable);
           const checkPlacement = async () => {
@@ -609,6 +613,8 @@ export function createWorkspaceFilesIpc<
             found.reference !== input.reference ||
             found.target.kind !== "file" ||
             found.target.versionId !== "main" ||
+            (input.expectedObjectId !== undefined &&
+              input.expectedObjectId !== found.target.objectId) ||
             found.path !== input.path
           )
             throw new Error("This file moved or changed. Check the canvas and drag again.");
@@ -617,6 +623,7 @@ export function createWorkspaceFilesIpc<
           const source = await externalOpen(workspace, path);
           if (source.readOnlyCopy) throw new Error(unavailable);
           operation.assertCurrent();
+          if (!drag.pressed()) return;
           const { bytes } = await readOwnedWorkspaceAssetFor(
             workspace,
             path,
@@ -624,16 +631,23 @@ export function createWorkspaceFilesIpc<
             "exact-local",
           );
           operation.assertCurrent();
+          if (!drag.pressed()) return;
           pending.copy = await stageDragCopy(markedCopies.folder, path, bytes);
-          // Policy, the placement and the open version can all change during
-          // the read. Finish those checks before the OS sees even the copy.
-          await checkPlacement();
-          await checkDragExport(workspace, path);
+          if (!drag.pressed()) return;
+          // A received workspace can appear under this home during the read.
+          // Check the same real path again without reopening the original.
+          const [origin] = await Promise.all([
+            fileOrigin(workspace, listWorkspaces(), source.realTarget),
+            checkPlacement(),
+            checkDragExport(workspace, path),
+          ]);
+          if (origin !== "own") throw new Error(unavailable);
           return room;
         });
         operation.assertCurrent();
+        if (!room) return;
         if (!pending.copy || !privateRoom(workspace, room)) throw new Error(unavailable);
-        if (start(pending.copy.file)) delete pending.copy;
+        if (drag.start(pending.copy.file)) delete pending.copy;
       } finally {
         await pending.copy?.discard();
       }

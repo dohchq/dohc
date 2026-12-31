@@ -13,5 +13,6 @@ export function dragIdentity(input: DragCanvasFilePayload) {
     input.cardId,
     input.reference,
     input.path,
+    input.expectedObjectId,
   ]);
 }

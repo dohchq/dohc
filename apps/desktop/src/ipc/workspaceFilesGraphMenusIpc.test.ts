@@ -150,6 +150,7 @@ async function harness(versionId = "main") {
   };
   const reveal = vi.fn();
   const startDrag = vi.fn((_file: string) => true);
+  const pressed = vi.fn(() => true);
   const canvas = newCanvas("Plans");
   canvas.roomId = "channel_wire_home";
   const drag = {
@@ -234,7 +235,7 @@ async function harness(versionId = "main") {
       createdAtMs: 0,
       registration: "registered",
     }),
-    beginFileDrag: () => startDrag,
+    beginFileDrag: () => ({ pressed, start: startDrag }),
     renderHtmlToPdf: renderPdf,
     notifyRenderer: notify,
     largeFiles,
@@ -305,6 +306,8 @@ async function harness(versionId = "main") {
     drag,
     placePicture,
     startDrag,
+    pressed,
+    registered,
     largeFiles,
   };
 }
@@ -314,7 +317,7 @@ describe("registered workspace file handlers", () => {
     const h = await harness();
     const bytes = await h.placePicture();
     const { channel } = workspaceFileOperations.dragCanvasFile;
-    await h.invoke(channel, h.drag);
+    await h.invoke(channel, { ...h.drag, expectedObjectId: "object-" + h.drag.path });
     const [copy] = h.startDrag.mock.calls[0]!;
     expect(basename(copy)).toBe(h.drag.path);
     expect(isInside(h.markedCopies.folder, copy)).toBe(true);
@@ -335,6 +338,34 @@ describe("registered workspace file handlers", () => {
     expect(h.saveDialog).not.toHaveBeenCalled();
   });
 
+  it("skips staging on release and rechecks file origin if a received workspace appeared during the read", async () => {
+    const h = await harness();
+    const { channel } = workspaceFileOperations.dragCanvasFile;
+    const nested = join(h.workspace.rootPath, "Studio");
+    await mkdir(nested);
+    h.drag.path = "Studio/" + h.drag.path;
+    const bytes = await h.placePicture();
+    const head = { path: h.drag.path, objectId: "object-" + h.drag.path, sha256: sha256Hex(bytes) };
+    h.readLocalAssetHead.mockImplementationOnce(async () => {
+      h.pressed.mockReturnValue(false);
+      return head;
+    });
+    await h.invoke(channel, h.drag);
+    await expect(stat(h.markedCopies.folder)).rejects.toMatchObject({ code: "ENOENT" });
+    h.pressed.mockReturnValue(true);
+    h.readLocalAssetHead.mockImplementationOnce(async () => {
+      h.registered.push({
+        workspaceId: "received",
+        rootPath: nested,
+        shareView: {} as Workspace["shareView"],
+      });
+      return head;
+    });
+    await expect(h.invoke(channel, h.drag)).rejects.toThrow("private");
+    expect(h.startDrag).not.toHaveBeenCalled();
+    expect(await readdir(h.markedCopies.folder)).toEqual([]);
+  });
+
   it("requires the saved private placement and its current local Main object before dragging", async () => {
     const h = await harness();
     const { channel } = workspaceFileOperations.dragCanvasFile;
@@ -346,6 +377,7 @@ describe("registered workspace file handlers", () => {
       { channelId: "other" },
       { cardId: crypto.randomUUID() },
       { reference: "Q".repeat(43) },
+      { expectedObjectId: "different-picture" },
       { path: "different.png" },
       { path: "shared-with-me/Team/a.jpg" },
       { path: "App/index.html" },
@@ -393,9 +425,13 @@ describe("registered workspace file handlers", () => {
     await expect(h.invoke(channel, h.drag)).rejects.toThrow("file rules");
     await unlink(files);
     const rules = join(rootPath, ".dohc/visibility.toml");
-    const deny = (rule: string) =>
-      writeFile(rules, '[[rule]]\npath = "Site plan.png"\n' + rule);
-    for (const rule of ['visibility = "hidden"', 'export = "excluded"', 'export = "redacted"', "?"]) {
+    const deny = (rule: string) => writeFile(rules, '[[rule]]\npath = "Site plan.png"\n' + rule);
+    for (const rule of [
+      'visibility = "hidden"',
+      'export = "excluded"',
+      'export = "redacted"',
+      "?",
+    ]) {
       await deny(rule);
       await expect(h.invoke(channel, h.drag)).rejects.toThrow();
     }
