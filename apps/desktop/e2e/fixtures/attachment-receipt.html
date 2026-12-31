@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src blob:; base-uri 'none'; form-action 'none'"
+    />
+    <title>Attachment receipt</title>
+    <style>
+      * { box-sizing: border-box }
+      body {
+        margin: 0;
+        display: grid;
+        min-height: 100svh;
+        place-items: center;
+        font: 15px/1.5 system-ui, sans-serif;
+        background: #f0eee6;
+        color: #1d392e;
+      }
+      main { width: min(470px, 92vw); padding: 24px 0 }
+      header, footer { display: flex; align-items: center; justify-content: space-between }
+      header { margin: 0 0 14px; letter-spacing: .1em; font: bold 12px monospace; text-transform: uppercase }
+      label {
+        display: grid;
+        position: relative;
+        place-items: center;
+        padding: 32px 22px;
+        min-height: 275px;
+        border: 2px dashed #82958a;
+        border-radius: 18px;
+        background: #fffef8;
+        text-align: center;
+        overflow-wrap: anywhere;
+      }
+      label:is(:hover, :focus-within) { border-color: #05794b; background: #f4ffe9 }
+      input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer }
+      b { font: 500 30px/1.15 Georgia, serif; max-width: 100% }
+      img { width: auto; max-width: 100%; max-height: 150px; border-radius: 6px }
+      output { display: block; padding: 16px 0; overflow-wrap: anywhere; font: 13px/1.45 monospace }
+      footer { gap: 10px; font-size: 13px }
+      button { padding: 6px 12px; background: none; color: inherit; border: 1px solid; border-radius: 20px; cursor: pointer }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>Attachment receipt <span>● Offline</span></header>
+      <label>
+        <img alt="" hidden />
+        <b dir="auto">Drop a copy here</b>
+        <span id="detail">Try a PDF, JPEG or PNG from dohc.</span>
+        <input type="file" aria-label="Attach file" accept=".png,.jpg,.jpeg,.pdf" />
+      </label>
+      <output aria-live="polite">Drop the original next to compare the bytes.</output>
+      <footer>Nothing is sent or saved. <button type="button">Clear</button></footer>
+    </main>
+    <script>
+      const input = document.querySelector("input");
+      const preview = document.querySelector("img");
+      const output = document.querySelector("output");
+      const title = document.querySelector("b");
+      const detail = document.querySelector("#detail");
+      let previous;
+      let request = 0;
+      document.querySelector("button").onclick = () => location.reload();
+      input.onchange = async () => {
+        const file = input.files[0];
+        if (!file) return;
+        input.value = "";
+        const turn = ++request;
+        if (preview.src) URL.revokeObjectURL(preview.src);
+        preview.hidden = !["image/png", "image/jpeg"].includes(file.type);
+        if (!preview.hidden) preview.src = URL.createObjectURL(file);
+        title.textContent = file.name;
+        detail.textContent = file.size.toLocaleString() + " bytes";
+        output.textContent = "Reading this file…";
+        try {
+          const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+          if (turn !== request) return;
+          const hex = Array.from(new Uint8Array(hash), (n) => n.toString(16).padStart(2, "0")).join("");
+          if (previous) detail.textContent += previous === hex ? " · Same bytes" : " · Different bytes";
+          previous = hex;
+          output.textContent = "SHA-256 " + hex;
+        } catch {
+          if (turn === request) output.textContent = "This browser could not read the whole file.";
+        }
+      };
+    </script>
+  </body>
+</html>

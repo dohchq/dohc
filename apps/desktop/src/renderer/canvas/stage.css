@@ -1,3 +1,7 @@
+:root[data-cv-copying-out] :is(iframe, webview) {
+  pointer-events: none;
+}
+
 .cv-stage,
 .cv-plane {
   position: absolute;
@@ -146,6 +150,22 @@
   [data-keyboard-nav] & > :focus-visible, [data-keyboard-nav] & .cv-settings:focus-visible {
     outline: 2px solid var(--cv-accent);
     outline-offset: -2px;
+  }
+  & > button[data-cv-drag-copy] {
+    display: flex;
+    gap: 2px;
+    width: auto;
+    padding: 0 8px 0 4px;
+    border: 1px dashed var(--cv-line);
+    font-size: 12px;
+    font-weight: 520;
+    white-space: nowrap;
+    cursor: grab;
+    -webkit-user-drag: element;
+
+    &:hover, &:focus-visible, &[aria-pressed=true] { border-color: var(--cv-accent); }
+    &:active { cursor: grabbing; }
+    & svg { pointer-events: none; }
   }
 }
 
@@ -301,6 +321,44 @@
   outline: calc(2px * var(--cv-handle)) solid var(--cv-accent);
   outline-offset: calc(3px * var(--cv-handle));
 }
+
+.cv-held-file {
+  position: absolute;
+  z-index: 2;
+  top: 76px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  max-width: calc(100% - 32px);
+  padding: 4px;
+  border-radius: 17px;
+  color: var(--cv-ink);
+  user-select: none;
+
+  & [data-cv-drag-copy] {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: 8px;
+    padding: 7px 10px 7px 4px;
+    border-radius: 13px;
+    text-align: left;
+    cursor: grab;
+    -webkit-user-drag: element;
+    &:hover {background:var(--cv-hover)}
+    &:active {cursor:grabbing}
+    &:focus-visible {outline:2px solid var(--cv-accent)}
+    & * {pointer-events:none}
+    & > svg {flex:none}
+    & > svg:first-child, & > svg:last-child {color:var(--cv-muted)}
+    & img {width:38px;height:38px;object-fit:cover;border-radius:9px}
+    & span {min-width:0;max-width:200px}
+    & bdi, & small {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    & bdi {font-size:14px;font-weight:610}
+    & small {font-size:12px;color:var(--cv-muted)}
+  }
+}
+.cv-stage:is([data-cv-hand],[data-cv-peek]) .cv-held-file {visibility:hidden}
 
 .cv-peek-label {
   position: absolute;

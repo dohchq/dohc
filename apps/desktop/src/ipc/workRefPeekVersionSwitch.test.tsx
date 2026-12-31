@@ -184,6 +184,10 @@ async function createRealHostHarness() {
     },
     shell: { openPath: async () => "" },
     markedCopies: {} as never,
+    beginFileDrag: () => {
+      throw new Error("Unexpected drag");
+    },
+    resolveReference: async () => null,
     withRendererWorkspaceOperation: async (_sender, _wsId, _msg, work) =>
       await work({
         workspace,
