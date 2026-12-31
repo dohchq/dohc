@@ -84,19 +84,26 @@ function protectInline(text: string, protectedText: Uint8Array) {
 
   // Scan prefixes separately. A URL inside [Map](https://a.test) must
   // neither swallow a following ,slack:// link nor hide adjacent prose.
-  const url = /(?<![\w+.-])(?:[a-z][\w+.-]*:\/\/|www\.|mailto:)/gi;
+  const url = /(?<![\w+.-])[\d_.+-]*(?:[a-z][\w+.-]*:\/\/|www\.|mailto:)/gi;
   const tail = /[^\s<>"`]+/y;
   for (const { 0: prefix, index: at } of text.matchAll(url)) {
     if (protectedText[at] === excluded) continue;
     tail.lastIndex = at + prefix.length;
     if (tail.test(text)) protectedText.fill(excluded, at, tail.lastIndex);
   }
-  // Keep Unicode letters and combining marks in file coordinates. Require
-  // a dotted domain so the time in "Doors@4 PM" remains ordinary prose.
-  const email =
-    /(?<![\p{L}\p{M}\p{N}_+.-])[\p{L}\p{M}\p{N}_+.-]+@[\p{L}\p{M}\p{N}_-]+(?:\.[\p{L}\p{M}\p{N}_-]+)+/gu;
-  for (const match of text.matchAll(email))
-    protectedText.fill(excluded, match.index, match.index + match[0].length);
+  // Walk each possible mailbox once, including punctuation in the local
+  // part and escaped quotes inside a quoted name. Work in file coordinates
+  // so IDN conversion cannot move an edit. Require a dotted domain or an
+  // address literal so "Doors@4 PM" remains ordinary prose.
+  const mailbox = /(?<!\\)"(?:[^"\\\r\n]|\\[^\r\n])*"(?=@)|[^\s()<>[\]:;@\\,"]+/gu;
+  const domain =
+    /(?:\[[^\]\s[]+\]|[\p{L}\p{M}\p{N}_·・\p{Join_Control}-]+(?:[.。．｡][\p{L}\p{M}\p{N}_·・\p{Join_Control}-]+)+)/uy;
+  for (const match of text.matchAll(mailbox)) {
+    const at = match.index + match[0].length;
+    if (text[at] !== "@") continue;
+    domain.lastIndex = at + 1;
+    if (domain.test(text)) protectedText.fill(excluded, match.index, domain.lastIndex);
+  }
 
   const delimiters = /\\[\s\S]|\$\$?|\r?\n[ \t]*\r?\n/g;
   for (const { 0: token, index: at } of text.matchAll(delimiters)) {

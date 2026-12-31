@@ -86,6 +86,17 @@ it("finds prose on both sides of prices, links and math without editing their co
 it("leaves international addresses and adjacent URL queries out of corrections", () => {
   for (const contact of [
     "Email Pier@café.test",
+    ...Array.from("!#$%&'*+-/=?^_`{|}~.", (sign) => "Email Pier" + sign + "Co@café.test"),
+    'Email "Pier Co"@café.test',
+    'Email "Pier \\"Co\\""@café.test',
+    "Email Pier@col·legi.cat",
+    "Email Pier@例子。测试",
+    "Email Pier@東京・店.例子",
+    "Email Pier@cafe\u200dshop.test",
+    "Email Pier@[127.0.0.1]",
+    "Email Pier@[IPv6:2001:db8::1]",
+    "Email Pier🛟@café.test",
+    "2-slack://open?q=Pier",
     "Email Pier@cafe\u0301.test",
     "Email 港+Pier@例子.测试",
     "Email café+Pier@港.例子",
