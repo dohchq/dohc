@@ -51,3 +51,18 @@ Drop the reply onto the original canvas or choose **+ → Import files**. Select
 To keep the picture you made in dohc, open **Compare** on the private local canvas, line up both sides and choose **Copy image**. Paste onto the canvas or into another app. The PNG preserves the split, side-by-side view or difference you see, up to 2,048 pixels on its long edge. Animated pictures use their first frame.
 
 For a reply in pictures, try [Meet me halfway](../../examples/halfway/README.md). Each person adds one half of a photograph and the finished postcard comes back as a PNG.
+
+## Come back next week
+
+Suppose you keep a prep note, a stock list and a Room on the same canvas. You want to keep last Saturday’s decisions and start this Saturday with fresh notes and the same stock.
+
+On a private local canvas in Main, open the **dohc** menu and choose **Next round…**. You can also right-click the current canvas tab. Name the new canvas and review each widget before choosing **Create canvas**.
+
+- **Headings & open tasks** starts a separate Markdown note with the outline and unfinished tasks. Check the preview. It uses plain labels, leaves out link destinations and skips other prose.
+- **Repeat checklist** reopens completed tasks too. **Blank note** starts with an empty file.
+- **Keep linked** shows the original in both places. Editing stock on either canvas updates the same list. Apps start paused.
+- **Leave out** keeps the widget on the old canvas only.
+
+The new Room starts empty. Browser widgets and private threads stay behind. If a source changes while you review, refresh the preview and check it again. To keep every note linked, use **Duplicate layout** instead.
+
+If dohc stops between notes, choose **Recover partial canvas** in the **dohc** menu. It opens the finished widgets. Check **Files** for any other notes that made it to disk. Your earlier canvas is still there.

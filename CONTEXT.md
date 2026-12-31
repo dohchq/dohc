@@ -23,6 +23,7 @@ Use these names on the desktop canvas. The [workspace terms](#workspace-and-serv
 | **List** | A named set of records, such as Requests. Show the person's list name. Keep Collection setup out of the canvas. |
 | **Add to canvas** | Put one record from a list on a canvas you own. It stays linked to that record. Removing the widget leaves the record in the list. Record widgets stay out of canvas invitations. |
 | **New private canvas** | Shift-click widget titles to start a canvas with the selected work and a fresh Room. Edits to linked work show up in both places. Access stays the same. |
+| **Next round** | Start a private local canvas with the same widget positions and an empty Room. Choose which notes start fresh, which tasks to repeat and which sources stay linked. |
 | **Table / Board / Calendar** | Views of the same records. Choose **… → View as** on the widget. Board needs a grouping field and Calendar needs a date field. |
 | **Share a canvas** | Give a named person a canvas at View, Comment or Edit. They get its files, the lists the owner includes, and its Room with its history. A canvas shared by link gives its files only. Placing a widget shares nothing. |
 | **Settle / Reopen** | Put a canvas away or bring it back with its layout and Room. Settling leaves saved work and permissions intact. |
