@@ -1415,7 +1415,6 @@ function CanvasStageInner(props: Props) {
     if (
       event.defaultPrevented ||
       event.isComposing ||
-      expandedId ||
       !active() ||
       isTypingAhead() ||
       event.altKey ||
@@ -1426,18 +1425,13 @@ function CanvasStageInner(props: Props) {
     const grip = target instanceof HTMLElement && target.matches(".cv-grip");
     const paper = target === document.body || target === window || target === stage.current;
     if (!paper && !grip && !canvasHears(target)) return;
-    const selects = !!props.onMove && !props.ink?.active;
-    if (snapsFreely(event) && !event.shiftKey && event.key.toLowerCase() === "a" && selects) {
-      setPicked(new Set(placements.filter((p) => movable(p.id)).map((p) => p.id)));
-      if (!grip) stage.current?.focus({ preventScroll: true });
-      return event.preventDefault();
-    }
-    if (event.ctrlKey || event.metaKey) return;
     // An empty desk has no widgets to peek at. Give even "z" to the new note.
     // Buttons, editors, drawing mode and commands keep their keyboard behavior.
     if (
       props.onFirstLetter &&
       paper &&
+      !event.ctrlKey &&
+      !event.metaKey &&
       !document.hidden &&
       !isComposingKey(event) &&
       !placements.length &&
@@ -1452,6 +1446,14 @@ function CanvasStageInner(props: Props) {
       props.onFirstLetter(event.key);
       return;
     }
+    if (expandedId) return;
+    const selects = !!props.onMove && !props.ink?.active;
+    if (snapsFreely(event) && !event.shiftKey && event.key.toLowerCase() === "a" && selects) {
+      setPicked(new Set(placements.filter((p) => movable(p.id)).map((p) => p.id)));
+      if (!grip) stage.current?.focus({ preventScroll: true });
+      return event.preventDefault();
+    }
+    if (event.ctrlKey || event.metaKey) return;
     if (event.key === "Delete" || event.key === "Backspace") {
       const ids = selection.map((p) => p.id);
       if (!ids.length || !props.onRemove) {

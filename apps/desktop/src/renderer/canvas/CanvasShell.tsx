@@ -1406,12 +1406,6 @@ function Desk({
       ? saved.id
       : null;
   }
-  // Keep a remembered thread for the lookup, but let empty local paper take focus
-  // and hold the first words. A returning thread expands and cancels those words.
-  const expandedOnCanvas =
-    expanded && !current?.layout.cards.length && !localThreads?.length && opensDirectly(current)
-      ? null
-      : expanded;
   // Settling or deleting a tab can land on a canvas without going through selectTab.
   useLayoutEffect(() => {
     if (id) expandedTabs.current.delete(id);
@@ -2385,7 +2379,12 @@ function Desk({
   useLayoutEffect(() => {
     const canvas = focusBlank.current;
     focusBlank.current = null;
-    if (!canvas || canvas !== id || expandedOnCanvas || current?.layout.cards.length) return;
+    if (!canvas || canvas !== id || current?.layout.cards.length) return;
+    if (
+      expanded &&
+      (!expanded.startsWith("thread:") || localThreads?.length || !opensDirectly(current))
+    )
+      return;
     if (!hasBlockingModal()) stage.current?.focusStage();
   });
   function openCanvas(canvas: string, resume: string | null = null) {
@@ -4059,7 +4058,7 @@ function Desk({
             wheelZoom={prefs.wheelZoom}
             activeId={visible ? active : null}
             offerHistory={visible && sheet === "history" ? offerHistory : undefined}
-            expandedId={visible ? expandedOnCanvas : null}
+            expandedId={visible ? expanded : null}
             drawingHere={visible && drawing === canvas}
             drawHere={drawHere}
             inkHere={inkHere}
@@ -5254,23 +5253,20 @@ const CanvasLayer = memo(function CanvasLayer({
   const [story, setStory] = useState<{ paths: string[]; endings: boolean; epoch?: number }>();
   const tool = opened?.tool;
   const paperHere =
-    visible &&
-    drawHere &&
-    isMain(versionId) &&
-    !openVersion &&
-    !expandedId &&
-    !drawingHere &&
-    !pendingPlanMatches;
-  const toolsHere = paperHere && !loading;
+    visible && drawHere && isMain(versionId) && !openVersion && !drawingHere && !pendingPlanMatches;
+  const toolsHere = paperHere && !expandedId && !loading;
+  // While a remembered thread is loading, hold keystrokes but leave the
+  // stage expanded. Paste, drops and double-click must not create files.
   const blankPaper =
     paperHere &&
+    (!expandedId || expandedId.startsWith("thread:")) &&
     !typingPaused &&
     !sheetOpenHere &&
     canAsk &&
     !inkHere &&
     !threadsError &&
     !placements.length;
-  const canType = blankPaper && !loading && !threadsPending;
+  const canType = blankPaper && !expandedId && !loading && !threadsPending;
   const offerStory = canType && canLinkInRoom(record.channel);
   // An optional shortcut through the five files we just placed. Leave no
   // marker or lesson state behind in the canvas or in the files.
