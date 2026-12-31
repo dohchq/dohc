@@ -259,7 +259,7 @@
     }
     /* Keep these in the tab order while focus moves between controls. */
     & > .cv-needs-badge,& .cv-btn[aria-current] + .cv-needs-badge {pointer-events:auto}
-    & :is(.cv-btn:not([aria-current]),.cv-new,.cv-all:not(:has(~ .cv-needs-badge)),.cv-btn:not([aria-current]) + .cv-needs-badge) {opacity:0;pointer-events:none}
+    & :is(.cv-btn:not([aria-current]),.cv-new,.cv-all:not(:has(~ .cv-needs-badge)),[data-cv-tab]:not([aria-current]) + .cv-needs-badge) {opacity:0;pointer-events:none}
   }
   & .cv-strip:is(:hover,:has(:focus-visible,[aria-expanded=true],[data-cv-held])) .cv-more-tabs {opacity:0}
   /* Only the Focus toggle shows, as its own pill. The zoom keeps its space,
