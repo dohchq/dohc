@@ -859,6 +859,17 @@ ${assembled}
           page.route === "/docs" && first?.type === "link" && first.href === "/#demo";
         return `${exercise ? tripExercise() : ""}<p>${this.parser.parseInline(tokens)}</p>\n`;
       },
+      // GitHub writes its notes and warnings as a [!WARNING] line at the start of a quote.
+      blockquote({ tokens }) {
+        const text = this.parser
+          .parse(tokens)
+          .replace(
+            /^<p>\[!([A-Z])([A-Z]+)\]\s+/,
+            (_, first: string, rest: string) =>
+              `<p><strong>${first}${rest.toLowerCase()}:</strong> `,
+          );
+        return `<blockquote>${text}</blockquote>\n`;
+      },
       code({ text, lang }) {
         const language = (lang ?? "").trim().split(/\s+/)[0] ?? "";
         const label =
