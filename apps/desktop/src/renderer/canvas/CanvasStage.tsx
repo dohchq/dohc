@@ -79,6 +79,7 @@ import { canCompareImages } from "./canvasImageCompareModel";
 import { inCanvasOrder } from "./canvasPlayModel";
 import { isTypingAhead } from "./typeAhead";
 import { WidgetFrame } from "./WidgetSettings";
+import { DragFileCopy, fileDragTarget, heldPlacement, type HeldFile } from "./DragFileCopy";
 import type { MenuEntry, MenuItem } from "../ui/Menu";
 import { NameLine } from "../ui/NameLine";
 import { CanvasInk, InkFailed, type InkProps } from "./CanvasInkLayer";
@@ -431,6 +432,14 @@ function CanvasStageInner(props: Props) {
   const passage = useRef<PassageDrag | null>(null);
   const [copy, setCopy] = useState<PassageCopy>();
   const ctx = props.passageContext;
+  const [fileAtHand, setFileAtHand] = useState<HeldFile>();
+  const heldCard = fileAtHand && heldPlacement(fileAtHand, ctx, byId.get(fileAtHand.input.cardId));
+  if (fileAtHand && !heldCard) setFileAtHand(undefined);
+  function releaseFile() {
+    if (document.activeElement?.closest(".cv-held-file"))
+      stage.current?.focus({ preventScroll: true });
+    setFileAtHand(undefined);
+  }
   if (copy && (!ctx || ctx.versionEpoch !== copy.epoch || !stillHere(copy.note, placements)))
     setCopy(undefined);
   useLayoutEffect(() => {
@@ -1190,6 +1199,7 @@ function CanvasStageInner(props: Props) {
     if (gesture.current) finish();
     else if (expandedId) props.onExpand(expandedId);
     else if (selection.length) setPicked(NONE);
+    else if (fileAtHand) releaseFile();
     else return false;
     return true;
   }
@@ -1198,7 +1208,7 @@ function CanvasStageInner(props: Props) {
     paperClick.current = null;
     const target = event.target as Element;
     if (!event.currentTarget.contains(target) || gesture.current || !active()) return;
-    if (target.closest(".cv-selection, .cv-question-edges")) return;
+    if (target.closest(".cv-selection, .cv-question-edges, .cv-held-file")) return;
     if (!target.closest('.cv-ink-tools, [role="menu"]')) halt();
     if (target.closest(".cv-ink-tools") || (!hand && target.closest(".cv-draw"))) return;
     const card = target.closest<HTMLElement>(".cv-card");
@@ -1467,13 +1477,13 @@ function CanvasStageInner(props: Props) {
       event.key !== "Escape" ||
       !canvasHears(event.target) ||
       (event.target as Element).matches("[aria-expanded=true]") ||
-      !selection.length ||
+      (!selection.length && !fileAtHand) ||
       !active()
     )
       return;
     // Leaving a peek keeps the selection.
     if (gesture.current || expandedId || peek.shown()) return;
-    setPicked(NONE);
+    escape();
     event.preventDefault();
   });
 
@@ -1561,6 +1571,12 @@ function CanvasStageInner(props: Props) {
       }
     }
     if (event.key === "Escape") {
+      if (target.closest(".cv-held-file")) {
+        releaseFile();
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (target.closest(".cv-selection")) stage.current?.focus({ preventScroll: true });
       if (escape()) {
         event.preventDefault();
@@ -1801,6 +1817,20 @@ function CanvasStageInner(props: Props) {
         </Suspense>
       )}
       <div className="cv-peek-label cv-glass" ref={peekLabel} aria-hidden />
+      {fileAtHand && heldCard && ctx && (
+        <DragFileCopy
+          ctx={ctx}
+          input={fileAtHand.input}
+          onRelease={releaseFile}
+          onClick={() => {
+            setFileAtHand(undefined);
+            head(heldCard.id)
+              ?.querySelector<HTMLElement>(".cv-grip")
+              ?.focus({ preventScroll: true });
+            glideTo(fitCamera(rect(), [heldCard], 1, props.tabs));
+          }}
+        />
+      )}
       {(props.onTidy || props.onNewCanvas || (props.onAskInRoom && selection.some(roomLink))) &&
         selection.length > 0 &&
         !gestureKind && (
@@ -1839,6 +1869,7 @@ function CanvasStageInner(props: Props) {
       <div className="cv-plane" ref={plane}>
         {contents.map(({ p, body, title }) => {
           const expanded = expandedId === p.id;
+          const dragFile = fileDragTarget(ctx, p);
           const b = p.bounds;
           const actions: MenuEntry[] = [];
           if (props.onTryNote && canTakeNotes([p]))
@@ -1995,6 +2026,20 @@ function CanvasStageInner(props: Props) {
                         {title}
                       </div>
                     </div>
+                    {ctx && dragFile && (
+                      <DragFileCopy
+                        ctx={ctx}
+                        input={dragFile}
+                        held={heldCard === p}
+                        onClick={() => {
+                          setFileAtHand(
+                            heldCard === p
+                              ? undefined
+                              : { input: dragFile, epoch: ctx.versionEpoch },
+                          );
+                        }}
+                      />
+                    )}
                   </>
                 }
                 onRestore={expanded ? () => props.onExpand(p.id) : undefined}

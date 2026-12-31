@@ -66,6 +66,7 @@ export const OPERATION_TABLE_CHANNELS = {
   dismissShareSkips: "desktop:dismiss-share-skips",
   dismissStopAndRestore: "desktop:dismiss-stop-and-restore",
   downloadUpdate: "desktop:download-update",
+  dragCanvasFile: "desktop:drag-canvas-file",
   drawingRead: "desktop:drawing-read",
   endSharedViewWait: "desktop:end-shared-view-wait",
   exportDocumentFile: "desktop:export-document-file",

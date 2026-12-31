@@ -44,6 +44,7 @@ import { UpdateStateEvent } from "@dohc/workspace-contracts/desktop-update";
 import { CHANNELS } from "./ipc/channels";
 import { dispatchEditHistory } from "./editHistoryDispatch";
 import { operationTablesBridge } from "./ipc/operationTableChannels";
+import { canvasDragGesture } from "./window/canvasDragGesture";
 import { windowEventBridge } from "./ipc/windowEventTable";
 import type { z } from "zod";
 
@@ -109,9 +110,16 @@ ipcRenderer.on(CHANNELS.editHistory, (_event, raw: unknown) => {
 // reject IPC that the outgoing document queued while renderer reload cleanup
 // was draining on the same WebContents object.
 const rendererDocumentId = crypto.randomUUID();
+const operations = operationTablesBridge(invoke);
 const bridge: DohcDesktopBridge = {
   ...windowEventBridge(windowEvents, subscribe),
-  ...operationTablesBridge(invoke),
+  ...operations,
+  dragCanvasFile: canvasDragGesture(
+    document,
+    operations.dragCanvasFile,
+    (file) => webUtils.getPathForFile(file),
+    process.platform,
+  ),
   platform: process.platform,
   isAlpha: isAlphaBuildFromArgv(process.argv),
   ...machineProfileFromArgv(process.argv),

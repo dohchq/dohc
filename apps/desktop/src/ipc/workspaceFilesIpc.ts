@@ -13,6 +13,8 @@ import { validateUserReadPath } from "@dohc/workspace-core";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
+import type { WorkReferenceResolution } from "@dohc/workspace-engine-client/daemon";
+import { isCanvasDragFile } from "../canvasFileDrag";
 import type { OperationHandlers } from "./operationTable";
 import type { workspaceFileOperations } from "./workspaceFileOperations";
 import {
@@ -33,6 +35,13 @@ import {
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { writableLocalHome } from "../workspaces/shareWriteGate";
 import { roomSharing, type Room, type RoomWorkspace } from "../workspaces/room";
+import { readRoomLayout } from "../workspaces/roomLayout";
+import { assertExportPaths } from "../workspaces/exportPaths";
+import { stageDragCopy } from "../workspaces/openedCopy";
+import {
+  policyAdmitsNewPath,
+  readWorkspaceEnginePolicy,
+} from "../workspaces/workspaceEnginePolicyFile";
 import { shareMountRegistryIsPresent, storedShareMounts } from "../workspaces/shareViewFilesTarget";
 import { refuseImportIntoShareProjection } from "../workspaces/shareMounts";
 import {
@@ -103,6 +112,11 @@ export function createWorkspaceFilesIpc<
   shell: { openPath(path: string): Promise<string> };
   // Where and how a file from another person becomes the copy the OS opens.
   markedCopies: MarkedCopies;
+  beginFileDrag(event: Event): { pressed(): boolean; start(file: string): boolean };
+  resolveReference(
+    workspace: Workspace,
+    reference: string,
+  ): Promise<WorkReferenceResolution | null>;
   withRendererWorkspaceOperation<Result>(
     sender: Sender,
     workspaceId: string,
@@ -189,25 +203,18 @@ export function createWorkspaceFilesIpc<
   } = dependencies;
   const previews = documentPreviews<Sender>();
   const fileTokens = createFileTokens();
-  async function checkExportPaths(workspace: Workspace, paths: string[], picture = false) {
-    const visibility = await readWorkspaceListingVisibility(workspace);
-    if (visibility.status !== "ready")
-      throw new Error("Check this home’s visibility rules before exporting.");
-    const classify = prepareVisibilityPolicy(visibility.rules, visibility.ignoresCase);
-    for (const path of paths) {
-      const policy = classify(path);
-      if (
-        isSharedWithMePath(path) ||
-        classifyEngineFilePathForRead(path, process.platform).kind !== "tracked" ||
-        policy.visibility !== "visible" ||
-        policy.export !== "included"
-      )
-        throw new Error(
-          picture
-            ? "Choose a visible picture this home allows you to export."
-            : "A file can no longer be exported. Review the selection and try again.",
-        );
-    }
+  function privateRoom(workspace: Workspace, room: Room) {
+    const home = dependencies.roomHome?.(workspace.workspaceId);
+    return home && !home.remote && !home.pausedRemote && roomSharing(home, room) === "private";
+  }
+  async function checkDragExport(workspace: Workspace, path: string) {
+    const policy = await readWorkspaceEnginePolicy(workspace.rootPath);
+    if (policy.errors.length || !policyAdmitsNewPath(policy, path))
+      throw new Error("Check this home’s file rules before exporting.");
+    assertExportPaths(
+      { status: "ready", rules: policy.visibilityPolicy ?? [], ignoresCase: policy.ignoresCase },
+      [path],
+    );
   }
   // Native dialogs cannot be driven by Playwright, so every dialog-backed IPC
   // gets one seam of the same shape: a DOHC_TEST_* env var holding a JSON array
@@ -540,19 +547,11 @@ export function createWorkspaceFilesIpc<
               if (versionId !== "main") throw new Error("Open Main to export a playable copy.");
               const room = await exportRoom(workspace, playable.channelId);
               operation.assertCurrent();
-              await checkExportPaths(workspace, playable.paths);
+              assertExportPaths(await readWorkspaceListingVisibility(workspace), playable.paths);
               return room;
             });
             operation.assertCurrent();
-            const home = roomHome(workspace.workspaceId);
-            if (
-              !room ||
-              room.folder !== playable.folder ||
-              !home ||
-              home.remote ||
-              home.pausedRemote ||
-              roomSharing(home, room) !== "private"
-            )
+            if (!room || room.folder !== playable.folder || !privateRoom(workspace, room))
               throw new Error(
                 "Couldn’t confirm this canvas is still private. Review the copy again.",
               );
@@ -570,6 +569,88 @@ export function createWorkspaceFilesIpc<
           return { path: target };
         },
       );
+    },
+    dragCanvasFile: async (input, { event, operation }) => {
+      const drag = dependencies.beginFileDrag(event);
+      const { workspace } = operation;
+      const { exportRoom, resolveReference, readOwnedWorkspaceAssetFor } = dependencies;
+      const unavailable = "Drag a file from a private local canvas on Main.";
+      if (
+        !writableLocalHome(workspace) ||
+        workspace.mode !== "local-first" ||
+        workspace.joinedCopy ||
+        workspace.joinBootstrapPending ||
+        ("readOnly" in workspace && workspace.readOnly) ||
+        !exportRoom ||
+        !withVersionLock ||
+        !isCanvasDragFile(input.path)
+      )
+        throw new Error(unavailable);
+      const pending: { copy?: Awaited<ReturnType<typeof stageDragCopy>> } = {};
+      try {
+        const room = await withVersionLock(workspace, async (versionId) => {
+          if (versionId !== "main") throw new Error(unavailable);
+          if (!drag.pressed()) return;
+          const room = await exportRoom(workspace, input.channelId);
+          if (!room || !privateRoom(workspace, room)) throw new Error(unavailable);
+          const checkPlacement = async () => {
+            const saved = await readRoomLayout(workspace.rootPath, room.folder, room.wireId);
+            if (
+              !saved ||
+              saved.notUtf8 ||
+              saved.layout.deleted ||
+              !saved.layout.cards.some(
+                (c) => c.id === input.cardId && c.reference === input.reference,
+              )
+            )
+              throw new Error("This widget changed. Check the canvas and drag again.");
+          };
+          await checkPlacement();
+          const found = await resolveReference(workspace, input.reference);
+          if (
+            found?.status !== "found" ||
+            found.state !== "live" ||
+            found.reference !== input.reference ||
+            found.target.kind !== "file" ||
+            found.target.versionId !== "main" ||
+            (input.expectedObjectId !== undefined &&
+              input.expectedObjectId !== found.target.objectId) ||
+            found.path !== input.path
+          )
+            throw new Error("This file moved or changed. Check the canvas and drag again.");
+          const path = found.path;
+          await checkDragExport(workspace, path);
+          const source = await externalOpen(workspace, path);
+          if (source.readOnlyCopy) throw new Error(unavailable);
+          operation.assertCurrent();
+          if (!drag.pressed()) return;
+          const { bytes } = await readOwnedWorkspaceAssetFor(
+            workspace,
+            path,
+            found.target.objectId,
+            "exact-local",
+          );
+          operation.assertCurrent();
+          if (!drag.pressed()) return;
+          pending.copy = await stageDragCopy(markedCopies.folder, path, bytes);
+          if (!drag.pressed()) return;
+          // A received workspace can appear under this home during the read.
+          // Check the same real path again without reopening the original.
+          const [origin] = await Promise.all([
+            fileOrigin(workspace, listWorkspaces(), source.realTarget),
+            checkPlacement(),
+            checkDragExport(workspace, path),
+          ]);
+          if (origin !== "own") throw new Error(unavailable);
+          return room;
+        });
+        operation.assertCurrent();
+        if (!room) return;
+        if (!pending.copy || !privateRoom(workspace, room)) throw new Error(unavailable);
+        if (drag.start(pending.copy.file)) delete pending.copy;
+      } finally {
+        await pending.copy?.discard();
+      }
     },
     importWorkspaceFiles: async (input, { event }) => {
       const importInto = async (
@@ -756,7 +837,7 @@ export function createWorkspaceFilesIpc<
             throw new Error("Open a private local home on Main to export pictures.");
           return withVersionLock(workspace, async (versionId) => {
             if (versionId !== "main") throw new Error("Open Main to export pictures.");
-            await checkExportPaths(workspace, [path], true);
+            assertExportPaths(await readWorkspaceListingVisibility(workspace), [path], true);
             operation.assertCurrent();
             const read = await dependencies.readOwnedWorkspaceAssetFor(
               workspace,

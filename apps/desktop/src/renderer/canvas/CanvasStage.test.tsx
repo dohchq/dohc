@@ -55,6 +55,72 @@ const stageDefaults = {
   renderBody: () => null,
 } satisfies Omit<StageProps, "placements">;
 
+it("releases a file at the edge when its placement is replaced or leaves the private canvas", () => {
+  const ctx = {
+    channel: { id: "original" },
+    workspaceId: "home",
+    directOpen: true,
+    versionEpoch: 1,
+  } as NonNullable<StageProps["passageContext"]>;
+  const file: Placement = {
+    id: "bill",
+    reference: "A".repeat(43),
+    source: { kind: "file", path: "Bill.pdf" },
+    z: 1,
+    bounds: stock,
+  };
+  const show = (card: Placement, context?: StageProps["passageContext"]) => (
+    <CanvasStage {...stageDefaults} placements={[card]} passageContext={context} />
+  );
+  const { rerender } = render(show(file));
+  const handle = () => screen.queryByRole("button", { name: "Drag a copy of Bill.pdf" });
+  const held = () => screen.queryByRole("group", { name: "File at hand" });
+  expect(handle()).toBeNull();
+  rerender(show(file, ctx));
+  fireEvent.click(handle()!);
+  expect(held()).toBeTruthy();
+  rerender(show({ ...file, reference: "B".repeat(43) }, ctx));
+  expect(held()).toBeNull();
+  fireEvent.click(handle()!);
+  rerender(show(file));
+  expect(held()).toBeNull();
+  expect(handle()).toBeNull();
+  rerender(show(file, ctx));
+  expect(held()).toBeNull();
+});
+
+it("keeps the edge preview on the chosen object and releases it if that path changes hands", () => {
+  const ctx = {
+    channel: { id: "original" },
+    workspaceId: "home",
+    directOpen: true,
+    revision: 4,
+  } as NonNullable<StageProps["passageContext"]>;
+  const show = (expectedObjectId: string) => (
+    <CanvasStage
+      {...stageDefaults}
+      passageContext={ctx}
+      placements={[
+        {
+          id: "picture",
+          reference: "A".repeat(43),
+          source: { kind: "file", path: "Dawn.png", expectedObjectId },
+          z: 1,
+          bounds: stock,
+        },
+      ]}
+    />
+  );
+  const { rerender } = render(show("my&photo"));
+  fireEvent.click(screen.getByRole("button", { name: "Drag a copy of Dawn.png" }));
+  const held = screen.getByRole("group", { name: "File at hand" });
+  const url = new URL(held.querySelector("img")!.src);
+  expect(url.searchParams.get("objectId")).toBe("my&photo");
+  expect(url.searchParams.get("v")).toBe("4");
+  rerender(show("replacement"));
+  expect(held.isConnected).toBe(false);
+});
+
 function setup(wheelZoom = true, zoom = initial.zoom) {
   const ref = createRef<CanvasStageHandle>();
   const camera = { current: { ...initial, zoom } };

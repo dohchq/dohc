@@ -945,6 +945,92 @@ const press = async (key: string, more: KeyboardEventInit = {}) => {
   await act(async () => void (await vi.advanceTimersByTimeAsync(300)));
 };
 
+it("refreshes Home map on in-place List and visibility changes with unchanged file paths", async () => {
+  const home = await openHome([card], undefined, undefined, LOCAL);
+  const open = {
+    to: "data",
+    datasetPath: "orders/dataset.json",
+    datasetId: "orders",
+    tableId: "items",
+  };
+  let name = "Orders";
+  home.named.describeWorkReferences = async () => ({
+    links: [{ reference, open: name ? open : null }],
+  });
+  home.named.dataset = async () => ({
+    kind: "list",
+    nextCursor: null,
+    datasets: [
+      {
+        ...open,
+        tables: [{ tableId: "items", name, fields: [] }],
+        operations: [{ tableId: "items", kind: "read", readOnly: true, fieldIds: [] }],
+      },
+    ],
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Home map" }));
+  await screen.findByRole("button", { name: "Trace Orders on 3 canvases" });
+  const map = within(screen.getByRole("dialog", { name: "Home map" }));
+  const saved = (path: string) =>
+    home.after(() =>
+      home.notifyRenderer({ workspaceId: HOME.workspaceId, paths: [path], pathSetChanged: false }),
+    );
+  name = "Deliveries";
+  await saved(open.datasetPath);
+  expect(map.getByRole("button", { name: "Trace Deliveries on 3 canvases" })).toBeTruthy();
+  name = "";
+  await saved(".dohc/visibility.toml");
+  expect(map.queryByRole("button", { name: /^Trace/ })).toBeNull();
+});
+
+it("retires a Home map connection when capture catches up to an external move", async () => {
+  const home = await openHome([card], undefined, undefined, LOCAL);
+  const path = "Lanterns.md";
+  let captured = false;
+  home.named.describeWorkReferences = async () => ({
+    links: [{ reference, open: captured ? null : { to: "file", path } }],
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Home map" }));
+  const route = { name: "Trace Lanterns on 3 canvases" };
+  await screen.findByRole("button", route);
+  const changed = (pathSetChanged: boolean) =>
+    home.after(() =>
+      home.notifyRenderer({ workspaceId: HOME.workspaceId, paths: [path], pathSetChanged }),
+    );
+  await changed(true);
+  expect(screen.getByRole("button", route)).toBeTruthy();
+  captured = true;
+  await changed(false);
+  expect(screen.queryByRole("button", route)).toBeNull();
+});
+
+it("opens Home map from inside a widget or with every canvas settled, only in local Main", async () => {
+  const home = await openHome([card], undefined, undefined, LOCAL);
+  const shortcut = () => press("M", { code: "KeyM", ctrlKey: true, shiftKey: true });
+  const field = document
+    .querySelector("[data-current-canvas] .cv-card")!
+    .appendChild(document.createElement("input"));
+  field.addEventListener("keydown", (event) => event.stopPropagation());
+  act(() => field.focus());
+  await shortcut();
+  const map = () => screen.queryByRole("dialog", { name: "Home map" });
+  expect(map()).toBeTruthy();
+  field.remove();
+  await press("Escape");
+  for (const name of ["Fair", "Shop", "Notes"]) await settleCanvas(name);
+  expect(shownCanvas()).toBeUndefined();
+  await shortcut();
+  expect(map()).toBeTruthy();
+  await home.changeVersion("v1");
+  await shortcut();
+  expect(map()).toBeNull();
+  await home.changeVersion("main");
+  await home.showWorkspace(HOME);
+  await shortcut();
+  expect(map()).toBeNull();
+  expect(screen.queryByRole("button", { name: "Home map" })).toBeNull();
+});
+
 it("keeps the expanded widget per tab until the person returns to the canvas", async () => {
   const other = { ...card, id: "00000000-0000-4000-8000-000000000002", reference: "b".repeat(43) };
   const home = await openHome([card, other]);
@@ -1900,6 +1986,100 @@ async function refusedNote(versionName?: string) {
 
 const cardsOf = ({ folders, texts }: Awaited<ReturnType<typeof openHome>>) =>
   JSON.parse(texts.get(`${folders[2]}/canvas.dohc.json`)!).cards as Card[];
+
+it("keeps the picture wall out of a connected home when its account settles", async () => {
+  const home = await openHome([card], undefined, undefined, HOME);
+  home.texts.set("Bay/First.jpg", "first");
+  home.texts.set("Bay/Second.jpg", "second");
+  home.known.set(card.reference, "Bay/First.jpg");
+  home.named.cloudStatus = async () => ({ settled: true, sessionKey: "owner" });
+  await home.after(() =>
+    home.notifyRenderer({
+      workspaceId: "home",
+      paths: ["Bay/First.jpg", "Bay/Second.jpg"],
+      pathSetChanged: true,
+    }),
+  );
+  await home.restart();
+  fireEvent.click(
+    document.querySelector(
+      '[data-current-canvas] [data-cv-id="' + card.id + '"] [aria-label="Widget settings"]',
+    )!,
+  );
+  await screen.findByRole("menuitem", { name: "Show in File Explorer", hidden: true });
+  expect(screen.queryByRole("menuitem", { name: "Try another picture", hidden: true })).toBeNull();
+});
+
+it("keeps the picture wall as one undoable layout change with both originals intact", async () => {
+  const a = { ...card, sticky: true as const };
+  const b = {
+    ...card,
+    id: crypto.randomUUID(),
+    reference: "b".repeat(43),
+    bounds: { ...card.bounds, x: 450 },
+  };
+  const home = await openHome([a, b], undefined, undefined, LOCAL);
+  const originals = new Map([
+    ["Bay/First.jpg", "first"],
+    ["Bay/Second.jpg", "second"],
+    ["Bay/Seventh.jpg", "seventh"],
+  ]);
+  for (const [path, content] of originals) home.texts.set(path, content);
+  home.known.set(a.reference, "Bay/First.jpg").set(b.reference, "Bay/Second.jpg");
+  const candidate = "c".repeat(43);
+  home.held.reference = candidate;
+  home.named.fileTokens = async ({ paths }: { paths: string[] }) => ({
+    tokens: paths.map((path) => (path === "Bay/Seventh.jpg" ? "d" : "e").repeat(32)),
+  });
+  await home.after(() =>
+    home.notifyRenderer({
+      workspaceId: "home",
+      paths: [...originals.keys()],
+      pathSetChanged: true,
+    }),
+  );
+  const openSettings = () =>
+    fireEvent.click(
+      document.querySelector(
+        '[data-current-canvas] [data-cv-id="' + a.id + '"] [aria-label="Widget settings"]',
+      )!,
+    );
+  openSettings();
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Try another picture", hidden: true }),
+  );
+  const preview = await screen.findByAltText("Bay/Seventh.jpg");
+  const wall = screen.getByRole("dialog", { name: "Try another picture" });
+  for (const img of wall.querySelectorAll("[data-picture-place] img")) fireEvent.load(img);
+  fireEvent.load(preview);
+  fireEvent.keyDown(wall, { key: "ArrowDown" });
+  const keep = within(wall).getByRole("button", { name: "Keep change" });
+  const second = within(wall).getByRole("button", { name: "Try in place of Bay/Second.jpg" });
+  await waitFor(() => expect(second.querySelector("img[src]")).toBeTruthy());
+  expect(keep.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.load(second.querySelector("img")!);
+  fireEvent.keyDown(wall, { key: " " });
+  expect(preview.hidden).toBe(true);
+  fireEvent.keyUp(wall, { key: " " });
+  expect(home.writes).toHaveLength(0);
+  await waitFor(() => expect(keep.getAttribute("aria-disabled")).toBe("false"));
+  fireEvent.click(keep);
+  await waitFor(() => expect(cardsOf(home)).toEqual([a, { ...b, reference: candidate }]));
+  expect(home.known.get(candidate)).toBe("Bay/Seventh.jpg");
+  const notice = noticeOf("Changed the picture. Both files stayed in their folders.");
+  fireEvent.click(within(notice).getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(cardsOf(home)).toEqual([a, b]));
+  expect(home.writes.map((w) => w.relativePath)).toEqual([
+    home.folders[2] + "/canvas.dohc.json",
+    home.folders[2] + "/canvas.dohc.json",
+  ]);
+  for (const [path, content] of originals) expect(home.texts.get(path)).toBe(content);
+  home.held.shared = "room-2";
+  await home.restart();
+  openSettings();
+  await screen.findByRole("menuitem", { name: "Show in File Explorer", hidden: true });
+  expect(screen.queryByRole("menuitem", { name: "Try another picture", hidden: true })).toBeNull();
+});
 
 const page = (text: string) => ({
   editor: {

@@ -1,0 +1,202 @@
+.pw-wall {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  width: min(96vw, calc(100vw - 2rem));
+  height: max(400px, min(90vh, calc(100vh - var(--dohc-toast-room, 0px) - 4rem)));
+  overflow: hidden;
+  user-select: none;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+
+  & header, & header button, & .pw-current, & .pw-choices, & .pw-choices label,
+  & [role="status"], & [role="alert"] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  & header {
+    padding: 10px 14px 10px 20px;
+    border-bottom: 1px solid var(--dohc-line);
+  }
+  & button { flex: none; justify-content: center; }
+  & button:enabled:not([aria-disabled="true"]) { cursor: pointer; }
+  & button[aria-disabled="true"] { opacity: 0.55; }
+  & header button[aria-pressed="true"] {
+    color: var(--dohc-ink);
+    background: var(--dohc-selected);
+    border-color: var(--dohc-accent);
+  }
+  & .pw-heading { flex: 1; min-width: 0; }
+  & small { display: block; color: var(--dohc-muted); font-size: 12px; }
+  & .pw-paper {
+    container-type: size;
+    display: grid;
+    place-items: center;
+    flex: 1;
+    padding: clamp(12px, 3cqw, 36px);
+    background: var(--dohc-bg);
+  }
+  & .pw-board, & .pw-options button > span {
+    position: relative;
+    isolation: isolate;
+    overflow: clip;
+    overflow-clip-margin: 6px;
+  }
+  & .pw-options {
+    display: grid;
+    width: 100cqw;
+    height: 100cqh;
+    gap: clamp(6px, 1.5cqw, 18px);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-rows: 1fr;
+    &[data-count="2"], &[data-count="4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    &[data-count="1"] { grid-template-columns: 1fr; }
+    & button {
+      container-type: size;
+      position: relative;
+      display: grid;
+      place-items: center;
+      padding: 9px;
+      border: 1px solid var(--dohc-line);
+      border-radius: 8px;
+      &:hover { border-color: var(--dohc-ink); }
+    }
+    & img {
+      position: absolute;
+      max-width: none;
+      pointer-events: none;
+      object-fit: contain;
+      background: var(--dohc-panel);
+    }
+    & small {
+      position: absolute;
+      bottom: 3px;
+      right: 3px;
+      max-width: calc(100% - 6px);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      border-radius: 5px;
+      padding: 1px 5px;
+      color: var(--dohc-ink);
+      background: var(--dohc-bg);
+    }
+  }
+  & .pw-board button, & .pw-preview {
+    position: absolute;
+    overflow: hidden;
+    border-radius: 4px;
+    background: var(--dohc-panel);
+  }
+  & .pw-board button {
+    box-shadow: 0 2px 7px color-mix(in srgb, var(--dohc-ink) 12%, transparent);
+    touch-action: none;
+    &:hover { outline: 1px solid var(--dohc-muted); }
+  }
+  & .pw-board img {
+    object-fit: contain;
+    pointer-events: none;
+  }
+  & .pw-board button img { width: 100%; height: 100%; }
+  /* Outline the selected place without lifting its picture above another. */
+  & .pw-cursor {
+    position: absolute;
+    pointer-events: none;
+    border-radius: 4px;
+    outline: 2px solid var(--dohc-accent);
+    outline-offset: 3px;
+  }
+  & .pw-options .pw-cursor {
+    outline-width: 1px;
+    outline-offset: 1px;
+  }
+  &:focus-visible .pw-board .pw-cursor,
+  & .pw-board:has(button:focus-visible) .pw-cursor {
+    outline: 3px double var(--dohc-ink);
+    box-shadow: 0 0 0 6px var(--dohc-panel);
+  }
+  & .pw-strip button, & .pw-options button {
+    &[aria-pressed="true"] {
+      outline: 2px solid var(--dohc-accent);
+      outline-offset: 3px;
+    }
+    &:focus-visible {
+      outline: 3px double var(--dohc-ink);
+      outline-offset: 3px;
+    }
+  }
+  & .pw-current {
+    justify-content: center;
+    border-block: 1px solid var(--dohc-line);
+    min-height: 44px;
+    padding: 6px 12px;
+    color: var(--dohc-muted);
+    & > span:first-of-type { flex: none; }
+    & svg { flex-shrink: 0; }
+    & [role="status"] { min-width: 0; }
+    & [role="status"] > :is(span, strong) {
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      overflow: hidden;
+    }
+    & strong { color: var(--dohc-ink); }
+    & [role="alert"] { color: var(--dohc-danger); overflow-wrap: anywhere; }
+  }
+  & .pw-choices {
+    padding: 6px 14px 0;
+    & > span { white-space: nowrap; color: var(--dohc-muted); font-size: 12px; }
+    & label {
+      padding: 7px;
+      width: clamp(120px, 16cqw, 200px);
+      flex: none;
+      background: var(--dohc-bg);
+      color: var(--dohc-muted);
+      border: 1px solid var(--dohc-line);
+      border-radius: 8px;
+    }
+    & input { min-width: 0; width: 100%; color: var(--dohc-ink); }
+    & label:focus-within { outline: 2px solid var(--dohc-accent); }
+  }
+  & .pw-strip {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 8px;
+    overflow-x: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    min-height: 92px;
+    scroll-padding-inline: 9px;
+    & > button[aria-pressed] {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      width: 84px;
+      gap: 3px;
+      border-radius: 4px;
+      touch-action: pan-x;
+      cursor: grab;
+      &:active { cursor: grabbing; }
+      &:hover { background: var(--dohc-hover); }
+    }
+    & img { width: 100%; height: 54px; object-fit: contain; background: var(--dohc-bg); }
+    & button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
+  }
+  & p {
+    text-align: center;
+    text-wrap: balance;
+    padding: 4px 12px 12px;
+    color: var(--dohc-muted);
+    font-size: 12px;
+    & kbd { margin-left: 10px; color: var(--dohc-ink); font-family: inherit; font-weight: 600; }
+  }
+}
+
+@container (width < 660px) {
+  .pw-wall header { flex-wrap: wrap; padding: 8px 12px; }
+  .pw-wall .pw-heading { flex-basis: 100%; }
+  .pw-wall .pw-heading small { display: inline; margin-left: 8px; }
+  .pw-wall .pw-choices { gap: 4px; padding-inline: 8px; }
+  .pw-wall .pw-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
