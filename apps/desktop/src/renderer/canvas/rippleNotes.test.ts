@@ -90,6 +90,11 @@ it("leaves international addresses and adjacent URL queries out of corrections",
     'Email "Pier Co"@café.test',
     'Email "Pier \\"Co\\""@café.test',
     "Email Pier@col·legi.cat",
+    "Email Pier@ד״ר.test",
+    "Email Pier@א׳.test",
+    "Email Pier@͵α.test",
+    "Email Pier\\_Co@café.test",
+    "Email Pier+Main\\*Co@café.test",
     "Email Pier@例子。测试",
     "Email Pier@東京・店.例子",
     "Email Pier@cafe\u200dshop.test",
@@ -111,6 +116,14 @@ it("leaves international addresses and adjacent URL queries out of corrections",
   }
   const adjacent = "[Map](https://a.test),Pier";
   expect(prosePlaces(adjacent, "Pier")).toEqual([adjacent.indexOf("Pier")]);
+  for (const [text, phrase] of [
+    ["Doors at 4 PM—help@show.test.", "4 PM"],
+    ["Pier…help@show.test", "Pier"],
+    ["Email help@show.test。Pier opens at noon.", "Pier"],
+    ["Gate 4--https://show.test", "Gate 4"],
+    ["Doors@4.30 PM", "4.30 PM"],
+  ] as const)
+    expect.soft(prosePlaces(text, phrase), text).toEqual([text.indexOf(phrase)]);
 
   const text = "Email Pier@café.test. Meet at Pier.\n";
   const doc = markdownToYDoc(text, CURRENT_READING);

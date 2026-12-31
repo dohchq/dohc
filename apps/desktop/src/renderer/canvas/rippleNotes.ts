@@ -84,25 +84,44 @@ function protectInline(text: string, protectedText: Uint8Array) {
 
   // Scan prefixes separately. A URL inside [Map](https://a.test) must
   // neither swallow a following ,slack:// link nor hide adjacent prose.
-  const url = /(?<![\w+.-])[\d_.+-]*(?:[a-z][\w+.-]*:\/\/|www\.|mailto:)/gi;
+  const url = /(?<![\w+.-])([\d_.+-]*)(?:[a-z][\w+.-]*:\/\/|www\.|mailto:)/gi;
   const tail = /[^\s<>"`]+/y;
-  for (const { 0: prefix, index: at } of text.matchAll(url)) {
-    if (protectedText[at] === excluded) continue;
+  for (const { 0: prefix, 1: lead, index: at } of text.matchAll(url)) {
+    const start = at + lead!.length;
+    if (protectedText[start] === excluded) continue;
     tail.lastIndex = at + prefix.length;
-    if (tail.test(text)) protectedText.fill(excluded, at, tail.lastIndex);
+    if (tail.test(text)) protectedText.fill(excluded, start, tail.lastIndex);
   }
   // Walk each possible mailbox once, including punctuation in the local
   // part and escaped quotes inside a quoted name. Work in file coordinates
   // so IDN conversion cannot move an edit. Require a dotted domain or an
   // address literal so "Doors@4 PM" remains ordinary prose.
-  const mailbox = /(?<!\\)"(?:[^"\\\r\n]|\\[^\r\n])*"(?=@)|[^\s()<>[\]:;@\\,"]+/gu;
-  const domain =
-    /(?:\[[^\]\s[]+\]|[\p{L}\p{M}\p{N}_·・\p{Join_Control}-]+(?:[.。．｡][\p{L}\p{M}\p{N}_·・\p{Join_Control}-]+)+)/uy;
+  const mailbox =
+    /(?<!\\)"(?:[^"\\\r\n]|\\[^\r\n])*"(?=@)|(?:[\p{L}\p{M}\p{N}\p{S}\p{Join_Control}!#%&'*./?_{}-]|\\[!-/:-@[-\x60{-~])+/gu;
+  const literal = /\[[^\]\s[]+\]/y;
+  const label = /[\p{L}\p{M}\p{N}\p{Join_Control}_·・\u0375\u05f3\u05f4-]+/uy;
   for (const match of text.matchAll(mailbox)) {
     const at = match.index + match[0].length;
     if (text[at] !== "@") continue;
-    domain.lastIndex = at + 1;
-    if (domain.test(text)) protectedText.fill(excluded, match.index, domain.lastIndex);
+    literal.lastIndex = at + 1;
+    if (literal.test(text)) {
+      protectedText.fill(excluded, match.index, literal.lastIndex);
+      continue;
+    }
+    label.lastIndex = at + 1;
+    if (!label.test(text)) continue;
+    const first = label.lastIndex;
+    const dot = text[first];
+    if (!dot || !".。．｡".includes(dot)) continue;
+    // Keep full stops in "help@show.test。Next" outside the address.
+    let end = first;
+    while (text[end] === dot) {
+      label.lastIndex = end + 1;
+      if (!label.test(text)) break;
+      end = label.lastIndex;
+    }
+    if (end > first && !/^\d{1,2}\.\d{2}$/.test(text.slice(at + 1, end)))
+      protectedText.fill(excluded, match.index, end);
   }
 
   const delimiters = /\\[\s\S]|\$\$?|\r?\n[ \t]*\r?\n/g;
@@ -161,7 +180,7 @@ function reviewProse(
       // Exclude it and its two neighbours, retaining original offsets for
       // everything else, even across soft wraps and escaped punctuation.
       if (written !== node.value) {
-        const escapes = /\\[^\w\s]|&(?:#\d{1,7}|#x[\da-f]{1,6}|[a-z][a-z\d]{1,31});/gi;
+        const escapes = /\\[!-/:-@[-\x60{-~]|&(?:#\d{1,7}|#x[\da-f]{1,6}|[a-z][a-z\d]{1,31});/gi;
         for (const token of written.matchAll(escapes)) {
           const at = from + token.index;
           const end = Math.min(to, at + token[0].length + 1);
