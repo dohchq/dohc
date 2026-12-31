@@ -117,6 +117,8 @@ test("@canvas-round-trip compare an offline reader’s reply", async ({ page: re
     const picker = page.getByRole("dialog", { name: "Add to canvas" });
     await picker.getByRole("button", { name: "Import files" }).click();
     await expect(canvasWidget(page, "Reply")).toBeVisible();
+    // A sidebar import leaves the Library open so a search can continue.
+    await picker.getByRole("button", { name: "Close", exact: true }).click();
     await button("Fit to canvas").click();
     await cameraStill(page);
     for (const title of ["Postcard", "Reply"]) {

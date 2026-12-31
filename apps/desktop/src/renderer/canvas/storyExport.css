@@ -39,6 +39,7 @@
   & > p {padding:6px 24px}
   & [role=alert] {color:var(--color-danger)}
   & > footer {justify-content:space-between;padding:14px 24px;border-top:1px solid var(--cv-hover)}
+  & > footer button {display:inline-flex;align-items:center;justify-content:center;gap:7px}
 }
 @media (max-height:550px) {
   .cv-export {max-height:93vh}
