@@ -93,8 +93,9 @@
 
   <section class="hero" aria-labelledby="headline">
     <h1 id="headline">A canvas for you<br>and your AI agents</h1>
-    <p>dohc is a free and open-source desktop app where you can keep notes, files, lists and small apps side&nbsp;by&nbsp;side on a canvas for you and your AI agents to work on.</p>
+    <p>Keep notes, files, lists and small apps side&nbsp;by&nbsp;side in dohc, a free, open-source desktop app. Try it here and keep the file. No account needed.</p>
     <div class="hero-cta" data-download-control>
+      <button type="button" class="btn btn-primary" data-start-list data-demo hidden>Make a checklist</button>
       <a class="btn btn-primary download-primary" data-download-primary href="#downloads">
         <svg class="download-os-icon" aria-hidden="true"><use data-download-primary-icon href="#os-download"/></svg>
         <span data-download-primary-label>Download dohc</span>
@@ -116,10 +117,10 @@
     </div>
   </section>
   <section class="demo-section" id="demo" aria-labelledby="demo-title" data-demo>
-    <h2 id="demo-title" class="visually-hidden">Try dohc with coding agents and at a print fair</h2>
+    <h2 id="demo-title" class="visually-hidden">Try dohc and save a Markdown file</h2>
     <!-- canvas-demo -->
   </section>
-  <p class="demo-foot"><a href="/examples">See more examples</a></p>
+  <p class="demo-foot"><button type="button" data-start-list data-demo hidden>Make a checklist</button><a href="/examples">See more examples</a></p>
 
   <section class="overnight" id="agents" aria-labelledby="agents-title" data-phase="morning" data-demo>
     <div class="sky" aria-hidden="true">
@@ -197,7 +198,7 @@
       </div>
       <button class="router" type="button"><i aria-hidden="true"></i><span data-on="Wi-Fi is on">Wi-Fi is off</span></button>
       <div class="offline">
-        <div class="work">
+        <div class="work" data-demo>
           <p class="work-bar"><svg aria-hidden="true"><use href="#dohc-mark"/></svg>Print launch</p>
           <div class="work-grid">
             <div class="work-note"><h3>Launch notes</h3><div><textarea aria-label="Launch notes" spellcheck="false" autocomplete="off" data-from="10" data-to="9">Doors open at 9
@@ -209,7 +210,7 @@ Put price cards on the table</textarea><p class="work-caret" aria-hidden="true">
         <div class="files">
           <p class="files-bar"><svg viewBox="0 0 14 11" shape-rendering="crispEdges" aria-hidden="true"><path fill="#ba8f43" d="M0 1h6v1h8v9H0z"/><path fill="#ffdd95" d="M0 3h14v8H0z"/></svg>Print launch</p>
           <ul>
-            <li data-saved><svg viewBox="0 0 10 12" shape-rendering="crispEdges" aria-hidden="true"><path fill="#fff1cb" d="M0 0h7v3h3v9H0z"/><path fill="#ba8f43" d="M7 0h1v1h1v1h1v1H7zM2 5h6v1H2zM2 7h6v1H2zM2 9h4v1H2z"/></svg>Launch notes.md <small>Saved just now</small></li>
+            <li data-saved data-demo><svg viewBox="0 0 10 12" shape-rendering="crispEdges" aria-hidden="true"><path fill="#fff1cb" d="M0 0h7v3h3v9H0z"/><path fill="#ba8f43" d="M7 0h1v1h1v1h1v1H7zM2 5h6v1H2zM2 7h6v1H2zM2 9h4v1H2z"/></svg>Launch notes.md <button type="button" data-save-note hidden>Save file</button></li>
             <li><img src="/lemons-thumb.webp" width="216" height="270" alt="" loading="lazy">Lemon Season.png</li>
             <li><img src="/night-thumb.webp" width="216" height="270" alt="" loading="lazy">Night Watch.png</li>
             <li><svg viewBox="0 0 14 11" shape-rendering="crispEdges" aria-hidden="true"><path fill="#ba8f43" d="M0 1h6v1h8v9H0z"/><path fill="#ffdd95" d="M0 3h14v8H0z"/></svg>Print calculator</li>
@@ -404,6 +405,21 @@ Put price cards on the table</textarea><p class="work-caret" aria-hidden="true">
   </section>
 
 </main>
+<dialog class="take-file" data-demo aria-labelledby="file-name" aria-describedby="file-help">
+  <div class="file-head">
+    <h2 id="file-name"></h2>
+    <button type="button" data-close>Close</button>
+  </div>
+  <p id="file-help">On your computer, drop this file onto a dohc canvas or open it in any text editor.</p>
+  <textarea readonly aria-label="Markdown file contents" autocomplete="off" spellcheck="false"></textarea>
+  <p class="file-scope"></p>
+  <div class="file-actions">
+    <button class="btn btn-primary" type="button" data-share hidden></button>
+    <a class="btn" download>Download .md</a>
+    <button class="btn" type="button" data-copy>Copy text</button>
+  </div>
+  <p role="status"></p>
+</dialog>
 <!-- site-footer -->
 
 <script type="module" src="/src/main.ts"></script>

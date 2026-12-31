@@ -4,8 +4,8 @@ The site uses plain HTML, CSS and a little TypeScript.
 
 The canvas on the home page is a small demo written for this site in `src/canvas`.
 It doesn't use the desktop app's code. The build renders the first canvas into the
-HTML, so it shows before any script loads. Everything people do in it stays in
-memory until they reload the page.
+HTML, so it shows before any script loads. Reloading clears the demo. **Save file**
+lets visitors take away a Markdown page. The browser makes it in memory.
 
 | File | What it holds |
 | --- | --- |
@@ -13,6 +13,12 @@ memory until they reload the page.
 | `view.ts` | The functions that draw a canvas as HTML, in the build and in the browser |
 | `canvas.ts` | Moving, adding and removing widgets, drawing and switching canvases |
 | `store.ts` | The guest list, print stock and sales book shared by the widgets |
+| `checklist.ts` | The checkable view of the visitor’s own lines |
+| `markdown.ts` | The open canvas’s notes, list data, watering choices and posted Room messages |
+
+`src/files.ts` previews the exact text before a visitor downloads, shares or copies it.
+The page leaves out unsent drafts, layout, drawings and images. Sharing a file and sharing
+plain text are labeled separately because some phones refuse Markdown attachments.
 
 Print fair and Shop share the stock and sales book. The prints are WebP previews of the
 artwork in `examples/little-shop/catalogue`.
@@ -25,11 +31,28 @@ morning, so the section also works without the script or motion.
 hands over to you:
 
 - **Garage:** you ask for an app, the engine builds it and the calculator works.
-- **Desk:** the Wi-Fi goes off and the note still saves to its file. You can type in the note and
-  press the router.
+- **Desk:** the router simulates losing Wi-Fi. Edit the note and choose **Save file**
+  beside **Launch notes.md** to keep it.
 - **Friend:** Maya looks, comments and edits. Pick a level to see what it allows.
 
 When the desktop canvas changes, check that the demo still matches it.
+
+## Try the phone handoff
+
+1. On a phone, choose **Make a checklist**. Paste three lines, tick the second
+   and choose **Save file**. On desktop the shortcut is below the demo. Ctrl+S
+   or Command+S in the canvas also opens the file preview.
+2. Choose **Share file** to send it to your computer if your phone supports it.
+   Otherwise choose **Download .md** and transfer the file as you would any document.
+   Cancelling the share should leave the preview open and start no download.
+3. Drop the saved file onto an empty part of a test canvas in desktop dohc v0.5.0.
+   Check that only the second task is ticked. Open the original file in a text editor
+   or paste its text into a fresh demo to see the same list.
+4. For a different example, sell the last ferry print and undo the sale.
+   The file from **Print fair** should show one copy left and a cancelled sale.
+
+Run `node --test apps/site/checks/markdown.mjs` from the repository root with Node 24.
+It needs no install or server. The browser interaction tests live in `src/canvas/canvas.test.ts`.
 
 ## Run locally
 

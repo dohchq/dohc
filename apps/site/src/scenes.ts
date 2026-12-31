@@ -114,6 +114,7 @@ export function startDesk(root: HTMLElement) {
     if (!yours) wifi(false);
     takeOver();
   });
+  get("[data-save-note]").addEventListener("click", takeOver);
   get(".router").addEventListener("click", () => {
     takeOver();
     wifi(!root.hasAttribute("data-wifi"));

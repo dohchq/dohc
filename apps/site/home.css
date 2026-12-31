@@ -142,6 +142,7 @@
   text-wrap: balance;
 }
 .hero-cta { width: fit-content; max-width: 100%; margin-inline: auto; display: flex; justify-content: center; gap: 12px; margin-top: 28px; }
+.hero-cta [hidden], .take-file [hidden] { display: none; }
 .try { background: #fffdf8; border-color: #20355538; color: #12202f; }
 .try:hover { background: #fff; }
 [data-theme='dark'] .try { background: #1b2247; border-color: #ffffff52; color: var(--ink); }
@@ -290,7 +291,7 @@ main h2 {
   line-height: 1;
 }
 .section-lede { margin-top: 22px; max-width: 33em; font-size: clamp(17px, 1.46vw, 22px); line-height: 1.5; letter-spacing: -.015em; color: var(--muted); }
-.section-head > a, .demo-foot a {
+.section-head > a, .demo-foot :is(a, button) {
   color: var(--link);
   font-weight: 600;
   text-decoration-thickness: 1.5px;
@@ -298,11 +299,61 @@ main h2 {
   text-underline-offset: 5px;
 }
 .section-head > a { display: inline-block; margin-top: 24px; font-size: 17px; }
-:is(.section-head > a, .demo-foot a):hover { text-decoration-color: currentColor; }
+:is(.section-head > a, .demo-foot a, .demo-foot button):hover { text-decoration-color: currentColor; }
 main img { image-rendering: pixelated; }
 
+.demo-foot { position: relative; display: flex; flex-wrap: wrap; gap: 0 22px; justify-content: center; margin: 19px 12px 0; font-size: clamp(14px, 3.7vw, 17px); }
+.demo-foot :is(a, button) { padding-block: 10px; }
+.demo-foot button { background: none; border: 0; text-decoration-line: underline; }
+.cx .cx-save { flex: none; border: 0; min-height: 44px; padding: 0 17px; border-radius: 16px; font-weight: 620; background: var(--cx-ink); color: var(--cx-card); }
+.cx .cx-save:hover { background: var(--cx-accent); }
+.cx-top:has(.cx-save) { gap: 10px; }
+.cx-save, .cx-save ~ .cx-hint { margin-right: auto; }
+
+/* The text is also the source of the checkable page. */
+.cx-checklist { display: flex; flex-direction: column; height: 100%; min-height: 315px; padding: 18px 20px 8px; }
+.cx-checklist > label { display: grid; gap: 8px; font-size: 15px; font-weight: 600; }
+.cx-checklist textarea { width: 100%; padding: 10px 13px; background: var(--cx-paper); border: 1px solid var(--cx-line); border-radius: 10px; font: 400 16px/1.45 var(--font-sans); color: var(--cx-ink); resize: none; }
+.cx-checklist textarea::placeholder { color: var(--cx-muted); opacity: 1; }
+.cx-progress { display: flex; align-items: center; gap: 14px; padding-block: 16px 8px; font-weight: 620; }
+.cx-progress progress { flex: 1; min-width: 0; height: 10px; accent-color: var(--cx-accent); }
+.cx-tasks { overflow: auto; scrollbar-width: thin; }
+.cx-tasks + p { color: var(--cx-muted); line-height: 1.55; }
+.cx-tasks:not(:empty) + p { display: none; }
+.cx-tasks label { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 7px 4px; border-top: 1px solid var(--cx-line); font-size: 16px; overflow-wrap: anywhere; cursor: pointer; }
+.cx-tasks input { flex: none; }
+.cx-tasks input:checked + span { text-decoration: line-through; color: var(--cx-muted); }
+.cx-body:has(.cx-note:focus-visible) { outline: 2px solid var(--cx-accent); }
+.cx-note { overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .cx-top:has(.cx-save) { gap: 6px; }
+  .cx-top:has(.cx-save) .cx-brand { display: none; }
+  .cx .cx-save { font-size: 13px; padding-inline: 11px; }
+  .cx-top:has(.cx-save) .cx-hint { min-width: 0; line-height: 1.2; }
+  .cx-top:has(.cx-save) .cx-tools { flex: none; }
+  .cx[data-open="mine"] .cx-card:has(.cx-checklist) { width: min(100vw - 56px, 420px); }
+  .cx-checklist { padding-inline: 14px; }
+  .cx-checklist > label { font-size: 14px; }
+}
+
+/* A local file, separate from the installer links. */
+.take-file { width: min(490px, 100% - 24px); max-height: calc(100dvh - 24px); margin: auto; padding: clamp(16px, 4vw, 24px); border: 1px solid var(--line); border-radius: 20px; color: var(--ink); background: var(--panel); box-shadow: 0 14px 48px #07152040; font-size: 15px; line-height: 1.45; }
+.take-file::backdrop { background: #0b142782; }
+.file-head, .file-actions { display: flex; align-items: center; gap: 8px; }
+.file-head { justify-content: space-between; margin-bottom: 8px; }
+.file-head h2 { font-size: 26px; line-height: 1.1; overflow-wrap: anywhere; }
+.file-head button { background: none; border: 0; min-height: 44px; padding: 0 4px; font-weight: 600; color: var(--link); }
+.take-file textarea { display: block; width: 100%; height: clamp(92px, 28dvh, 240px); resize: vertical; padding: 13px; border: 1px solid var(--line); border-radius: 10px; margin: 15px 0 8px; font: 16px/1.45 ui-monospace, monospace; color: inherit; background: var(--bg); }
+.file-scope { font-size: 14px; color: var(--muted); }
+.file-actions { flex-wrap: wrap; margin-top: 18px; }
+.file-actions .btn { flex: 1 0 auto; font-size: 14px; padding: 10px 12px; min-height: 44px; }
+.file-actions .btn:not(.btn-primary) { background: var(--panel); color: var(--ink); }
+.take-file [role="status"]:not(:empty) { margin-top: 12px; }
+@media (max-width: 440px) {
+  .file-actions .btn-primary { flex-basis: 100%; }
+}
+
 /* Little Shop. The same three prints appear on the counter and the customer page. */
-.demo-foot { position: relative; margin: 27px 20px 0; font-size: 17px; text-align: center; }
 .cx:not([data-open="fair"]) [data-hint="fair"], .cx:not([data-open="garden"]) [data-hint="garden"] { display: none; }
 .cx .cx-hint { border: none; font-size: 15px; padding: 7px 16px; border-radius: 18px; font-weight: 520; background: var(--cx-card); box-shadow: 0 0 0 1px var(--cx-line), 0 5px 14px -6px var(--cx-depth); }
 .cx .cx-hint:hover { color: var(--cx-accent); }
@@ -378,7 +429,7 @@ main img { image-rendering: pixelated; }
   .price-list div:first-child { border: 0; }
 }
 @media (max-width: 720px) {
-  .cx[data-open="fair"] .cx-top .cx-brand { display: none; }
+  .cx[data-open="fair"] .cx-top .cx-brand, .fair-hint span { display: none; }
   .cx .cx-hint { font-size: 13px; min-height: 38px; padding: 2px 10px; max-width: calc(100% - 89px); }
   .cx[data-open="fair"] .cx-card:is([data-widget="shelf"], [data-widget="catalogue"]) { width: clamp(264px,calc(94vw - 32px),320px); }
   .cx[data-open="fair"] .cx-card[data-widget="shelf"], .cx[data-open="fair"] .cx-card[data-widget="catalogue"] { max-width: calc(100vw - 56px); }

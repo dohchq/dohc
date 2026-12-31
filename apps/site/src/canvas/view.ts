@@ -214,6 +214,13 @@ function room(canvas: Canvas, place: string) {
 }
 
 function note(widget: Widget) {
+  if (widget.checklist)
+    return `<div class="cx-checklist">
+      <label>Type or paste one item per line<textarea rows="3" autocomplete="off" spellcheck="false" placeholder="Book the train&#10;Pack a charger&#10;Water the basil"></textarea></label>
+      <div class="cx-progress"><span>Checklist</span><progress value="0" max="1" aria-label="Completed items"></progress></div>
+      <div class="cx-tasks"></div>
+      <p>Check things off here, then save the file. Reloading clears the demo.</p>
+    </div>`;
   const [title, ...lines] = widget.lines ?? [];
   const body =
     widget.html ??

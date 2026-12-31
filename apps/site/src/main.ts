@@ -1,14 +1,15 @@
 import { startCanvas } from "./canvas/canvas.ts";
 import { home } from "./canvas/content.ts";
+import { startFiles } from "./files.ts";
 import { startOvernight } from "./overnight.ts";
 import { startDesk, startFriend, startGarage } from "./scenes.ts";
 
-const shell = document.querySelector<HTMLElement>(".cx");
-if (shell) startCanvas(shell, home);
 const overnight = document.querySelector<HTMLElement>(".overnight");
 if (overnight) startOvernight(overnight);
 startGarage(document.querySelector<HTMLElement>(".under")!);
 startDesk(document.querySelector<HTMLElement>(".folder")!);
+const shell = document.querySelector<HTMLElement>(".cx");
+if (shell) startFiles(shell, startCanvas(shell, home));
 startFriend(document.querySelector<HTMLElement>(".afternoon")!);
 
 // A browser works on every frame of an animation, even one far off screen. These wait

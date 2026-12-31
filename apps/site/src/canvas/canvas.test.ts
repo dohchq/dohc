@@ -55,6 +55,76 @@ beforeEach(async () => {
 
 afterEach(() => vi.useRealTimers());
 
+it("keeps checked lines across tabs, previews the exact file with Ctrl+S and resets the list", () => {
+  const dialog = get<HTMLDialogElement>(".take-file");
+  dialog.showModal = vi.fn();
+  const fetch = vi.fn();
+  const share = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("navigator", { share, canShare: () => false });
+  const revokeObjectURL = vi.fn();
+  vi.stubGlobal("URL", { createObjectURL: () => "blob:list", revokeObjectURL });
+  try {
+    click(".demo-foot [data-start-list]");
+    const input = get<HTMLTextAreaElement>(".cx-checklist textarea");
+    expect(document.activeElement).toBe(input);
+    input.value = "Keys\nKeys\n<img src=x>";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(document.querySelector(".cx-tasks img")).toBeNull();
+    click('[data-line="1"]');
+    click('[data-tab="fair"]');
+    click(".demo-foot [data-start-list]");
+    const shortcut = new KeyboardEvent("keydown", {
+      key: "s",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(shortcut);
+    expect(shortcut.defaultPrevented).toBe(true);
+    expect(dialog.showModal).toHaveBeenCalledOnce();
+    const preview = get<HTMLTextAreaElement>(".take-file textarea");
+    const text = "- [ ] Keys\n- [x] Keys\n- [ ] <img src=x>\n";
+    expect(preview.value).toBe(text);
+    expect(get<HTMLAnchorElement>(".take-file a").download).toBe("My list.md");
+    expect(get("[data-share]").textContent).toBe("Share text");
+    expect(share).not.toHaveBeenCalled();
+    click("[data-share]");
+    expect(share).toHaveBeenCalledWith({ text });
+    dialog.dispatchEvent(new Event("close"));
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:list");
+    expect(preview.value).toBe("");
+    click('[data-do="reset"]');
+    click('[data-tab="mine"]');
+    expect(get<HTMLTextAreaElement>(".cx-checklist textarea").value).toBe("");
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("leaves the text selectable when the browser blocks downloads and the clipboard", async () => {
+  const dialog = get<HTMLDialogElement>(".take-file");
+  dialog.showModal = vi.fn();
+  vi.stubGlobal("navigator", { clipboard: { writeText: () => Promise.reject() } });
+  vi.stubGlobal("URL", {});
+  try {
+    const launch = get<HTMLTextAreaElement>(".work-note textarea");
+    launch.focus();
+    launch.value = "Bring the frames";
+    click("[data-save-note]");
+    expect(get(".take-file a").hidden).toBe(true);
+    expect(get("[data-share]").hidden).toBe(true);
+    click("[data-copy]");
+    await Promise.resolve();
+    const preview = get<HTMLTextAreaElement>(".take-file textarea");
+    expect(document.activeElement).toBe(preview);
+    expect(preview.value.slice(preview.selectionStart, preview.selectionEnd)).toBe(launch.value);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("fits the canvas when the window changed size while the page loaded", () => {
   vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(720);
   for (const report of resized) report();

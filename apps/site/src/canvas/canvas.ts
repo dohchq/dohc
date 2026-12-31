@@ -1,5 +1,5 @@
 // A live canvas on the page. It starts from HTML the build rendered and keeps
-// everything in memory: nothing is saved or sent.
+// everything in memory until the visitor resets or reloads.
 
 import {
   words,
@@ -770,7 +770,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
       if (
         phone() &&
         event.pointerType !== "mouse" &&
-        !target.closest("input:not([type=checkbox]),select")
+        !target.closest("input:not([type=checkbox]),select,textarea,.cx-note:focus")
       )
         startPan(event);
     }
@@ -813,13 +813,17 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
       const remaining = Number(lists.Stock!.rows[0]![2]);
       prompt.toggleAttribute("data-shop", Boolean(last) || !remaining);
 
-      prompt.textContent = last
-        ? `${last[0]} sold for $${last[1]}. See the sale in Shop.`
-        : remaining
+      if (last) {
+        const receipt = document.createElement("span");
+        receipt.textContent = `${last[0]} sold for $${last[1]}. `;
+        prompt.replaceChildren(receipt, "See sale in Shop");
+      } else {
+        prompt.textContent = remaining
           ? remaining === 1
             ? "Sell the last ferry print"
             : "Sell a ferry print"
           : "Check stock in Shop";
+      }
     });
 
   function sell(index: number) {
@@ -983,6 +987,30 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     for (const element of planes.values()) delete element.dataset.camera;
     fitCanvas(shell);
   }).observe(shell);
+
+  return {
+    current: () => ({ canvas: canvas(), plane: plane(), lists }),
+    emptyFile() {
+      const field = plane().querySelector<HTMLElement>("textarea, .cx-note");
+      field?.focus();
+      if (!undoing())
+        say(field ? "Type something to save first." : "Add a note or list to save a file.");
+    },
+    startList() {
+      stopDrawing();
+      show("mine");
+      // Reuse the draft across tab switches. If it was removed, start again
+      // at its original size so there's room for both the input and the tasks.
+      const original = seed.canvases.find((c) => c.id === "mine")!.widgets[0]!;
+      const card =
+        plane().querySelector<HTMLElement>(`[data-widget="${original.id}"]`) ??
+        addWidget(original.kind, original.title, original);
+      raise(card);
+      const input = card.querySelector("textarea")!;
+      reveal(input, card);
+      input.focus({ preventScroll: true });
+    },
+  };
 }
 
 function smooth(points: readonly (readonly [number, number])[]): string {
