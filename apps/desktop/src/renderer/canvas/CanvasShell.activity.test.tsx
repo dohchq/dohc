@@ -1944,11 +1944,15 @@ it("keeps the picture wall as one undoable layout change with both originals int
   for (const img of wall.querySelectorAll("[data-picture-place] img")) fireEvent.load(img);
   fireEvent.load(preview);
   fireEvent.keyDown(wall, { key: "ArrowDown" });
+  const keep = within(wall).getByRole("button", { name: "Keep change" });
+  const second = within(wall).getByRole("button", { name: "Try in place of Bay/Second.jpg" });
+  await waitFor(() => expect(second.querySelector("img[src]")).toBeTruthy());
+  expect(keep.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.load(second.querySelector("img")!);
   fireEvent.keyDown(wall, { key: " " });
   expect(preview.hidden).toBe(true);
   fireEvent.keyUp(wall, { key: " " });
   expect(home.writes).toHaveLength(0);
-  const keep = within(wall).getByRole("button", { name: "Keep change" });
   await waitFor(() => expect(keep.getAttribute("aria-disabled")).toBe("false"));
   fireEvent.click(keep);
   await waitFor(() => expect(cardsOf(home)).toEqual([a, { ...b, reference: candidate }]));
