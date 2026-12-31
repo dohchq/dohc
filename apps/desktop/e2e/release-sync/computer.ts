@@ -50,7 +50,7 @@ export function computer(name: string, app: string, folder: string): Computer {
 
 const pages = (pc: Computer) => pc.browser!.contexts().flatMap((context) => context.pages());
 
-export async function start(pc: Computer): Promise<Page> {
+export async function start(pc: Computer, localOnly = false): Promise<Page> {
   const env: NodeJS.ProcessEnv = {
     // Nothing of the test's own setup reaches the app.
     ...Object.fromEntries(
@@ -83,6 +83,7 @@ export async function start(pc: Computer): Promise<Page> {
       `--user-data-dir=${pc.profile}`,
       // A switch every build has. It keeps this app out of telemetry and this machine's link handling.
       "--dohc-isolated-test",
+      ...(localOnly && process.platform === "darwin" ? ["--use-mock-keychain"] : []),
       "--remote-debugging-port=0",
       "--remote-debugging-address=127.0.0.1",
     ],
