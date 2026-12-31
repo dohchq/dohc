@@ -50,7 +50,7 @@
   & summary {color:var(--past);cursor:pointer}
   & p[role="alert"] {color:var(--past);font-size:13px;font-weight:600}
   & footer {display:flex;align-items:center;gap:12px;justify-content:space-between}
-  & footer .cv-btn {background:var(--cv-card)}
+  & footer .cv-btn {flex:none;background:var(--cv-card)}
 }
 .cv-ripple-change {
   & > div {display:flex;align-items:center;gap:10px;margin-top:6px}
