@@ -122,6 +122,29 @@ it("keeps the chosen sides and sweep position through Difference and spatial nav
   expect(draft.value).toContain("“Night”. Keep the stars.\n\nMy pick is “Dusk”.");
 });
 
+it("changes the picture pick without adding a second vote or losing the reader’s comment", () => {
+  const find = open({
+    title: "Which poster?",
+    start: 0,
+    stops: [note("Handbill"), picture("Booth"), picture("Pier")],
+  });
+  const draft = find("#draft") as HTMLTextAreaElement;
+  find("#pick-right").click();
+  draft.value += "\nPlease add the time.";
+  draft.dispatchEvent(new reader.Event("input"));
+  find("#pick-left").click();
+  expect(draft.value).toBe("My pick is “Booth”.\nPlease add the time.");
+  find("#pick-right").click();
+  expect(draft.value).toBe("My pick is “Pier”.\nPlease add the time.");
+  // Starting over with a quotation must not make it an editable vote again.
+  draft.value = "";
+  draft.dispatchEvent(new reader.Event("input"));
+  draft.value = "My pick is “Pier”.\nThat was Sam’s vote.";
+  draft.dispatchEvent(new reader.Event("input"));
+  find("#pick-left").click();
+  expect(draft.value).toBe("My pick is “Pier”.\nThat was Sam’s vote.\n\nMy pick is “Booth”.");
+});
+
 it("copies a note only on request and downloads just the edited Markdown", async () => {
   const original = "# Jun,\n\n**Supper?**";
   const find = open({ title: "Letters", start: 0, stops: [note("Late", original), note("Early")] });

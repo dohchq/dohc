@@ -256,21 +256,22 @@
     get("save").disabled = !draft.value.trim();
   }
 
-  // Changing sides can replace our last sentence until the reader edits it.
+  // Replace only our own sentence. A comment on the next line belongs to the reader.
   // A title is plain text, even in the Markdown that leaves this tab.
   let lastPick;
   function choose(label) {
     const title = label.replace(/[\\`*_~[\]<>]/g, "\\$&");
-    const before = lastPick?.text === draft.value ? lastPick.before : draft.value;
+    const before = lastPick?.before ?? draft.value;
+    const comment = lastPick ? draft.value.slice(lastPick.text.length) : "";
     const gap = before && !before.endsWith("\n\n") ? (before.endsWith("\n") ? "\n" : "\n\n") : "";
     const text = before + gap + `My pick is “${title}”.`;
-    if (draft.value !== text) {
-      draft.value = text;
+    if (draft.value !== text + comment) {
+      draft.value = text + comment;
       lastPick = { before, text };
       changed();
     }
     write();
-    draft.setSelectionRange(text.length, text.length);
+    draft.setSelectionRange(draft.value.length, draft.value.length);
     draft.scrollTop = draft.scrollHeight;
   }
 
@@ -307,7 +308,11 @@
     changed();
     draft.focus();
   };
-  draft.oninput = changed;
+  draft.oninput = () => {
+    if (lastPick && draft.value !== lastPick.text && !draft.value.startsWith(lastPick.text + "\n"))
+      lastPick = undefined;
+    changed();
+  };
   get("save").onclick = () => {
     const text = draft.value;
     const file = new Blob([text], { type: "text/markdown;charset=utf-8" });
