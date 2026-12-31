@@ -146,7 +146,7 @@ function BrowseSets({
     setPlane(root.current?.querySelector(":scope > .cv-stage > .cv-plane") ?? null);
   }, [root]);
   const candidate = useMemo(() => {
-    if (!plan.holes.has(index) || plan.by !== "name") return;
+    if (!plan.holes.has(index) || plan.rows[index]!.folder) return;
     const paths = ctx.files
       .filter((file) => startingFile(file) && !insideFolders(deletedFolders, file.path))
       .map((file) => file.path);

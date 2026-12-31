@@ -28,9 +28,9 @@ export function column(path: string) {
   return types.get(fileKindForPath(path).displayKind) ?? "Other";
 }
 
-type Row = { label: string; paths: string[]; missing: string[] };
+type Row = { label: string; paths: string[]; missing: string[]; folder?: string };
 export type FileSets = {
-  by: "name" | "folder";
+  by: "name" | "folder" | "name and folder";
   columns: string[];
   sizes: Map<string, ReturnType<typeof widgetSize>>;
   rows: Row[];
@@ -122,7 +122,9 @@ export function fileSets(paths: readonly string[]): FileSets | null {
     const missing = usual.filter((type) => !kinds.has(type));
     gaps += missing.length;
     for (const file of group) loose.delete(file);
-    rows.push({ label, paths: group.map((f) => f.path), missing });
+    const row: Row = { label, paths: group.map((f) => f.path), missing };
+    if (by === "folder") row.folder = dirnameOf(row.paths[0]!);
+    rows.push(row);
   }
   for (const [type, group] of Map.groupBy(loose, (f) => f.type)) {
     rows.push({ label: type, paths: group.map((f) => f.path), missing: [] });
@@ -130,9 +132,115 @@ export function fileSets(paths: readonly string[]): FileSets | null {
   return { by, columns, sizes, rows, sets, gaps };
 }
 
-// Keep the evidence for whole rows picked in Gaps only. An extra widget may fill
-// a named gap. For any other mix, infer a fresh arrangement from the canvas.
-export function pickedSets(sets: FileSets, paths: readonly string[]): FileSets | undefined {
+function grouping(rows: Row[], sets: number): FileSets["by"] {
+  const folders = rows.filter((row) => row.folder).length;
+  return !folders ? "name" : folders === sets ? "folder" : "name and folder";
+}
+
+function selectedRows(rows: Row[], sizes: FileSets["sizes"], loose: Set<string>): FileSets {
+  const sets = rows.length;
+  const used = new Set(rows.flatMap((row) => [...row.paths.map(column), ...row.missing]));
+  const columns = kindsInOrder.filter((type) => used.has(type));
+  const gaps = rows.reduce((n, row) => n + row.missing.length, 0);
+  if (loose.size) {
+    const groups = Map.groupBy(loose, column);
+    for (const label of kindsInOrder) {
+      const paths = groups.get(label);
+      if (paths) rows.push({ label, paths: paths.sort(compare), missing: [] });
+    }
+  }
+  return {
+    by: grouping(rows, sets),
+    columns,
+    sizes: new Map(columns.map((type) => [type, sizes.get(type)!])),
+    rows,
+    sets,
+    gaps,
+  };
+}
+
+const matchKey = (row: Row) =>
+  row.folder ? "folder/" + row.folder : "name/" + row.label.toLowerCase();
+
+// Independent searches can pick versions of the same subject. Keep them
+// independently removable in the picker, but give a slot just one owner.
+function combine(rows: Row[]) {
+  const first = rows[0]!;
+  if (rows.length === 1) return first;
+  const present = Map.groupBy(rows.flatMap((row) => row.paths), column);
+  const missing = new Set(rows.flatMap((row) => row.missing));
+  return {
+    ...first,
+    paths: kindsInOrder.flatMap((type) => present.get(type)?.sort(compare) ?? []),
+    missing: kindsInOrder.filter((type) => missing.has(type) && !present.has(type)),
+  };
+}
+
+export type PickEvidence = {
+  rows: Row[];
+  additions: Row[];
+  sizes: FileSets["sizes"];
+};
+
+// A search explains only the whole rows that were picked from it. Keep those
+// rows, never the rest of the listing. Clearing the search may complete one
+// gap while revealing another in a completely different folder.
+export function gapSelection(
+  paths: readonly string[],
+  saved?: PickEvidence,
+  visible?: FileSets | null,
+) {
+  const chosen = new Set(paths);
+  const remaining = new Set(chosen);
+  const rows: Row[] = [];
+  const additions: Row[] = [];
+  const groups = new Map<string, Row[]>();
+  function take(row: Row, extra = false) {
+    if (!row.paths.every((path) => chosen.has(path))) return;
+    const key = matchKey(row);
+    const group = groups.get(key);
+    const members = row.paths.filter((path) => remaining.has(path));
+    if (!members.length) {
+      // The same picked files can reveal another missing type in a new search.
+      const same = group?.find(
+        (other) =>
+          other.paths.length === row.paths.length &&
+          other.paths.every((path, i) => path === row.paths[i]),
+      );
+      if (same) {
+        same.missing = kindsInOrder.filter(
+          (kind) => same.missing.includes(kind) || row.missing.includes(kind),
+        );
+      }
+      return;
+    }
+    // A wider result can complete an earlier pick. Remember only the extra
+    // members while the original row is still selected, so Remove can undo it.
+    const copy = { ...row, paths: members };
+    if (extra || members.length < row.paths.length) {
+      if (!group) return;
+      additions.push(copy);
+    } else rows.push(copy);
+    if (group) group.push(copy);
+    else groups.set(key, [copy]);
+    for (const path of members) remaining.delete(path);
+  }
+  for (const row of saved?.rows ?? []) take(row);
+  for (const row of saved?.additions ?? []) take(row, true);
+  if (visible && paths.length) {
+    for (let i = 0; i < visible.sets; i++) take(visible.rows[i]!);
+  }
+  if (!rows.length) return { evidence: undefined, selection: undefined };
+  const sizes = new Map([...(saved?.sizes ?? []), ...(visible?.sizes ?? [])]);
+  const matched = [...groups.values()].map(combine);
+  matched.sort((a, b) => compare(a.label, b.label) || compare(a.paths[0]!, b.paths[0]!));
+  const selection = selectedRows(matched, sizes, remaining);
+  return { evidence: { rows, additions, sizes: selection.sizes }, selection };
+}
+
+// Partial picks travel as loose files. After Start, only a new counterpart
+// can join a row. An unrelated addition calls for a fresh arrangement.
+export function pickedSets(sets: FileSets, paths: readonly string[]) {
   const remaining = new Set(paths);
   const rows = sets.rows.slice(0, sets.sets).filter((row) => {
     if (!row.paths.every((path) => remaining.has(path))) return false;
@@ -140,41 +248,25 @@ export function pickedSets(sets: FileSets, paths: readonly string[]): FileSets |
     return true;
   });
   if (!rows.length) return;
-  if (remaining.size) {
-    if (sets.by !== "name") return;
-    const names = new Map(rows.map((row, i) => [row.label.toLowerCase(), i]));
-    for (const path of remaining) {
-      const i = names.get(subject(path).toLowerCase());
-      const type = column(path);
-      if (i === undefined || !rows[i]!.missing.includes(type)) return;
-      const row = rows[i]!;
-      rows[i] = {
-        ...row,
-        paths: [...row.paths, path],
-        missing: row.missing.filter((kind) => kind !== type),
-      };
-    }
+  const loose = new Set(sets.rows.slice(sets.sets).flatMap((row) => row.paths));
+  const names = new Map<string, number>();
+  for (const [i, row] of rows.entries()) {
+    if (!row.folder) names.set(row.label.toLowerCase(), i);
   }
-  const used = new Set(rows.flatMap((row) => [...row.paths.map(column), ...row.missing]));
-  const columns = sets.columns.filter((type) => used.has(type));
-  const gaps = rows.reduce((n, row) => n + row.missing.length, 0);
-  return { ...sets, columns, rows, sets: rows.length, gaps };
-}
-
-// Compare only gaps on whole selected rows. A new search can fill an earlier
-// gap and show a different one on a row the person never picked.
-export function gapSelection(
-  paths: readonly string[],
-  saved?: FileSets,
-  visible?: FileSets | null,
-) {
-  const previous = saved && pickedSets(saved, paths);
-  if (visible?.gaps && visible !== saved) {
-    const current = pickedSets(visible, paths);
-    if (!previous?.gaps || (current && current.gaps > previous.gaps))
-      return { evidence: visible, selection: current };
+  for (const path of remaining) {
+    if (loose.has(path)) continue;
+    const i = names.get(subject(path).toLowerCase());
+    const type = column(path);
+    if (i === undefined || !rows[i]!.missing.includes(type)) return;
+    const row = rows[i]!;
+    rows[i] = {
+      ...row,
+      paths: [...row.paths, path],
+      missing: row.missing.filter((kind) => kind !== type),
+    };
+    remaining.delete(path);
   }
-  return { evidence: saved, selection: previous };
+  return selectedRows(rows, sets.sizes, remaining);
 }
 
 export function toggleFiles(picked: string[], group: string[]) {
@@ -190,6 +282,7 @@ export function toggleFiles(picked: string[], group: string[]) {
 type SetWidget = { id: string; path: string; bounds: Bounds };
 
 export type LineUp = FileSets & {
+  before: readonly SetWidget[];
   places: Map<string, Bounds>;
   frames: Bounds[];
   byPath: Map<string, Bounds>;
@@ -212,9 +305,7 @@ export function aligned(files: readonly Pick<SetWidget, "id" | "bounds">[], plan
 export function rowKey(plan: FileSets, index: number) {
   const row = plan.rows[index]!;
   if (index >= plan.sets) return "loose/" + row.label;
-  return plan.by === "folder"
-    ? "folder/" + dirnameOf(row.paths[0]!)
-    : "name/" + row.label.toLowerCase();
+  return matchKey(row);
 }
 
 // Keep the original slots, loose files and panel breaks across fills, removals
@@ -248,8 +339,7 @@ function resumeLineUp(widgets: Map<string, SetWidget>, plan: LineUp): LineUp | u
     const paths: string[] = [];
     const slots = new Map<string, Bounds>();
     const cells = matched ? Map.groupBy(row.paths, column) : new Map([["", row.paths]]);
-    const extra =
-      matched && plan.by === "name" ? additions.get(row.label.toLowerCase()) : undefined;
+    const extra = matched && !row.folder ? additions.get(row.label.toLowerCase()) : undefined;
     const fills = extra && new Map(extra.map((path) => [column(path), path]));
     for (const type of matched ? plan.columns : [""]) {
       const members = cells.get(type) ?? [];
@@ -280,12 +370,12 @@ function resumeLineUp(widgets: Map<string, SetWidget>, plan: LineUp): LineUp | u
     if (matched) sets++;
     if (slots.size) holes.set(rows.length, slots);
     gaps += slots.size;
-    rows.push({ label: row.label, paths, missing: [...slots.keys()] });
+    rows.push({ ...row, paths, missing: [...slots.keys()] });
     frames.push(plan.frames[index]!);
   }
   // Includes duplicate versions competing for a slot and unrelated additions.
   if (!sets || places.size !== widgets.size) return;
-  return { ...plan, rows, sets, gaps, frames, holes, places, byPath };
+  return { ...plan, by: grouping(rows, sets), rows, sets, gaps, frames, holes, places, byPath };
 }
 
 // Stable world coordinates let a canvas recognise the arrangement after a restart.
@@ -298,16 +388,27 @@ export function lineUp(
 ) {
   const widgets = new Map(files.map((file) => [file.path, file]));
   if (widgets.size !== files.length) return null;
-  // Undo restores positions, including those of a prior arrangement. Only
-  // the newest plan may suggest moving cards back into its slots.
-  let offer: LineUp | undefined;
-  for (const [index, plan] of history.entries()) {
+  // Undo can restore either side of a Line up. Prefer rows already in place,
+  // then the offer made at these exact positions, then the newest arrangement.
+  let original: LineUp | undefined;
+  let latest: LineUp | undefined;
+  for (const plan of history) {
     const resumed = resumeLineUp(widgets, plan);
     if (!resumed) continue;
     if (aligned(files, resumed)) return resumed;
-    if (index === 0) offer = resumed;
+    if (plan === history[0]) latest = resumed;
+    if (
+      !original &&
+      plan.before.length === files.length &&
+      plan.before.every(({ path, id, bounds }) => {
+        const now = widgets.get(path);
+        return now?.id === id && now.bounds.x === bounds.x && now.bounds.y === bounds.y;
+      })
+    )
+      original = resumed;
   }
-  if (offer) return offer;
+  const offer = original ?? latest;
+  if (offer) return { ...offer, before: files };
   const paths = files.map((file) => file.path);
   const sets = (picked && pickedSets(picked, paths)) ?? fileSets(paths);
   if (!sets) return null;
@@ -395,7 +496,7 @@ export function lineUp(
     y += frame.height + gutter * 3;
     floor = Math.max(floor, y);
   }
-  return { ...sets, places, frames, byPath, holes };
+  return { ...sets, before: files, places, frames, byPath, holes };
 }
 
 // Check the exact layout behind the offer. A newer move, relink, addition or removal wins.
@@ -423,7 +524,7 @@ export function rowFrame(plan: LineUp, index: number, type: string) {
 // winner between named versions, or search outside the supplied listing.
 export function gapCandidate(plan: LineUp, index: number, paths: Iterable<string>, follow = "") {
   const holes = plan.holes.get(index);
-  if (plan.by !== "name" || !holes) return;
+  if (!holes || plan.rows[index]!.folder) return;
   const label = plan.rows[index]!.label.toLowerCase();
   const found = new Map<string, string | null>();
   for (const path of paths) {

@@ -7,11 +7,11 @@ import { dirnameOf } from "../path";
 import { foldCase } from "../workbench/quick-open-rank";
 import { CanvasFileIcon } from "./CanvasArtwork";
 import { FileSetPicker, setCount } from "./FileSetPicker";
-import { fileSets, gapSelection, toggleFiles, type FileSets } from "./fileSets";
+import { fileSets, gapSelection, toggleFiles, type FileSets, type PickEvidence } from "./fileSets";
 import type { CanvasContext } from "./types";
 import "./startWithFiles.css";
 
-type FilePick = { paths: string[]; evidence?: FileSets };
+type FilePick = { paths: string[]; evidence?: PickEvidence };
 
 // A shortcut to the work a person can read on a canvas. Browse files still
 // covers app sources, settings, received mounts and everything else.
@@ -82,12 +82,9 @@ export function StartWithFiles({
   const toggle = (group: string[], offered?: FileSets) => {
     setBefore(offered ? pick : undefined);
     const paths = toggleFiles(picked, group);
-    // The result that explained the gap belongs to the pick. A different query
-    // (or switching to Files) can show a complete set or no sets at all.
-    const evidence = offered?.gaps
-      ? gapSelection(paths, pick.evidence, offered).evidence
-      : pick.evidence;
-    setPick({ paths, evidence: paths.length ? evidence : undefined });
+    // A manual pick in Files can finish a row chosen in the grouped view.
+    const { evidence } = gapSelection(paths, pick.evidence, offered ?? (pick.evidence && sets));
+    setPick({ paths, evidence });
   };
   return (
     <section className="cv-start-files">
@@ -111,7 +108,16 @@ export function StartWithFiles({
           <button className="cv-btn" aria-pressed={!grouped} onClick={() => setGrouped(false)}>
             Files
           </button>
-          <button className="cv-btn" aria-pressed={grouped} onClick={() => setGrouped(true)}>
+          <button
+            className="cv-btn"
+            aria-pressed={grouped}
+            onClick={() => {
+              // Files picked individually can already cover a whole row here.
+              const { evidence } = gapSelection(picked, pick.evidence, sets);
+              setPick({ paths: picked, evidence });
+              setGrouped(true);
+            }}
+          >
             {setCount(sets)}
           </button>
         </div>

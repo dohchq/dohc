@@ -155,9 +155,32 @@ it("restores the named gap when Undo returns from a second line-up by folder", (
   assert.deepEqual(restored.rows, named.rows);
   assert.deepEqual(gapCandidate(restored, 1, [path]), { path, at });
 
+  // Undo the first Line up too. None of the cards are arranged now.
+  const offer = lineUp(files.toReversed(), undefined, history)!;
+  assert.equal(offer.by, "name");
+  assert.deepEqual(offer.rows, named.rows);
+  assert.deepEqual(offer.places, named.places);
+  assert.deepEqual(gapCandidate(offer, 1, [path]), { path, at });
+
   // Removing two cards at the newer positions should keep the folder layout.
   const remaining = aligned.map((file) => ({ ...file, bounds: folders.places.get(file.id)! }));
   assert.equal(lineUp(remaining, undefined, history)!.by, "folder");
+  // A manual move with the same paths is still a move in the newer layout.
+  const moved = [...remaining];
+  moved[0] = { ...moved[0]!, bounds: { ...moved[0]!.bounds, x: -80 } };
+  assert.equal(lineUp(moved, undefined, history)!.by, "folder");
+});
+
+it("offers the original positions after undoing an inserted row in the same grouping", () => {
+  const files = ["A.md", "A.pdf", "C.md", "C.pdf"].map(widget);
+  const original = lineUp(files)!;
+  const placed = files.map((file) => ({ ...file, bounds: original.places.get(file.id)! }));
+  const more = [...placed, widget("B.md", 4), widget("B.pdf", 5)];
+  const second = lineUp(more, undefined, [original])!;
+  const history = rememberLineUp(second, [original]);
+  assert.notDeepEqual(second.byPath.get("C.md"), original.byPath.get("C.md"));
+  assert.deepEqual(lineUp(files, undefined, history)!.places, original.places);
+  assert.deepEqual(lineUp(more, undefined, history)!.places, second.places);
 });
 
 it("keeps the current row and its slot when the first file goes, until the whole row goes", () => {
@@ -207,6 +230,157 @@ it("keeps a visible gap for a single file and across picks in another search", (
   assert.equal(plan.gaps, 1);
   assert.equal(gapCandidate(plan, 1, [poster])?.path, poster);
   assert.equal(gapSelection([cliff], both.evidence, cleared).selection?.rows[0]!.label, "Cliff");
+
+  // Neither result alone can explain two selected notes and their missing pictures.
+  const gaps = gapSelection([jetty, cliff], single.evidence, cleared);
+  const pair = lineUp([jetty, cliff].map(widget), gaps.selection)!;
+  assert.equal(pair.gaps, 2);
+  assert.equal(gapCandidate(pair, 0, ["Posters/Cliff.svg"])?.path, "Posters/Cliff.svg");
+  assert.equal(gapCandidate(pair, 1, [poster])?.path, poster);
+  assert.deepEqual(gapSelection([jetty], gaps.evidence, cleared).selection, single.selection);
+  assert.equal(gapSelection([...paths, cliff], both.evidence, cleared).selection?.gaps, 2);
+
+  // Pick the now-complete Jetty row. Switching to Files keeps it complete,
+  // and removing just the poster brings back the original gap.
+  const full = [jetty, cliff, poster];
+  const complete = gapSelection(full, gaps.evidence, cleared);
+  const switched = gapSelection(full, complete.evidence);
+  assert.equal(switched.selection?.gaps, 1);
+  assert.deepEqual(switched.selection?.rows[1]!.paths, [jetty, poster]);
+  assert.deepEqual(gapSelection([jetty, cliff], switched.evidence).selection, gaps.selection);
+  const partial = gapSelection([poster, cliff], switched.evidence).selection!;
+  assert.equal(partial.sets, 1);
+  assert.deepEqual(partial.rows[1]!.paths, [poster]);
+});
+
+it("keeps opposite gaps from different searches through Start and Place", () => {
+  const jetty = "Trip/Notes/Jetty.md";
+  const cliff = "Exports/Cliff.svg";
+  const poster = "Exports/Jetty.svg";
+  const note = "Trip/Notes/Cliff.md";
+  const trip = [
+    jetty,
+    "Trip/Notes/Beach.md",
+    "Trip/Posters/Beach.svg",
+    "Trip/Notes/Market.md",
+    "Trip/Posters/Market.svg",
+  ];
+  const filtered = fileSets(trip)!;
+  const cleared = fileSets([...trip, poster, "Exports/Dock.md", "Exports/Dock.svg", cliff])!;
+  const first = gapSelection([jetty], undefined, filtered);
+  const paths = [jetty, cliff];
+  const both = gapSelection(paths, first.evidence, cleared);
+  const start = gapSelection(paths, both.evidence, cleared);
+  const plan = lineUp(paths.map(widget), start.selection)!;
+  assert.equal(plan.gaps, 2);
+  assert.deepEqual(plan.rows, [
+    { label: "Cliff", paths: [cliff], missing: ["Note"] },
+    { label: "Jetty", paths: [jetty], missing: ["Picture"] },
+  ]);
+  const files = paths.map(widget).map((file) => ({ ...file, bounds: plan.places.get(file.id)! }));
+  for (const [index, target] of [note, poster].entries()) {
+    const { path, at } = gapCandidate(plan, index, [note, poster])!;
+    assert.equal(path, target);
+    files.push({ id: path, path, bounds: { ...at, ...widgetSize({ kind: "file", path }) } });
+    const filled = lineUp(files, start.selection, [plan])!;
+    assert.equal(filled.gaps, 1 - index);
+    assert.deepEqual(filled.frames, plan.frames);
+  }
+});
+
+it("carries only chosen rows between disjoint searches and leaves partial picks loose", () => {
+  const east = fileSets(["East/A.md", "East/B.md", "East/B.pdf", "East/C.md", "East/C.pdf"])!;
+  const west = fileSets(
+    ["D", "E", "F"].flatMap((name) => [
+      "West/" + name + ".md",
+      "West/" + name + ".wav",
+      ...(name === "D" ? [] : ["West/" + name + ".svg", "West/" + name + ".csv"]),
+    ]),
+  )!;
+  const a = "East/A.md";
+  const d = ["West/D.md", "West/D.wav"];
+  const first = gapSelection([a], undefined, east);
+  const paths = [a, ...d, "West/E.svg", "loose.pdf"];
+  const both = gapSelection(paths, first.evidence, west);
+  const plan = lineUp(paths.map(widget), gapSelection(paths, both.evidence).selection)!;
+  assert.equal(plan.gaps, 3);
+  assert.deepEqual(plan.columns, ["Note", "CSV", "Picture", "Audio", "PDF"]);
+  assert.deepEqual(plan.rows.slice(0, plan.sets), [
+    { label: "A", paths: [a], missing: ["PDF"] },
+    { label: "D", paths: d, missing: ["CSV", "Picture"] },
+  ]);
+  assert.deepEqual(
+    plan.rows.slice(plan.sets).flatMap((row) => row.paths),
+    ["West/E.svg", "loose.pdf"],
+  );
+  assert.equal(plan.places.size, paths.length);
+  assert.equal(gapCandidate(plan, 1, ["West/D.svg"])?.path, "West/D.svg");
+  assert.deepEqual(both.evidence!.rows, plan.rows.slice(0, plan.sets));
+
+  const partial = gapSelection(toggleFiles(paths, [d[1]!]), both.evidence, west);
+  assert.equal(partial.selection?.gaps, 1);
+  assert.deepEqual(partial.evidence, first.evidence);
+  const again = gapSelection(paths, partial.evidence, west);
+  assert.deepEqual(again.selection, both.selection);
+  const onlyWest = gapSelection(toggleFiles(paths, [a]), again.evidence);
+  assert.equal(onlyWest.selection?.gaps, 2);
+  assert.equal(gapSelection([], onlyWest.evidence, east).evidence, undefined);
+  assert.deepEqual(gapSelection(paths, onlyWest.evidence, east).selection, both.selection);
+});
+
+it("stacks same-name picks once and never takes the first of two loose versions", () => {
+  const search = (folder: string) =>
+    fileSets(["A.md", "B.md", "B.pdf", "C.md", "C.pdf"].map((file) => folder + "/" + file))!;
+  const east = "East/A.md";
+  const west = "West/A.md";
+  const first = gapSelection([east], undefined, search("East"));
+  const both = gapSelection([east, west], first.evidence, search("West"));
+  const plan = lineUp([east, west].map(widget), both.selection)!;
+  assert.deepEqual(plan.rows, [{ label: "A", paths: [east, west], missing: ["PDF"] }]);
+  assert.deepEqual(gapSelection([east], both.evidence).selection, first.selection);
+  assert.deepEqual(gapSelection([west], both.evidence).selection?.rows[0]!.paths, [west]);
+
+  const loose = ["Archive/A (1).pdf", "Exports/A.pdf"];
+  for (const versions of [loose, loose.toReversed()]) {
+    const paths = [east, west, ...versions];
+    const selection = gapSelection(paths, both.evidence).selection;
+    const mixed = lineUp(paths.map(widget), selection)!;
+    assert.deepEqual(mixed.rows, [...plan.rows, { label: "PDF", paths: loose, missing: [] }]);
+    assert.equal(gapCandidate(mixed, 0, loose), undefined);
+    const after = lineUp(paths.slice(0, -1).map(widget), selection, [mixed])!;
+    assert.deepEqual(after.rows[0], plan.rows[0]);
+  }
+});
+
+it("recognises a newly visible gap on an already picked pair without erasing earlier gaps", () => {
+  const pair = ["A.md", "A.svg"];
+  const pairs = [...pair, "B.md", "B.svg", "C.md", "C.svg"];
+  const complete = gapSelection(pair, undefined, fileSets(pairs));
+  const prints = gapSelection(pair, complete.evidence, fileSets([...pairs, "B.pdf", "C.pdf"]));
+  assert.deepEqual(prints.selection?.rows[0]!.missing, ["PDF"]);
+  const again = gapSelection(pair, prints.evidence, fileSets(pairs));
+  assert.deepEqual(again.selection, prints.selection);
+  assert.deepEqual(complete.selection?.rows[0]!.missing, []);
+});
+
+it("keeps name and folder evidence distinct even when they share a label", () => {
+  const named = fileSets(["Jetty.md", "B.md", "B.pdf", "C.md", "C.pdf"])!;
+  const folders = fileSets(
+    ["Jetty", "Beach", "Market"].flatMap((dir) => [
+      "Trip/" + dir + "/notes.md",
+      "Trip/" + dir + "/map.svg",
+      ...(dir === "Jetty" ? [] : ["Trip/" + dir + "/list.pdf"]),
+    ]),
+  )!;
+  const first = gapSelection(["Jetty.md"], undefined, named);
+  const paths = ["Jetty.md", "Trip/Jetty/notes.md", "Trip/Jetty/map.svg"];
+  const both = gapSelection(paths, first.evidence, folders);
+  const plan = lineUp(paths.map(widget), both.selection)!;
+  assert.equal(plan.gaps, 2);
+  const keys = plan.rows.map((_, i) => rowKey(plan, i));
+  assert.deepEqual(keys.toSorted(), ["folder/Trip/Jetty", "name/jetty"]);
+  assert.equal(gapCandidate(plan, keys.indexOf("folder/Trip/Jetty"), ["Jetty.pdf"]), undefined);
+  assert.equal(gapCandidate(plan, keys.indexOf("name/jetty"), ["Jetty.pdf"])?.path, "Jetty.pdf");
 });
 
 it("keeps a gap picked alone even when the other sets stay in the folder", () => {
