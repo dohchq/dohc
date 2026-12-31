@@ -50,10 +50,21 @@ test("@canvas-takes copy a live note, compare two versions and keep an editable 
     await append(copy, "Bring seeds. And gloves.", " And a tray.");
     await button("Fit to canvas").click();
     await cameraStill(page);
+    // Start on the later draft and choose the original without selecting either card.
+    const settings = canvasWidget(page, copy).getByRole("button", { name: "Widget settings" });
+    await settings.press("ArrowDown");
+    await page.getByRole("menuitem", { name: "Compare with…" }).press("ArrowRight");
+    await expect(page.getByRole("menuitem", { name: "Garden", exact: true })).toBeFocused();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Compare notes" });
+    await expect(dialog.getByRole("button", { name: "Use B for change 1" })).toContainText(
+      "At seven.",
+    );
+    await page.keyboard.press("Escape");
+    await expect(settings).toBeFocused();
     for (const card of [original, canvasWidget(page, copy)])
       await card.locator(".cv-grip").click({ modifiers: ["Shift"] });
     await button("Compare").click();
-    const dialog = page.getByRole("dialog", { name: "Compare notes" });
     await expect(dialog).toBeVisible();
     await button("Use B for change 1").click();
     await expect(button("Use A for change 2")).toHaveAttribute("aria-pressed", "true");

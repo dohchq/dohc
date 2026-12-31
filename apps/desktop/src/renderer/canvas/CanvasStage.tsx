@@ -1,3 +1,4 @@
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import {
   Bot,
   CopyPlus,
@@ -75,9 +76,11 @@ import { canTakeNotes } from "./canvasTakesModel";
 import { keyboardPassage, startPassage, stillHere, type PassageDrag } from "./canvasPassage";
 import type { PassageCopy } from "./CopyPassage";
 import { canCompareImages } from "./canvasImageCompareModel";
+import { inCanvasOrder } from "./canvasPlayModel";
 import { isTypingAhead } from "./typeAhead";
 import { WidgetFrame } from "./WidgetSettings";
 import type { MenuEntry, MenuItem } from "../ui/Menu";
+import { NameLine } from "../ui/NameLine";
 import { CanvasInk, InkFailed, type InkProps } from "./CanvasInkLayer";
 import type { CameraLink } from "./types";
 import { CANVAS_MOVED } from "../editor/floatingMenuPosition";
@@ -145,6 +148,7 @@ interface Props {
   onNewCanvas?(ids: readonly string[]): void;
   onTryNote?(note: Placement): void;
   onCompare?(items: readonly Placement[]): void;
+  compareDetails?: ReadonlyMap<string, string>;
   onAskInRoom?(references: readonly string[]): void;
   onExpand(id: string): void;
   // A key gives no warning, so it leaves behind what the canvas mustn't close without one.
@@ -198,6 +202,10 @@ const LIFT_PX = 8;
 
 function client(event: { clientX: number; clientY: number }): Point {
   return { x: event.clientX, y: event.clientY };
+}
+
+function canCompare(items: readonly Placement[]) {
+  return items.length === 2 && (canTakeNotes(items) || canCompareImages(items));
 }
 
 // Focus on the paper, a widget's frame or a button around them leaves these keys to the canvas.
@@ -665,6 +673,36 @@ function CanvasStageInner(props: Props) {
     if (!active() || gesture.current || peek.shown() || !props.onAskInRoom) return;
     props.onAskInRoom(references);
     setPicked(NONE);
+  }
+
+  function compareWith(from: Placement) {
+    const matches = placements.filter(
+      (p) => p !== from && p.source?.kind === "file" && canCompare([from, p]),
+    );
+    const choices: MenuItem[] = [];
+    for (const p of inCanvasOrder(matches)) {
+      if (p.source?.kind !== "file") continue;
+      const name = fileDisplayName(p.source.path);
+      const detail = props.compareDetails?.get(p.source.path);
+      const title = detail ? name + " · " + detail : name;
+      choices.push({
+        id: "compare-" + p.id,
+        label: (
+          <>
+            <NameLine name={name} />
+            {detail && <NameLine name={detail} className="text-[12px] text-muted" />}
+          </>
+        ),
+        ariaLabel: title,
+        title,
+        onSelect: () => {
+          // Tied positions keep layout order, just as they do for a Shift selection.
+          const pair = placements.filter((item) => item === from || item === p);
+          props.onCompare?.(inCanvasOrder(pair));
+        },
+      });
+    }
+    return choices;
   }
 
   const cardMotion = useCardMotion({
@@ -1784,9 +1822,7 @@ function CanvasStageInner(props: Props) {
             onAsk={props.onAskInRoom && askInRoom}
             selected={selection}
             onCompare={
-              props.onCompare &&
-              selection.length === 2 &&
-              (canTakeNotes(selection) || canCompareImages(selection))
+              props.onCompare && canCompare(selection)
                 ? () => props.onCompare?.(selection)
                 : undefined
             }
@@ -1920,6 +1956,9 @@ function CanvasStageInner(props: Props) {
               <WidgetFrame
                 actions={actions}
                 alsoOn={props.alsoOn && (() => props.alsoOn!(p.id))}
+                compareWith={
+                  props.onCompare && p.source?.kind === "file" ? () => compareWith(p) : undefined
+                }
                 title={
                   <>
                     {(p.privateThread || p.decision || p.source?.kind === "room") && (
