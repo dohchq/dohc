@@ -1,8 +1,16 @@
+import {
+  CURRENT_READING,
+  documentEditUpdate,
+  markdownToYDoc,
+  yDocToMarkdown,
+} from "@dohc/ydoc-projection";
 import { expect, it, vi } from "vitest";
+import * as Y from "yjs";
 import { wikilinkTargets } from "../editor/wikilinkTarget";
 import { canvasContext } from "./canvasContext.testSupport";
+import { comparePaths, pathChoices, takenSteps, type PlayPath } from "./canvasPlayPaths";
 import { readTakeNotes } from "./canvasTakeNotes";
-import { readPlayPaths } from "./playRouteNotes";
+import { checkWalk, readPlayPaths, walkMarkdown } from "./playRouteNotes";
 import { verifyStoryFiles } from "./prepareStory";
 import type { StoryFile } from "./storyFiles";
 
@@ -32,8 +40,8 @@ function compare(
   first: string[],
   second: string[] = [],
   unplaced: string[] = [],
+  notes: [StoryFile, StoryFile] = [vans, boats],
 ) {
-  const notes: [StoryFile, StoryFile] = [vans, boats];
   vi.mocked(verifyStoryFiles).mockResolvedValue(
     new Set([...unplaced, ...[...notes, ...stops].map((s) => s.source.path)]),
   );
@@ -82,7 +90,7 @@ it("joins links from the editor picker with relative Markdown links in either or
   );
   expect(first).toEqual({
     edges: [
-      { from: "shop", to: "market", label: "Vans · Take the van." },
+      { from: "shop", to: "market", label: "Vans · Take the van.", reason: "Take the van." },
       { from: "market", to: "pier", label: "Vans" },
     ],
     skipped: 0,
@@ -94,6 +102,85 @@ it("joins links from the editor picker with relative Markdown links in either or
     ],
     skipped: 0,
   });
+});
+
+it("turns a chosen lantern repair into the first half of a shadow show", async () => {
+  const bench = card("bench", "Bay/Bench.md");
+  const spare = card("spare", "Attic/Lamp #2.md");
+  const local = card("local", "Bay/Lamp #2.md");
+  const glow = card("glow", "Bay/Glow.md");
+  const screen = card("screen", "Bay/Screen.md");
+  const stops = [bench, local, spare, glow, screen];
+  const repair = card("Repair · day / night", "Bay/Repair.md");
+  const power = card("Power", "Bay/Power.md");
+  const { first, second } = await compare(
+    stops,
+    [
+      "- [[Bench]] → [[Bay/Lamp %232|New]] — Wrong bulb.",
+      "- [[Bench]] → [[Attic/Lamp %232.md|Old]] — Warm · 5 V / USB.",
+    ],
+    [
+      "- [[Bench]] → [[Attic/Lamp %232.md|Old]] — Unplug first.",
+      "- [[Attic/Lamp %232.md|Old]] → [[Glow]]",
+      "- [[Bay/Lamp %232|New]] → [[Glow]] — Wrong socket.",
+    ],
+    [],
+    [repair, power],
+  );
+  const { edges } = comparePaths(first.edges, second.edges)!;
+  const path: PlayPath = {
+    sources: [repair.id, power.id],
+    from: bench.id,
+    destination: glow.id,
+    edges,
+  };
+  const trail = [bench.id, spare.id, glow.id];
+  expect(takenSteps(path, [bench.id, glow.id])).toBeUndefined();
+  expect(takenSteps(path, [bench.id, spare.id, bench.id, spare.id, glow.id])).toBeUndefined();
+  const checked = await checkWalk(
+    canvasContext({ folder: "Bay" }),
+    { path, trail, cards: [repair, power, ...stops] },
+    new AbortController().signal,
+  );
+  const kept = card("Lantern", "Bay/Lantern.md");
+  const text = walkMarkdown(checked, kept.source.path, []);
+  expect(text).toBe(
+    "- [[Bench]] → [[Attic/Lamp %232.md|Lamp #2]] — Warm · 5 V / USB. / Unplug first.\n" +
+      "- [[Attic/Lamp %232.md|Lamp #2]] → [[Glow]]\n",
+  );
+
+  // Edit the kept page in the normal document format before playing again.
+  const doc = markdownToYDoc(text, CURRENT_READING);
+  const update = documentEditUpdate(
+    Y.encodeStateAsUpdate(doc),
+    { find: "5 V", replacement: "five volts" },
+    { keepBlocks: true },
+  );
+  Y.applyUpdate(doc, update!);
+  const edited = yDocToMarkdown(doc);
+  doc.destroy();
+  const show = await compare(
+    stops,
+    [edited],
+    ["- [[Glow]] → [[Screen]] — Hold up a paper bird."],
+    [],
+    [kept, card("Shadows", "Bay/Shadows.md")],
+  );
+  expect(show.first.skipped).toBe(0);
+  expect(show.first.edges.map((step) => step.reason)).toEqual([
+    "Warm · five volts / USB. / Unplug first.",
+    undefined,
+  ]);
+  const next = comparePaths(show.first.edges, show.second.edges)!;
+  expect(next.needsBoth(screen.id)).toBe(true);
+  expect(next.together.get(screen.id)).toBe(3);
+  const walked = [bench.id];
+  for (const id of [spare.id, glow.id, screen.id]) {
+    const exits = next.edges.filter((step) => step.from === walked.at(-1));
+    const choices = pathChoices(next.edges, exits, screen.id, new Set(walked));
+    expect(choices.map((step) => step.to)).toEqual([id]);
+    walked.push(id);
+  }
 });
 
 it("does not guess from captions, distant namesakes or repeated cards", async () => {

@@ -1,10 +1,11 @@
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { linkResolver, type LinkResolver } from "@dohc/workspace-contracts/link-resolution";
-import { parseRichdocMarkdown } from "@dohc/ydoc-projection";
+import { parseRichdocMarkdown, serializeRichdocBody } from "@dohc/ydoc-projection";
 import type { JSONContent } from "@tiptap/core";
+import { wikilinkTargets } from "../editor/wikilinkTarget";
 import { workspaceLinkTarget } from "../linkActivation";
 import { basenameOf, dirnameOf } from "../path";
-import type { PlayEdge } from "./canvasPlayModel";
+import { takenSteps, type PlayPath, type PlayStep } from "./canvasPlayPaths";
 import { maxTakeParseLength } from "./canvasTakeLinks";
 import { NoteUnavailable, readTakeNotes, sections, type Snapshot } from "./canvasTakeNotes";
 import { canTakeNotes } from "./canvasTakesModel";
@@ -12,11 +13,15 @@ import { verifyStoryFiles } from "./prepareStory";
 import type { StoryFile } from "./storyFiles";
 import type { CanvasContext } from "./types";
 
-function routeBody(note: Snapshot) {
-  if (note.text.length > maxTakeParseLength)
+function checkLength(text: string, label: string) {
+  if (text.length > maxTakeParseLength)
     throw new NoteUnavailable(
-      `Play reads up to ${maxTakeParseLength.toLocaleString()} UTF-16 units per note. “${note.label}” has ${note.text.length.toLocaleString()}.`,
+      `Play reads up to ${maxTakeParseLength.toLocaleString()} UTF-16 units per note. “${label}” has ${text.length.toLocaleString()}.`,
     );
+}
+
+function routeBody(note: Snapshot) {
+  checkLength(note.text, note.label);
   try {
     return parseRichdocMarkdown(sections(note).body).content ?? [];
   } catch {
@@ -34,7 +39,12 @@ function linkMark(node?: JSONContent) {
 
 // The editor stores a wikilink as a node and a Markdown link as a mark.
 // Only the target matters. Never look up a caption or open a link.
-function routeLinks(note: Snapshot, byPath: Map<string, StoryFile[]>, resolver: LinkResolver) {
+function routeLinks(
+  note: Pick<Snapshot, "path" | "label">,
+  body: JSONContent[],
+  byPath: Map<string, StoryFile[]>,
+  resolver: LinkResolver,
+) {
   const folder = dirnameOf(note.path);
   function cardId(node?: JSONContent) {
     if (node?.type !== "wikilink" && node?.type !== "text") return;
@@ -62,9 +72,9 @@ function routeLinks(note: Snapshot, byPath: Map<string, StoryFile[]>, resolver: 
     return matches?.length === 1 ? matches[0]!.id : undefined;
   }
 
-  const edges: PlayEdge[] = [];
+  const edges: PlayStep[] = [];
   let skipped = 0;
-  for (const block of routeBody(note)) {
+  for (const block of body) {
     if (block.type !== "bulletList" && block.type !== "orderedList") continue;
     for (const item of block.content ?? []) {
       const row = item.content?.[0];
@@ -96,7 +106,12 @@ function routeLinks(note: Snapshot, byPath: Map<string, StoryFile[]>, resolver: 
         ?.trim()
         .replace(/^[-–—]\s*/, "")
         .replace(/\s+/g, " ");
-      edges.push({ from, to, label: why ? note.label + " · " + why : note.label });
+      edges.push({
+        from,
+        to,
+        label: why ? note.label + " · " + why : note.label,
+        ...(why && { reason: why }),
+      });
     }
   }
   return { edges, skipped };
@@ -118,11 +133,86 @@ export async function readPlayPaths(
   // page can take precedence over a namesake on the canvas.
   const resolver = linkResolver(visible);
   const byPath = Map.groupBy(stops, (card) => card.source.path);
-  const first = routeLinks(snapshots[0]!, byPath, resolver);
-  const second = routeLinks(snapshots[1]!, byPath, resolver);
+  const read = (note: Snapshot) => routeLinks(note, routeBody(note), byPath, resolver);
+  const first = read(snapshots[0]!);
+  const second = read(snapshots[1]!);
   const used = new Set([...first.edges, ...second.edges].flatMap((e) => [e.from, e.to]));
   const linked = stops.filter((p) => used.has(p.id));
   // A warm card may have kept its old path through a failed lookup.
   if (linked.length) await verifyStoryFiles(ctx, linked, signal, "play");
   return { first, second, linked };
+}
+
+export type Walk = { cards: readonly StoryFile[]; path: PlayPath; trail: readonly string[] };
+
+// No need to reopen any editor, read the stops or settle either original.
+// Keep the advice the reader actually saw, even if the notes have since changed.
+export async function checkWalk(
+  ctx: CanvasContext,
+  { cards, path, trail }: Walk,
+  signal: AbortSignal,
+) {
+  const steps = takenSteps(path, trail);
+  const byId = new Map(cards.map((card) => [card.id, card]));
+  const files = [...path.sources, ...trail].flatMap((id) => byId.get(id) ?? []);
+  if (!steps || files.length !== trail.length + 2)
+    throw new NoteUnavailable("A step is missing. Find the path again.");
+  const visible = await verifyStoryFiles(ctx, files, signal, "play");
+  return { steps, byId, visible, byPath: Map.groupBy(cards, (card) => card.source.path) };
+}
+
+export function walkMarkdown(
+  { steps, byId, visible, byPath }: Awaited<ReturnType<typeof checkWalk>>,
+  path: string,
+  folders: readonly string[],
+) {
+  const files = [...visible, path];
+  const pick = wikilinkTargets([...files, ...folders]);
+  function link(id: string) {
+    const file = byId.get(id)!.source.path;
+    const target = pick(path, file);
+    const name = fileDisplayName(file);
+    // Match the picker's alias rules, including the engine's indexing limit.
+    const label =
+      name !== target &&
+      !/[\]\r\n]/.test(name) &&
+      target.length + 1 + name.replace(/[|\\]/g, "\\$&").length <= 500
+        ? name
+        : null;
+    return { type: "wikilink", attrs: { target, label } };
+  }
+  const content = steps.map(({ from, to, reason }) => ({
+    type: "listItem",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          link(from),
+          { type: "text", text: " → " },
+          link(to),
+          ...(reason ? [{ type: "text", text: " — " + reason }] : []),
+        ],
+      },
+    ],
+  }));
+  const text =
+    serializeRichdocBody({ type: "doc", content: [{ type: "bulletList", content }] }) + "\n";
+  const label = fileDisplayName(path);
+  checkLength(text, label);
+  // Read the actual Markdown back as Find a path will, with the new page
+  // itself in the resolver. Refuse a skipped, redirected or reformatted step.
+  const body = parseRichdocMarkdown(text).content ?? [];
+  const { edges, skipped } = routeLinks({ path, label }, body, byPath, linkResolver(files));
+  if (
+    skipped ||
+    edges.length !== steps.length ||
+    steps.some(({ from, to, reason }, i) => {
+      const edge = edges[i]!;
+      return from !== edge.from || to !== edge.to || reason !== edge.reason;
+    })
+  )
+    throw new NoteUnavailable(
+      "Couldn’t keep every step. Check for repeated cards or changes to the links.",
+    );
+  return text;
 }
