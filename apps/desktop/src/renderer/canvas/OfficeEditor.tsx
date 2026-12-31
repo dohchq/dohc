@@ -1,4 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
 import { createPortal } from "react-dom";
 import { FilePenLine, ArrowUpRight } from "lucide-react";
 import { bridge } from "../bridge";
@@ -12,15 +21,42 @@ import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { useRequestSequence } from "../useRequestSequence";
 import type { FileContext } from "./CanvasFile";
 
-type Props = { ctx: FileContext; path: string; revision: number };
+const EditOffice = createContext<((path: string) => void) | null>(null);
+type Destination = { workspaceId: string; showCopy?: (path: string) => void };
 
-export function OfficeActions(props: Props) {
+// The card may vanish during sync, a rename or a layout change. Keep the open
+// file and its version in the home until the person saves or discards it.
+export function OfficeHost({
+  children,
+  revisionFor,
+  ...destination
+}: Destination & { children: ReactNode; revisionFor: (path: string) => number }) {
+  const [path, edit] = useState<string>();
+  return (
+    <EditOffice.Provider value={edit}>
+      {children}
+      {path &&
+        createPortal(
+          <OfficeEditor
+            {...destination}
+            path={path}
+            revision={revisionFor(path)}
+            close={() => edit(undefined)}
+          />,
+          document.body,
+        )}
+    </EditOffice.Provider>
+  );
+}
+
+export function OfficeActions(props: { ctx: FileContext; path: string }) {
   const requests = useRequestSequence([props.ctx.workspaceId, props.path]);
-  const [editing, setEditing] = useState(false);
+  const edit = useContext(EditOffice);
+  if (!edit) return null;
   return (
     <>
       <div className="cv-doc-bar">
-        <button type="button" className="cv-btn" onClick={() => setEditing(true)}>
+        <button type="button" className="cv-btn" onClick={() => edit(props.path)}>
           <FilePenLine size={15} /> Edit a copy
         </button>
         <button
@@ -38,14 +74,30 @@ export function OfficeActions(props: Props) {
           <ArrowUpRight size={15} /> Open in default app
         </button>
       </div>
-      {editing &&
-        createPortal(<OfficeEditor {...props} close={() => setEditing(false)} />, document.body)}
     </>
   );
 }
 
-function OfficeEditor({ ctx, path, revision, close }: Props & { close: () => void }) {
-  const { workspaceId } = ctx;
+function exportWarning(reason: unknown) {
+  switch (reason) {
+    case "formula":
+      return "Some formulas still use the old sheet name. Check the totals in this copy.";
+    case "formatting":
+      return "Some paragraphs will keep their original formatting.";
+    case "structure":
+      return "Some document structure or formatting will be lost in this copy.";
+    default:
+      return "Some workbook references could not be updated in this copy.";
+  }
+}
+
+function OfficeEditor({
+  workspaceId,
+  showCopy,
+  path,
+  revision,
+  close,
+}: Destination & { path: string; revision: number; close: () => void }) {
   const name = basenameOf(path);
   const [origin] = useState(() => "dohc-office://" + crypto.randomUUID());
   const [initial] = useState(revision);
@@ -57,6 +109,7 @@ function OfficeEditor({ ctx, path, revision, close }: Props & { close: () => voi
   const [ready, setReady] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [review, setReview] = useState<{ message: string; write: () => void }>();
   const [problem, fail] = useState("");
   const [discard, setDiscard] = useState(false);
   const request = useRef<number | "idle" | "saving">("idle");
@@ -118,13 +171,13 @@ function OfficeEditor({ ctx, path, revision, close }: Props & { close: () => voi
           break;
         case "error":
           if (
-            request.current !== "saving" &&
-            (data.id === undefined || request.current === data.id)
+            request.current === "idle" ||
+            (typeof request.current === "number" && request.current === data.id)
           ) {
             clearTimeout(deadline.current);
             request.current = "idle";
             setBusy(false);
-            fail("The editor couldn’t complete that action. Check the file in its default app.");
+            fail("The editor could not complete that action. Check the file in its default app.");
           }
           break;
         case "export": {
@@ -135,32 +188,49 @@ function OfficeEditor({ ctx, path, revision, close }: Props & { close: () => voi
           )
             return;
           clearTimeout(deadline.current);
-          request.current = "saving";
-          void bridge()
-            .saveOfficeCopy({
-              workspaceId,
-              relativePath: path,
-              bytes: data.bytes,
-              versionId: value.versionId,
-            })
-            .then(
-              (copy) => {
-                if (port.current !== port1) return;
-                pending.current = false;
-                port1.close();
-                port.current = null;
-                saved(copy.path);
-                setBusy(false);
-              },
-              (reason) => {
-                if (port.current !== port1) return;
-                request.current = "idle";
-                setBusy(false);
-                fail(
-                  ipcErrorMessage(reason, "Could not save this copy. Check Files before retrying."),
-                );
-              },
+          if (data.bytes.byteLength > MAX_VERSIONED_BINARY_FILE_BYTES) {
+            request.current = "idle";
+            setBusy(false);
+            fail(
+              `Editing allows 10 MiB (10,485,760 bytes). This copy uses ${data.bytes.byteLength.toLocaleString("en-US")} bytes. Reduce its size before saving.`,
             );
+            return;
+          }
+          const write = () => {
+            if (port.current !== port1 || request.current !== data.id) return;
+            setReview(undefined);
+            request.current = "saving";
+            void bridge()
+              .saveOfficeCopy({
+                workspaceId,
+                relativePath: path,
+                bytes: data.bytes,
+                versionId: value.versionId,
+              })
+              .then(
+                (copy) => {
+                  if (port.current !== port1) return;
+                  pending.current = false;
+                  port1.close();
+                  port.current = null;
+                  saved(copy.path);
+                  setBusy(false);
+                },
+                (reason) => {
+                  if (port.current !== port1) return;
+                  request.current = "idle";
+                  setBusy(false);
+                  fail(
+                    ipcErrorMessage(
+                      reason,
+                      "Could not save this copy. Check Files before retrying.",
+                    ),
+                  );
+                },
+              );
+          };
+          if (data.warning) setReview({ message: exportWarning(data.warning), write });
+          else write();
           break;
         }
       }
@@ -207,14 +277,30 @@ function OfficeEditor({ ctx, path, revision, close }: Props & { close: () => voi
           <>
             <span role="status">Saved {basenameOf(result)}</span>
             <SecondaryButton onClick={close}>Done</SecondaryButton>
-            <PrimaryButton
+            {showCopy && (
+              <PrimaryButton
+                onClick={() => {
+                  close();
+                  showCopy(result);
+                }}
+              >
+                Show on canvas
+              </PrimaryButton>
+            )}
+          </>
+        ) : review ? (
+          <>
+            <span role="alert">{review.message}</span>
+            <SecondaryButton
               onClick={() => {
-                close();
-                ctx.open({ kind: "file", path: result });
+                request.current = "idle";
+                setReview(undefined);
+                setBusy(false);
               }}
             >
-              Show on canvas
-            </PrimaryButton>
+              Keep editing
+            </SecondaryButton>
+            <PrimaryButton onClick={review.write}>Save anyway</PrimaryButton>
           </>
         ) : discard ? (
           <>

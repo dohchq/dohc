@@ -1,6 +1,13 @@
 import { fromBufferPromise } from "yauzl";
 import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
+import { admitPath } from "./workspaceFileMoves";
+import { resolveWorkspaceMaterializePath } from "./workspaceAssets";
+import {
+  historyPathAdmission,
+  policyAdmitsNewPath,
+  readWorkspaceEnginePolicy,
+} from "./workspaceEnginePolicyFile";
 
 const roots = {
   docx: "word/document.xml",
@@ -8,11 +15,37 @@ const roots = {
   pptx: "ppt/presentation.xml",
 };
 
-export function officeFormat(path: string) {
+function officeFormat(path: string) {
   const ext = /\.(docx|xlsx|pptx)$/i.exec(path)?.[1]?.toLowerCase();
   if (!ext || isSharedWithMePath(path))
     throw new Error("Choose a Word, Excel or PowerPoint file in your own home.");
   return ext as keyof typeof roots;
+}
+
+// A workspace refresh can remove the original while its draft is open.
+// Validate the name and folder even when the file no longer exists. A copy
+// must never turn an excluded original into a tracked file or follow a link.
+export async function officeDestination(rootPath: string, path: string, n = 1) {
+  const format = officeFormat(path);
+  const source = await admitPath(rootPath, path);
+  const original = await resolveWorkspaceMaterializePath(rootPath, source.path);
+  if (original.resolvedPath !== source.path || source.physical !== source.path)
+    throw new Error("Choose the original Office file in its own folder.");
+  const stem = source.path.slice(0, -5).replace(/ \(edited(?: \d+)?\)$/, "");
+  const sibling = `${stem} (edited${n === 1 ? "" : " " + n}).${format}`;
+  const copy = await resolveWorkspaceMaterializePath(rootPath, sibling);
+  const policy = await readWorkspaceEnginePolicy(rootPath);
+  const allowed = historyPathAdmission(policy);
+  if (
+    copy.resolvedPath !== sibling ||
+    !allowed(source.path) ||
+    !allowed(sibling) ||
+    !policyAdmitsNewPath(policy, sibling)
+  )
+    throw new Error(
+      "History cannot record this file and its copy. Check the folder and file rules.",
+    );
+  return { path: sibling, target: copy.resolvedAbsolute };
 }
 
 // Neither the frame nor the renderer supplies the destination. Only accept an

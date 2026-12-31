@@ -413,6 +413,12 @@ See the [phone page tests](../../services/sync-relay/src/phonePages.test.ts),
 the [owner connection tests](../../services/sync-relay/src/namedLiveRoutes.test.ts),
 and the [native phone open proof](../../services/share-web/src/selfHostedLiveNative.integration.ts).
 
+## Office copies on desktop
+
+Opening an Office editor gives a sandboxed frame the file’s bytes and name over a private message port. Each session gets a separate `dohc-office://` origin. The protocol serves bundled scripts, workers, fonts and WebAssembly only. It cannot read workspace paths. The frame receives no desktop bridge and cannot navigate to another document. Its content policy restricts connections to its own origin.
+
+The desktop asks for an export only after the person chooses to save. It accepts one response for the current request and asks for confirmation if the editor reports a loss. The main process checks ownership, the file type, History policy and the open version. It derives the destination beside the source and creates a new file exclusively. The source may have moved while the editor was open. The new file follows the destination folder’s sharing rules. A received share cannot open this editor.
+
 ## Live documents have one canonical host
 
 The session host holds the canonical Y.Doc. It journals accepted updates durably

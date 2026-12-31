@@ -254,14 +254,7 @@ export function FileWidget({
         />
       )}
       {props.sync && <p className="cv-file-sync">{largeFileNote(props.sync)}</p>}
-      {opened && office && (
-        <OfficeActions
-          key={JSON.stringify([ctx.workspaceId, path, versionEpoch])}
-          ctx={ctx}
-          path={path}
-          revision={props.revision}
-        />
-      )}
+      {opened && office && <OfficeActions ctx={ctx} path={path} />}
       {opened ? (
         <CanvasFile {...props} followed />
       ) : (

@@ -1,7 +1,6 @@
 import type { RecordShareMove } from "./workspaceShareMoves";
-import { dirname } from "node:path";
 import { SaveOfficeCopyPayload } from "../ipc/contracts/files";
-import { checkOfficePackage, officeFormat } from "./officeCopy";
+import { checkOfficePackage, officeDestination } from "./officeCopy";
 import { duplicateWorkspaceFile } from "./workspaceDuplicate";
 import { DuplicateWorkspaceFilePayload, DuplicateWorkspaceFileResult } from "../ipc/bridgeContract";
 import { createHash, randomUUID } from "node:crypto";
@@ -714,21 +713,18 @@ export function createWorkspaceFileMutationOwner<
           await checkOfficePackage(input.relativePath, input.bytes);
           const { rootPath } = workspace;
           return withStaleSensitiveWorkspaceOperation(rootPath, async (lease) => {
-            const source = await resolveWorkspaceFile(rootPath, input.relativePath);
-            const format = officeFormat(source.normalized);
-            if (officeFormat(source.resolvedPath) !== format) throw pathChanged();
-            const stem = source.normalized.slice(0, -5);
             for (let n = 1; n <= 1000; n++) {
-              const path = `${stem} (edited${n === 1 ? "" : " " + n}).${format}`;
+              const { path, target } = await officeDestination(rootPath, input.relativePath, n);
+              if (path === input.relativePath) continue;
               await refuseMoveAcrossShareMount(
                 rootPath,
-                source.normalized,
+                input.relativePath,
                 path,
                 storedShareMounts(workspace),
                 shareMountRegistryIsPresent(workspace),
               );
-              const { target } = await prepareNewFile(rootPath, path, input.bytes);
-              if (dirname(target) !== dirname(source.realTarget)) throw pathChanged();
+              const checked = await prepareNewFile(rootPath, path, input.bytes);
+              if (checked.target !== target) throw pathChanged();
               assertCurrent();
               try {
                 const written = await withOrderedWorkspaceTargetPathInLease(

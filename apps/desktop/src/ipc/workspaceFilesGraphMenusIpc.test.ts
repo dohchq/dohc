@@ -335,6 +335,24 @@ describe("registered workspace file handlers", () => {
     await expect(read()).rejects.toThrow();
   });
 
+  it("refuses to open an Office draft if History excludes the source or the copy", async () => {
+    const h = await harness();
+    const bytes = buildStoreZip([
+      { path: "[Content_Types].xml", data: Buffer.from("<Types/>") },
+      { path: "xl/workbook.xml", data: Buffer.from("<workbook/>") },
+    ]);
+    const input = { workspaceId: h.workspace.workspaceId, relativePath: "Costs.xlsx" };
+    await writeFile(join(h.workspace.rootPath, input.relativePath), bytes);
+    const folder = join(h.workspace.rootPath, ".dohc");
+    await mkdir(folder, { recursive: true });
+    for (const path of ["Costs.xlsx", "Costs (edited).xlsx"]) {
+      await writeFile(join(folder, "files.toml"), `[[rule]]\npath = "${path}"\ntracked = false\n`);
+      await expect(h.invoke(workspaceFileOperations.readOfficeFile.channel, input)).rejects.toThrow(
+        "History",
+      );
+    }
+  });
+
   it("rechecks both tracked objects before a comparison can use their file tokens", async () => {
     const h = await harness();
     const paths = ["sun.png", "moon.png"];

@@ -604,9 +604,16 @@ describe("a person's own file writes", () => {
     await expect(
       t.owner.saveOfficeCopy(trustedEvent, { ...input, relativePath: "Report.docx" }),
     ).rejects.toThrow("Office file");
+    await rm(source);
+    await rm(other);
+    expect(await t.owner.saveOfficeCopy(trustedEvent, input)).toEqual({
+      path: "Pitch (edited).pptx",
+    });
+    expect(await readFile(other)).toEqual(bytes);
+    await expect(access(source)).rejects.toThrow();
     t.workspace.shareView = {};
     await expect(t.owner.saveOfficeCopy(trustedEvent, input)).rejects.toThrow();
-    expect(capture.writeAuthoredFile).toHaveBeenCalledTimes(2);
+    expect(capture.writeAuthoredFile).toHaveBeenCalledTimes(3);
   });
 
   it("pins a local Main edit to History and never falls back to a different version or the disk", async () => {

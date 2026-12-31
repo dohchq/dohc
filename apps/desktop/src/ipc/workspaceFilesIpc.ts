@@ -5,7 +5,7 @@ import { ListWorkspaceHeadingsPayload, ListWorkspaceHeadingsResult } from "./con
 import { extractWorkspaceHeadings, workspaceHeadingRecords } from "../workspaces/workspaceHeadings";
 import { contentToken, createFileTokens } from "../workspaces/fileTokens";
 import { documentPreviews } from "../workspaces/documentPreviews";
-import { checkOfficePackage, officeFormat } from "../workspaces/officeCopy";
+import { checkOfficePackage, officeDestination } from "../workspaces/officeCopy";
 import { canvasSizeSkip, isLargeFile } from "../workspaces/largeFiles";
 import { basename, isAbsolute } from "node:path";
 import { validateUserReadPath } from "@dohc/workspace-core";
@@ -775,10 +775,11 @@ export function createWorkspaceFilesIpc<
     readOfficeFile: async ({ relativePath }, { operation }) => {
       const { workspace } = operation;
       assertWritableWorkspace(workspace);
-      officeFormat(relativePath);
+      if ("readOnly" in workspace && workspace.readOnly) throw new Error("This home is read-only.");
       if (!withVersionLock) throw new Error("History is unavailable.");
       return withVersionLock(workspace, async (versionId) => {
         if (!versionId) throw new Error("Wait for History to open before editing.");
+        await officeDestination(workspace.rootPath, relativePath);
         await ensureOwnedProjectionCurrent(workspace, relativePath);
         if ((await externalOpen(workspace, relativePath)).readOnlyCopy)
           throw new Error("This file is read-only.");

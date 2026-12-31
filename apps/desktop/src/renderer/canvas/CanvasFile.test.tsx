@@ -12,6 +12,7 @@ import { WidgetFrame } from "./WidgetSettings";
 import { canvasContext } from "./canvasContext.testSupport";
 import type { LargeFileSync } from "../../ipc/bridgeContract";
 import { saveDraftsBeforeVersionChange } from "../pendingEditorDrafts";
+import { OfficeHost } from "./OfficeEditor";
 
 it("keeps the Office draft through unrelated refreshes and only writes an explicitly requested export", async () => {
   const ctx = context();
@@ -29,9 +30,19 @@ it("keeps the Office draft through unrelated refreshes and only writes an explic
       port2 = {};
     },
   );
-  const widget = (mountContentEpoch: number) => (
+  const widget = (mountContentEpoch: number, removed = false) => (
     <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
-      <FileWidget ctx={{ ...ctx, mountContentEpoch }} path="Plan.pptx" revision={1} inUse showing />
+      <OfficeHost workspaceId={ctx.workspaceId} revisionFor={() => 1}>
+        {!removed && (
+          <FileWidget
+            ctx={{ ...ctx, mountContentEpoch, versionEpoch: mountContentEpoch }}
+            path="Plan.pptx"
+            revision={1}
+            inUse
+            showing
+          />
+        )}
+      </OfficeHost>
     </WorkspaceSessionProvider>
   );
   const view = render(widget(0));
@@ -41,6 +52,8 @@ it("keeps the Office draft through unrelated refreshes and only writes an explic
   const reply = (data: unknown) => act(() => port.onmessage({ data }));
   reply({ kind: "ready" });
   view.rerender(widget(1));
+  expect(screen.getByTitle("Edit Plan.pptx")).toBe(frame);
+  view.rerender(widget(2, true));
   expect(screen.getByTitle("Edit Plan.pptx")).toBe(frame);
   expect(await saveDraftsBeforeVersionChange(ctx.workspaceId)).toContain("Plan.pptx");
   fireEvent.click(screen.getByText("Close"));
@@ -55,7 +68,13 @@ it("keeps the Office draft through unrelated refreshes and only writes an explic
   fireEvent.click(screen.getByText("Save a copy"));
   reply({ kind: "export", bytes, id: postMessage.mock.calls[0]![0].id });
   expect(saveOfficeCopy).not.toHaveBeenCalled();
-  reply({ kind: "export", bytes, id: postMessage.mock.calls[1]![0].id });
+  reply({ kind: "export", bytes, id: postMessage.mock.calls[1]![0].id, warning: "formatting" });
+  expect(saveOfficeCopy).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Keep editing"));
+  fireEvent.click(screen.getByText("Save a copy"));
+  reply({ kind: "export", bytes, id: postMessage.mock.calls[2]![0].id, warning: "formula" });
+  expect(screen.getByRole("alert").textContent).toContain("formula");
+  fireEvent.click(screen.getByText("Save anyway"));
   expect(await screen.findByText("Saved Plan (edited).pptx")).toBeTruthy();
   expect(saveOfficeCopy).toHaveBeenCalledExactlyOnceWith({
     workspaceId: ctx.workspaceId,
