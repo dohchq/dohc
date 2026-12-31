@@ -216,15 +216,21 @@ it("does not claim a pasted vote restored after the reader deleted the original"
   expect(draft.value).toBe(quote + "\n\nMy pick is “Booth”.");
 });
 
-it("keeps an untouched choice when one Undo spans a long comment", () => {
-  const { draft, edit, find } = pickPier();
-  const pick = draft.value;
-  edit(pick.length, pick.length, "\n");
-  for (let i = 0; i < 600; i++) edit(draft.value.length, draft.value.length, "a");
-  edit(pick.length + 1, draft.value.length, "", "historyUndo");
-  find("#pick-left").click();
-  expect(draft.value).toBe("My pick is “Booth”.\n");
-});
+it.each(["above", "beside", "below"])(
+  "keeps the choice after one Undo of a long comment %s it",
+  (where) => {
+    const { draft, edit, find } = pickPier();
+    const before = where === "above" ? "Earlier note.\n" : "";
+    const after = where === "below" ? "\n" : "";
+    edit(0, 0, before);
+    edit(draft.value.length, draft.value.length, after);
+    const at = where === "above" ? 2 : draft.value.length;
+    for (let i = 0; i < 600; i++) edit(at + i, at + i, "a");
+    edit(at, at + 600, "", "historyUndo");
+    find("#pick-left").click();
+    expect(draft.value).toBe(before + "My pick is “Booth”." + after);
+  },
+);
 
 it("leaves a pasted quotation in place after backspacing down to the period", () => {
   const { draft, edit, find } = pickPier();

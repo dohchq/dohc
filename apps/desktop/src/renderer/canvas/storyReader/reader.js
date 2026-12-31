@@ -290,11 +290,10 @@
         current = index;
         lastPick = drafts[index].pick;
       } else {
-        // One Undo can span hundreds of keystrokes in a comment. Keep a
-        // still-intact line at its known position. Never reclaim a lost one.
+        // A long comment can be one Undo. Keep the pick only if the text
+        // through it or from it to the end stayed identical.
         const previous = edit?.value ?? drafts[current]?.value;
-        if (!previous || !unchangedPick(previous, lastPick) || !unchangedPick(value, lastPick))
-          lastPick = undefined;
+        lastPick = restoreLine(previous, value);
         current = -1;
         remember(value);
       }
@@ -306,7 +305,7 @@
         const pasted = inputType === "insertFromPaste" || value.length - edit.value.length > 1;
         if (
           edit.from < start + text.length &&
-          (selected || (pasted && edit.from >= start && !unchangedPick(edit.value, lastPick)))
+          (selected || (pasted && !unchangedPick(edit.value, lastPick)))
         )
           lastPick = undefined;
         else if (edit.to <= start) {
@@ -321,6 +320,21 @@
     edit = undefined;
     changed();
   };
+
+  function restoreLine(previous, value) {
+    if (!lastPick || !previous) return;
+    const { start, text } = lastPick;
+    if (!previous.startsWith(text, start)) return;
+    if (value.startsWith(previous.slice(0, start + text.length)) && unchangedPick(value, lastPick))
+      return lastPick;
+    const shifted = { start: start + value.length - previous.length, text };
+    if (
+      shifted.start >= 0 &&
+      value.endsWith(previous.slice(start)) &&
+      unchangedPick(value, shifted)
+    )
+      return shifted;
+  }
 
   // Setting the textarea ourselves starts a new native undo history.
   function wroteDraft() {
