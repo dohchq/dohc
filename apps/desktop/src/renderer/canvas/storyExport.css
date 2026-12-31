@@ -33,7 +33,8 @@
     & h4 {overflow-wrap:anywhere;font-weight:600;margin-bottom:10px}
     & small {margin-inline-start:8px;font-weight:400}
     & pre {white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;font:inherit}
-    & img {max-width:100%;max-height:50vh;border-radius:8px}
+    /* Preview the same surface as the offline reader, including in dark mode. */
+    & img {max-width:100%;max-height:50vh;border-radius:8px;background:#efe9de}
     & p {margin-top:8px}
   }
   & > p {padding:6px 24px}
