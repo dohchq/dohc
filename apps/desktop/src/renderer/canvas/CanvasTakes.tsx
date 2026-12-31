@@ -1,0 +1,522 @@
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
+import { ArrowDown, ArrowUp, Check, Columns2, CopyPlus, Eye, Plus, X } from "lucide-react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import { isUnanswered } from "../../ipc/errorWords";
+import {
+  WORKSPACE_TEXT_EDITOR_MAX_BYTES,
+  utf8ByteLength,
+} from "../../workspaces/workspaceTextLimits";
+import { ipcErrorMessage } from "../ipcError";
+import { dialogPanel, Overlay } from "../Overlay";
+import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { canTakeNotes, type TakeNote } from "./canvasTakesModel";
+import { compareNotes, composeNote, type Passage, type PickSide } from "./canvasTakeDiff";
+import {
+  NoteUnavailable,
+  readTakeNotes,
+  saveTake,
+  sections,
+  takePaths,
+  type Snapshot,
+} from "./canvasTakeNotes";
+import { holdTypeAhead } from "./typeAhead";
+import type { CanvasContext, Placement } from "./types";
+import "./canvasTakes.css";
+
+type Props = {
+  ctx: CanvasContext;
+  selected: readonly Placement[];
+  close(): void;
+};
+
+export function CanvasTakes({ ctx, selected, close }: Props) {
+  if (ctx.openVersion || !canTakeNotes(selected)) return null;
+  // A and B are in canvas order, independent of the order of selection.
+  const notes = selected.toSorted((a, b) => a.bounds.x - b.bounds.x || a.bounds.y - b.bounds.y);
+  const key = JSON.stringify([
+    ctx.workspaceId,
+    ctx.folder,
+    ctx.channel.id,
+    ctx.versionEpoch,
+    ...notes.map(({ id, reference, source }) => [id, reference, source.path]),
+  ]);
+  return <TakeSession key={key} ctx={ctx} notes={notes} close={close} />;
+}
+
+function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { notes: TakeNote[] }) {
+  const read = useWorkspaceQuery(useWorkspaceSession(), {
+    key: ctx.folder,
+    load: (signal) => readTakeNotes(ctx, notes, signal),
+  });
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState<string>();
+  const [slow, setSlow] = useState(false);
+  const copying = notes.length === 1;
+  const write = useRef<AbortController | null>(null);
+  const [trigger] = useState(() => document.activeElement);
+  const created = useRef(false);
+  useLayoutEffect(() => () => write.current?.abort(), []);
+  useEffect(
+    () => () => {
+      // Escape returns to the trigger. After creating, let the new editor take
+      // focus, even if Overlay restored the selection button in its cleanup.
+      if (created.current && trigger instanceof HTMLElement)
+        queueMicrotask(() => {
+          if (document.activeElement === trigger) trigger.blur();
+        });
+    },
+    [trigger],
+  );
+  useEffect(() => {
+    if (!copying) return;
+    const timer = setTimeout(() => setSlow(true), 350);
+    return () => clearTimeout(timer);
+  }, [copying]);
+
+  async function create(text: string) {
+    if (write.current || !read.value) return;
+    write.current = new AbortController();
+    const { signal } = write.current;
+    setSaving(true);
+    setFailed(undefined);
+    let path: string;
+    try {
+      path = await saveTake(ctx, read.value.snapshots, text, signal);
+    } catch (error) {
+      if (signal.aborted) return;
+      ctx.refresh();
+      setSaving(false);
+      if (isUnanswered(error)) {
+        setFailed("Couldn’t confirm the save. Check Files for the new note before trying again.");
+      } else {
+        write.current = null;
+        setFailed(ipcErrorMessage(error, "Couldn’t create the note. Try again."));
+      }
+      return;
+    }
+    if (signal.aborted) return;
+    // The stage finds the nearest free space around this corner. It never
+    // moves the old widgets, even if another note arrived while we saved.
+    const { x, y, width } = notes[0]!.bounds;
+    const at = copying
+      ? { x: x + width + 20, y }
+      : { x, y: Math.max(...notes.map(({ bounds }) => bounds.y + bounds.height)) + 20 };
+    created.current = true;
+    ctx.refresh();
+    close();
+    const hold = holdTypeAhead({ workspaceId: ctx.workspaceId, versionId: "main", path }, !text);
+    ctx.open({ kind: "file", path }, at, "edit", hold);
+    const name = fileDisplayName(path);
+    ctx.notice(
+      copying
+        ? "“" + name + "” is a separate note. Shift-click both titles to compare."
+        : "Created “" + name + "”. Both originals are unchanged.",
+    );
+  }
+
+  const snapshots = read.value?.snapshots;
+  const automatic = copying && ctx.directOpen && read.value?.direct;
+  useEffect(() => {
+    if (automatic && snapshots) void create(snapshots[0]!.text);
+  }, [automatic, snapshots]);
+
+  const title = copying ? "Try another version" : "Compare notes";
+  if (copying && ctx.directOpen && !slow && !read.error && !failed && (!snapshots || automatic))
+    return (
+      <span className="sr-only" role="status">
+        Creating a separate note…
+      </span>
+    );
+
+  const closeButton = (
+    <button className="cv-icon" aria-label="Close" disabled={saving} onClick={close}>
+      <X size={17} />
+    </button>
+  );
+  const problem = failed && (
+    <div className="cv-take-problem" role="alert">
+      {failed}
+    </div>
+  );
+  const busy = saving || !!(failed && write.current);
+  const access =
+    !ctx.directOpen || !read.value?.direct
+      ? "Anyone with access to this canvas folder can read the new note."
+      : null;
+
+  return (
+    <Overlay
+      onClose={saving ? undefined : close}
+      panelProps={{
+        ...dialogPanel(title),
+        className: "cv-panel cv-takes" + (!copying && snapshots ? " cv-takes-wide" : ""),
+      }}
+    >
+      {!copying && snapshots ? (
+        <Compare
+          snapshots={snapshots}
+          name={fileDisplayName(takePaths(ctx, snapshots).next())}
+          closeButton={closeButton}
+          problem={problem}
+          access={access}
+          create={create}
+          saving={saving}
+          busy={busy}
+        />
+      ) : (
+        <>
+          <header>
+            <h2>{title}</h2>
+            {closeButton}
+          </header>
+          {read.error ? (
+            <>
+              <p role="alert">
+                {read.error instanceof NoteUnavailable
+                  ? read.error.message
+                  : ipcErrorMessage(read.error, "Couldn’t read the latest edits. Try again.")}
+              </p>
+              <footer>
+                <button className="cv-btn" onClick={close}>
+                  Cancel
+                </button>
+                <button className="cv-primary" onClick={read.retry}>
+                  Try again
+                </button>
+              </footer>
+            </>
+          ) : snapshots && (!automatic || failed) ? (
+            <>
+              <p>
+                Make a separate, editable copy of <bdi>{snapshots[0]!.title}</bdi> in{" "}
+                <bdi>{ctx.title}</bdi>. {access}
+              </p>
+              {problem}
+              <footer>
+                <button className="cv-btn" disabled={saving} onClick={close}>
+                  Cancel
+                </button>
+                <button
+                  className="cv-primary"
+                  disabled={busy}
+                  onClick={() => create(snapshots[0]!.text)}
+                >
+                  <CopyPlus size={15} /> {saving ? "Creating…" : "Create copy"}
+                </button>
+              </footer>
+            </>
+          ) : (
+            <p role="status">
+              {saving ? "Creating a separate note…" : "Reading the latest edits…"}
+            </p>
+          )}
+        </>
+      )}
+    </Overlay>
+  );
+}
+
+function Marked({ text, marks }: Passage) {
+  if (!text) return <em>Nothing here</em>;
+  if (!text.trim()) return <em>Blank space</em>;
+  if (!marks?.length) return text;
+  let start = 0;
+  const pieces: ReactNode[] = [];
+  for (const [from, to] of marks) {
+    pieces.push(text.slice(start, from), <mark key={from}>{text.slice(from, to)}</mark>);
+    start = to;
+  }
+  return (
+    <>
+      {pieces}
+      {text.slice(start)}
+    </>
+  );
+}
+
+function endings(text: string) {
+  const kind = text.includes("\r\n") ? "CRLF" : text.includes("\r") ? "CR" : "LF";
+  return /[\r\n]$/.test(text) ? kind + " · Final line break" : kind + " · No final line break";
+}
+
+const sides = ["A", "B"] as const;
+
+function Compare({
+  snapshots,
+  name,
+  access,
+  closeButton,
+  problem,
+  busy,
+  saving,
+  create,
+}: {
+  snapshots: Snapshot[];
+  name: string;
+  access: string | null;
+  closeButton: ReactNode;
+  problem: ReactNode;
+  busy: boolean;
+  saving: boolean;
+  create(text: string): void;
+}) {
+  const { parts, changes } = useMemo(
+    () => compareNotes(sections(snapshots[0]!), sections(snapshots[1]!)),
+    [snapshots],
+  );
+  const [choices, setChoices] = useState<PickSide[]>(() => Array(changes).fill("A"));
+  const [at, setAt] = useState(0);
+  const [preview, setPreview] = useState(false);
+  const revisit = useRef<"A" | "B" | undefined>(undefined);
+  const list = useRef<HTMLDivElement>(null);
+  const { text, pieces } = useMemo(() => composeNote(parts, choices), [parts, choices]);
+  const bytes = useMemo(() => utf8ByteLength(text), [text]);
+  const tooBig = bytes > WORKSPACE_TEXT_EDITOR_MAX_BYTES;
+  const canCombine = parts.some(
+    (part) => part.change !== null && part.kind === "text" && part.A.text && part.B.text,
+  );
+
+  function jump(index: number, side?: PickSide) {
+    const row = list.current?.querySelector<HTMLElement>('[data-change="' + index + '"]');
+    if (!row) return;
+    setAt(index);
+    row.scrollIntoView?.({
+      block: row.clientHeight > list.current!.clientHeight ? "start" : "center",
+    });
+    if (side) {
+      const button = row.querySelector<HTMLButtonElement>('[data-side="' + side + '"]');
+      (button ?? row.querySelector("button"))?.focus({ preventScroll: true });
+    }
+  }
+
+  useLayoutEffect(() => {
+    if (preview) return;
+    jump(at, revisit.current);
+    revisit.current = undefined;
+  }, [preview]);
+
+  function choose(index: number, side: PickSide) {
+    setAt(index);
+    setChoices((before) => before.with(index, side));
+  }
+
+  function navigate(event: KeyboardEvent, index: number) {
+    if (event.shiftKey || event.metaKey || event.altKey || event.ctrlKey) return;
+    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      jump(
+        index + (event.key === "ArrowDown" ? 1 : -1),
+        (event.target as HTMLElement).dataset.side as PickSide,
+      );
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      const side = event.key === "ArrowLeft" ? "A" : "B";
+      choose(index, side);
+      jump(index, side);
+    } else return;
+    event.preventDefault();
+  }
+
+  return (
+    <>
+      <header>
+        <Columns2 size={18} aria-hidden />
+        <h2>Compare notes</h2>
+        {changes > 0 && !preview && (
+          <div className="cv-take-nav" role="group" aria-label="Changes">
+            <span aria-live="polite">
+              <span className="max-sm:sr-only">Change </span>
+              {at + 1} of {changes}
+            </span>
+            <button
+              className="cv-icon"
+              aria-label="Previous change"
+              title="Previous change"
+              disabled={!at}
+              onClick={() => jump(at - 1)}
+            >
+              <ArrowUp size={16} />
+            </button>
+            <button
+              className="cv-icon"
+              aria-label="Next change"
+              title="Next change"
+              disabled={at + 1 === changes}
+              onClick={() => jump(at + 1)}
+            >
+              <ArrowDown size={16} />
+            </button>
+          </div>
+        )}
+        {closeButton}
+      </header>
+      <div className="cv-take-stage">
+        {preview ? (
+          <div className="cv-take-preview" role="region" aria-label="New note preview" tabIndex={0}>
+            <h3>{name}</h3>
+            <div>
+              {pieces.map(({ text, origin }, index) =>
+                origin ? (
+                  <span className="cv-take-origin" key={index} data-side={origin.side}>
+                    <button
+                      data-side={origin.side}
+                      aria-label={"Revisit change " + (origin.change + 1) + " from " + origin.side}
+                      title={
+                        "From " +
+                        snapshots[origin.side === "A" ? 0 : 1]!.title +
+                        " · Revisit this change"
+                      }
+                      onClick={() => {
+                        revisit.current = origin.side;
+                        setAt(origin.change);
+                        setPreview(false);
+                      }}
+                    />
+                    {text}
+                  </span>
+                ) : (
+                  text
+                ),
+              )}
+              {!text && <em>Empty note</em>}
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="cv-take-columns">
+              {sides.map((side, index) => (
+                <div key={side} data-side={side}>
+                  <b>{side}</b>
+                  <h3 title={snapshots[index]!.title}>{snapshots[index]!.title}</h3>
+                  {!!changes && (
+                    <button
+                      className="cv-btn"
+                      disabled={busy}
+                      aria-pressed={choices.every((choice) => choice === side)}
+                      aria-label={"Use all " + side}
+                      title={"Use " + side + " for every change"}
+                      onClick={() => setChoices(choices.map(() => side))}
+                    >
+                      Use all
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div
+              className="cv-take-pages"
+              ref={list}
+              role="region"
+              aria-label="Note passages"
+              aria-description="On a change, use left and right to pick a side, up and down to move between changes."
+              tabIndex={0}
+            >
+              {parts.map((part, index) => {
+                const n = part.change;
+                if (n === null)
+                  return (
+                    <div className="cv-take-common" key={index}>
+                      <div dir="auto">{part.A.text}</div>
+                      <div aria-hidden dir="auto">
+                        {part.B.text}
+                      </div>
+                    </div>
+                  );
+                const both = choices[n] === "both";
+                const label = "change " + (n + 1);
+                return (
+                  <div
+                    className="cv-take-change"
+                    key={index}
+                    role="group"
+                    aria-label={"Change " + (n + 1)}
+                    data-change={n}
+                    onFocus={() => setAt(n)}
+                    onKeyDown={(event) => navigate(event, n)}
+                  >
+                    {sides.map((side) => (
+                      <button
+                        key={side}
+                        aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
+                        disabled={busy}
+                        aria-label={"Use " + side + " for " + label}
+                        aria-describedby={"cv-take-" + side + n}
+                        aria-pressed={choices[n] === side}
+                        data-kept={choices[n] === side || both}
+                        data-side={side}
+                        onClick={() => choose(n, side)}
+                      >
+                        <span className="cv-take-tick" aria-hidden>
+                          {(choices[n] === side || both) && <Check size={13} />}
+                        </span>
+                        <span id={"cv-take-" + side + n} dir="auto">
+                          {part.kind === "endings" && <small>{endings(part[side].text)}</small>}
+                          {part.kind === "properties" && <small>Properties</small>}
+                          <Marked {...part[side]} />
+                        </span>
+                      </button>
+                    ))}
+                    {part.kind === "text" && part.A.text && part.B.text && (
+                      <button
+                        className="cv-take-both"
+                        data-side="both"
+                        disabled={busy}
+                        aria-label={"Keep both for " + label}
+                        title="Keep both, A then B"
+                        aria-pressed={both}
+                        onClick={() => choose(n, "both")}
+                      >
+                        <Plus size={15} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </div>
+      {problem}
+      {tooBig && (
+        <div className="cv-take-problem" role="alert">
+          The new note is {bytes.toLocaleString()} bytes. Choose less text to fit the{" "}
+          {WORKSPACE_TEXT_EDITOR_MAX_BYTES.toLocaleString()} byte limit.
+        </div>
+      )}
+      <footer>
+        <div>
+          <strong title={changes ? name : undefined}>{changes ? name : "Same text"}</strong>
+          <span>
+            {!changes
+              ? "Edit either note on the canvas, then compare again."
+              : preview
+                ? pieces.some(({ origin }) => origin)
+                  ? "Choose a letter to revisit a passage. Both originals stay unchanged."
+                  : "Both originals stay unchanged."
+                : "Pick a side for each change." + (canCombine ? " + keeps both." : "")}
+            {changes && access ? " " + access : null}
+          </span>
+        </div>
+        {changes > 0 && (
+          <>
+            <button className="cv-btn" onClick={() => setPreview(!preview)} aria-pressed={preview}>
+              {preview ? <Columns2 size={15} /> : <Eye size={15} />}
+              {preview ? "Compare" : "Preview"}
+            </button>
+            <button className="cv-primary" disabled={busy || tooBig} onClick={() => create(text)}>
+              <CopyPlus size={16} />
+              {saving ? "Creating…" : "Create new note"}
+            </button>
+          </>
+        )}
+      </footer>
+    </>
+  );
+}
