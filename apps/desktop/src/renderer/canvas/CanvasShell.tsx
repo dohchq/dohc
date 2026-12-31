@@ -216,6 +216,7 @@ import { ownedPage } from "./timeLens";
 import { canCompareImages } from "./canvasImageCompareModel";
 import { isWallPicture, replacePicture } from "./pictureWall";
 import { AskInRoom } from "../editor/askInRoom";
+import { CopyForProject } from "../editor/copyForProject";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile, FileWidget } from "./CanvasFile";
 import { IntakeDeliveryMonitor } from "./intakeDeliveryMonitor";
@@ -5644,62 +5645,68 @@ const CanvasLayer = memo(function CanvasLayer({
           <AskInRoom
             value={canLink && ref && !openVersion ? (text) => onAskInRoom([ref], text) : null}
           >
-            <div
-              className="cv-file"
-              data-cv-markdown={
-                fileKindForPath(filePath).displayKind === "markdown" ? "" : undefined
-              }
+            <CopyForProject
+              ctx={contextForCard}
+              path={filePath}
+              reference={canLink && (!expandedId || expandedId === p.id) ? ref : undefined}
             >
-              <FileWidget
-                ctx={contextForCard}
-                path={filePath}
-                onTryPicture={
-                  canTryPicture &&
-                  isWallPicture(p) &&
-                  !lookupUnread?.has(p.reference) &&
-                  filePaths.has(filePath) &&
-                  !insideFolders(deletedFolders, filePath)
-                    ? () => setTool([p])
-                    : undefined
+              <div
+                className="cv-file"
+                data-cv-markdown={
+                  fileKindForPath(filePath).displayKind === "markdown" ? "" : undefined
                 }
-                paper={
-                  policy?.visibility === "visible" &&
-                  policy.export === "included" &&
-                  filePaths.has(filePath) &&
-                  !lookupError &&
-                  ref &&
-                  !lookupUnread?.has(ref) &&
-                  ownedPage(filePath) &&
-                  canPack(p)
-                    ? {
-                        workspaceId,
-                        path: filePath,
-                        channelId: roomId,
-                        folder: contextForCard.folder,
-                        check: async (signal, objectId, markdown) => {
-                          const { paperRevision } = await import("./prepareStory");
-                          return paperRevision(contextForCard, p, signal, objectId, markdown);
-                        },
-                      }
-                    : undefined
-                }
-                inUse={activeId === p.id || expandedId === p.id}
-                showing={visible && !expandedId}
-                sync={largeFiles.get(filePath)}
-                revision={canvasChangedFiles[filePath] ?? 0}
-                {...(landingHere?.card === p.id && landingHere.heading
-                  ? { headingTarget: landingHere.heading }
-                  : {})}
-                {...(landingHere?.card === p.id && landingHere.match
-                  ? { scrollTarget: landingHere.match, onScrollConsumed: d.matchLanded }
-                  : {})}
-                onEditorReady={
-                  visible && focusFileHere === p.id && activeId === p.id && !sheetOpenHere
-                    ? d.focusCreatedFile
-                    : undefined
-                }
-              />
-            </div>
+              >
+                <FileWidget
+                  ctx={contextForCard}
+                  path={filePath}
+                  onTryPicture={
+                    canTryPicture &&
+                    isWallPicture(p) &&
+                    !lookupUnread?.has(p.reference) &&
+                    filePaths.has(filePath) &&
+                    !insideFolders(deletedFolders, filePath)
+                      ? () => setTool([p])
+                      : undefined
+                  }
+                  paper={
+                    policy?.visibility === "visible" &&
+                    policy.export === "included" &&
+                    filePaths.has(filePath) &&
+                    !lookupError &&
+                    ref &&
+                    !lookupUnread?.has(ref) &&
+                    ownedPage(filePath) &&
+                    canPack(p)
+                      ? {
+                          workspaceId,
+                          path: filePath,
+                          channelId: roomId,
+                          folder: contextForCard.folder,
+                          check: async (signal, objectId, markdown) => {
+                            const { paperRevision } = await import("./prepareStory");
+                            return paperRevision(contextForCard, p, signal, objectId, markdown);
+                          },
+                        }
+                      : undefined
+                  }
+                  inUse={activeId === p.id || expandedId === p.id}
+                  showing={visible && !expandedId}
+                  sync={largeFiles.get(filePath)}
+                  revision={canvasChangedFiles[filePath] ?? 0}
+                  {...(landingHere?.card === p.id && landingHere.heading
+                    ? { headingTarget: landingHere.heading }
+                    : {})}
+                  {...(landingHere?.card === p.id && landingHere.match
+                    ? { scrollTarget: landingHere.match, onScrollConsumed: d.matchLanded }
+                    : {})}
+                  onEditorReady={
+                    visible && focusFileHere === p.id && activeId === p.id && !sheetOpenHere
+                      ? d.focusCreatedFile
+                      : undefined
+                  }
+                />
+              </div>
+            </CopyForProject>
           </AskInRoom>
         );
       }
