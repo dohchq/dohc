@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -49,7 +49,7 @@ it("flips the open files together without reading closed files or changing the m
     ...REVIEW,
     files: [
       { path: "Itinerary.md", change: "edited", together: 0 },
-      { path: "Budget.md", change: "edited", together: 1 },
+      { path: "Budget.md", from: "Fares.md", change: "moved", edited: true, together: 1 },
       { path: "Map.png", change: "added", together: 2 },
     ],
   });
@@ -64,7 +64,7 @@ it("flips the open files together without reading closed files or changing the m
   const changes = await screen.findByRole("radio", { name: "Changes", checked: true });
   expect(bridgeMock.readPrivateCopyReviewFile).not.toHaveBeenCalled();
   await user.click(screen.getByRole("checkbox", { name: "Merge Map.png" }));
-  for (const name of [/^Budget\.md/u, /^Itinerary\.md/u])
+  for (const name of [/^Fares\.md/u, /^Itinerary\.md/u])
     await user.click(screen.getByRole("button", { name }));
   expect(screen.getAllByTestId("private-copy-review-diff")).toHaveLength(2);
   await user.click(screen.getByRole("radio", { name: "Current" }));
@@ -84,6 +84,24 @@ it("flips the open files together without reading closed files or changing the m
   await user.keyboard("{ArrowRight}");
   expect(document.activeElement).toBe(changes);
   expect(screen.getAllByTestId("private-copy-review-diff")).toHaveLength(2);
+  await user.keyboard("{ArrowRight}");
+  expect(document.activeElement).toBe(screen.getByRole("radio", { name: "Peel", checked: true }));
+  const paper = screen.getByRole("group", { name: "Peel Itinerary.md" });
+  expect(paper.textContent).toContain("<img src='trip.png'>");
+  expect(paper.querySelector("img")).toBeNull();
+  const flip = within(paper).getByRole("button", { name: /Show current version/u });
+  flip.focus();
+  await user.keyboard("{ArrowLeft}");
+  expect(within(paper).getByRole("button", { name: /Show proposed version/u })).toBe(flip);
+  expect(document.activeElement).toBe(flip);
+  await user.keyboard("[Space>]");
+  within(paper).getByRole("button", { name: /Show current version/u });
+  await user.keyboard("[/Space]");
+  within(paper).getByRole("region", { name: "Current Itinerary.md" });
+  const moved = within(screen.getByRole("group", { name: "Peel Fares.md to Budget.md" }));
+  expect(moved.getByText("Budget.md").getAttribute("aria-hidden")).toBe("false");
+  await user.click(moved.getByRole("button", { name: /Show current version/u }));
+  expect(moved.getByText("Fares.md").getAttribute("aria-hidden")).toBe("false");
   expect(bridgeMock.readPrivateCopyReviewFile.mock.calls.map(([input]) => input.file)).toEqual([
     1, 0,
   ]);
@@ -114,6 +132,11 @@ it("distinguishes missing sides and empty files, and keeps stale file warnings i
   screen.getByText("This file isn’t in the workspace.");
   screen.getByText(/This file changed after/u);
   expect(screen.queryByText("Empty file")).toBeNull();
+  await user.click(screen.getByRole("radio", { name: "Peel" }));
+  screen.getByText(/This file changed after/u);
+  expect(screen.queryByRole("group", { name: "Peel plan.md" })).toBeNull();
+  screen.getByText("This file would be deleted.");
+  screen.getByText("This file isn’t in the workspace.");
 });
 
 it.each([
@@ -145,6 +168,9 @@ it.each(["binary", "large"])("points to the right folder for a %s edit", async (
   screen.getByText(/Look at it in the workspace’s folder/u);
   await user.click(screen.getByRole("radio", { name: "Proposed" }));
   screen.getByText(/Look at it in the copy’s folder/u);
+  await user.click(screen.getByRole("radio", { name: "Peel" }));
+  screen.getByText(state === "binary" ? /Peel can’t compare pictures/u : /too large to show/u);
+  expect(screen.queryByRole("group", { name: "Peel Map.tif" })).toBeNull();
   expect(bridgeMock.readPrivateCopyReviewFile).toHaveBeenCalledOnce();
 });
 
@@ -159,7 +185,98 @@ it("bounds a long text preview and reveals more on request", async () => {
   expect(preview.textContent?.length).toBe(CONFLICT_PREVIEW_MAX_CHARS);
   await user.click(screen.getByRole("button", { name: /Show more/u }));
   expect(preview.textContent).toBe(after);
+  await user.click(screen.getByRole("radio", { name: "Peel" }));
+  screen.getByText(/Peel fits 200,000 characters per side.*200,003/u);
+  expect(screen.queryByRole("button", { name: "Keep proposed" })).toBeNull();
   expect(bridgeMock.readPrivateCopyReviewFile).toHaveBeenCalledOnce();
+});
+
+it("peels in place, cancels an interrupted pull and never treats a drag as a choice", async () => {
+  bridgeMock.readPrivateCopyReviewFile.mockResolvedValue({
+    state: "text",
+    before: "Train at nine\nStation\nTea\r\n",
+    after: "Train at ten\nTwo beds\nStation\nTea",
+  });
+  const user = userEvent.setup();
+  render(dialog());
+  await user.click(await screen.findByRole("radio", { name: "Peel" }));
+  await user.click(screen.getByRole("button", { name: /^plan\.md/u }));
+  const flip = await screen.findByRole("button", { name: "Show current version of plan.md" });
+  const page = flip.parentElement!;
+  expect([...page.querySelectorAll("mark")].map((mark) => mark.textContent)).toEqual([
+    "nine",
+    "ten",
+  ]);
+  // The new line must not shift Station, even if the other side wraps.
+  const [current, proposed] = page.querySelectorAll(".pc-peel-paper");
+  expect(current.children[2].textContent).toBe("Station");
+  expect(proposed.children[2].textContent).toBe("Station");
+  expect(current.children[3].textContent).toContain("CRLF");
+  expect(proposed.children[3].textContent).toContain("No newline");
+  await user.click(screen.getByRole("button", { name: "Next change" }));
+  screen.getByText("Change 2 of 2");
+
+  page.getBoundingClientRect = () => new DOMRect(50, 0, 500, 200);
+  page.setPointerCapture = vi.fn();
+  function point(type: string, x: number) {
+    const event = new MouseEvent(type, { bubbles: true, clientX: x });
+    Object.defineProperties(event, { isPrimary: { value: true }, pointerId: { value: 4 } });
+    fireEvent(page, event);
+  }
+  point("pointerdown", 55);
+  point("pointermove", 450);
+  expect(page.style.getPropertyValue("--peel-cut")).toBe("80%");
+  point("lostpointercapture", 450);
+  expect(page.style.getPropertyValue("--peel-cut")).toBe("");
+  expect(proposed.getAttribute("aria-hidden")).toBe("false");
+  point("pointerdown", 55);
+  point("pointermove", 450);
+  point("pointerup", 450);
+  fireEvent.click(page, { detail: 1 });
+  expect(current.getAttribute("aria-hidden")).toBe("false");
+  screen.getByRole("button", { name: "Keep proposed", pressed: true });
+  expect(bridgeMock.readPrivateCopyReviewFile).toHaveBeenCalledOnce();
+  expect(bridgeMock.settlePrivateCopyReview).not.toHaveBeenCalled();
+});
+
+it("chooses whole linked groups on the paper and sends them only on Merge", async () => {
+  bridgeMock.readPrivateCopyReview.mockResolvedValue({ ...REVIEW, unlisted: [0, 5] });
+  bridgeMock.readPrivateCopyReviewFile.mockResolvedValue({
+    state: "text",
+    before: null,
+    after: "print('trip')",
+  });
+  const answer = Promise.withResolvers<unknown>();
+  bridgeMock.settlePrivateCopyReview.mockReturnValue(answer.promise);
+  const user = userEvent.setup();
+  render(dialog());
+  await user.click(await screen.findByRole("radio", { name: "Peel" }));
+  await user.click(screen.getByRole("button", { name: /^app\/index\.ts/u }));
+  const paper = within(await screen.findByRole("group", { name: "Peel app/index.ts" }));
+  await user.click(paper.getByText("Keep applies to 3 files together · 1 unlisted"));
+  paper.getByText("app app/index.ts");
+  const keep = paper.getByRole<HTMLButtonElement>("button", { name: "Keep current" });
+  await user.click(keep);
+  screen.getByRole("checkbox", { name: "Merge app", checked: false });
+  screen.getByRole("checkbox", { name: "Merge app/index.ts", checked: false });
+  const more = screen.getByRole<HTMLInputElement>("checkbox", { name: /^2 files more/u });
+  expect(more.indeterminate).toBe(true);
+  await user.click(paper.getByRole("button", { name: "Keep proposed" }));
+  screen.getByRole("checkbox", { name: "Merge app", checked: true });
+  await user.click(keep);
+  expect(bridgeMock.settlePrivateCopyReview).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Merge 3 of 6 files" }));
+  expect(keep.disabled).toBe(true);
+  expect(bridgeMock.settlePrivateCopyReview).toHaveBeenCalledWith({
+    workspaceId: "trip",
+    reviewId: "review",
+    decision: "merge",
+    leaveOut: [0],
+  });
+  answer.resolve({ ok: false, code: "changed", reason: "Trip changed." });
+  await screen.findByRole("alert");
+  expect(keep.disabled).toBe(true);
+  expect(onMerged).not.toHaveBeenCalled();
 });
 
 it("shows each change and merges only the files left checked", async () => {
