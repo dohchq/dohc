@@ -146,6 +146,7 @@ import {
   CanvasActivity,
   CanvasStyle,
   createMarkdown,
+  passageHolds,
   pasteOnCanvas,
   looksLikeCells,
   type QuickSection,
@@ -2963,7 +2964,7 @@ function Desk({
         intent !== "background" &&
         (visit === undefined || visit === openRequest.current) &&
         !(slow && departures.current !== departuresBefore);
-      const { changed: placedAll } = change(canvas, (now) => {
+      const { changed: placedAll, step } = change(canvas, (now) => {
         reached = true;
         const match = intent === "reference" ? intent : "view";
         // A single new card gets its own free space below. Don't shrink it to fit a stack.
@@ -3057,6 +3058,8 @@ function Desk({
         }
         return placed.layout;
       });
+      if (placedAll && hold && passageHolds.has(hold))
+        announce("Copied text to a new note. Undo removes it from the canvas.", canvas, step);
       if (items.length && !reached) unplaced();
       if (appCard && (placedAll || alreadyPlaced) && !Array.isArray(input) && input.kind === "app")
         openApp(canvas, appCard, input.path, opensDirectly(record));
@@ -5733,6 +5736,11 @@ const CanvasLayer = memo(function CanvasLayer({
             onRoomSettings={contextForCard.openSettings}
             onDropFiles={onDropFiles}
             onNewNote={onNewNote}
+            passageContext={
+              toolsHere && canAsk && canLink && !sheetOpenHere && !tool && !inkHere && !background
+                ? contextForCard
+                : undefined
+            }
             onFirstLetter={canType && !tool ? firstLetter : undefined}
             onPaste={onPaste}
             dropLabel={"Copy to " + record.layout.title}
