@@ -336,7 +336,7 @@ function createDevApp(options: DevAppOptions, folder = options.folder) {
       })
       .catch((error: unknown) => {
         if (!alongside || !(error instanceof DatasetSchemaChangedError)) throw error;
-        if (alongside.collections.some((c) => c.datasetPath === error.datasetPath))
+        if (alongside.collections.some((c) => c.datasetId === error.datasetId))
           throw new Error(
             `Both apps must use the same files and revision of "${error.collection}".`,
             { cause: error },

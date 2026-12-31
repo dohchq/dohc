@@ -495,6 +495,51 @@ it("explains why a second app cannot join and leaves no store", async () => {
   expect(await readdir(temporary)).toEqual([]);
 }, 30_000);
 
+it("rejects two paths for the same Collection even on an empty run", async () => {
+  const project = join(root, "when-we-can");
+  await cp(resolve(EXAMPLE, "../when-we-can"), project, { recursive: true });
+  await cp(join(project, "list"), join(project, "guest-list"), { recursive: true });
+  const manifest = join(project, "guest/app.publish.json");
+  await writeFile(
+    manifest,
+    (await readFile(manifest, "utf8")).replace("when-we-can/list/", "when-we-can/guest-list/"),
+  );
+  await writeFile(join(project, "guest-list/schema.sql"), "\n-- different revision\n", {
+    flag: "a",
+  });
+  const check = start(
+    "when-we-can/host",
+    "--with",
+    "when-we-can/guest",
+    "--root",
+    ".",
+    "--check",
+    "--empty",
+  );
+  expect(await check.done).toBe(1);
+  expect(check.lines.join("\n")).toContain(
+    'Both apps must use the same files and revision of "Gatherings"',
+  );
+  expect(await readdir(temporary)).toEqual([]);
+}, 30_000);
+
+it("explains which app must run first to migrate a companion-only Collection", async () => {
+  await copyWithExpenses("Bakery");
+  await addPlace();
+  const first = join(root, "workouts");
+  await cp(app, first, { recursive: true });
+  const file = join(first, "app.publish.json");
+  const manifest = JSON.parse(await readFile(file, "utf8"));
+  delete manifest.datasets.expenses;
+  await writeFile(file, JSON.stringify(manifest));
+  const check = start("workouts", "--with", "personal-control-tower", "--check");
+  expect(await check.done).toBe(1);
+  expect(check.lines.join("\n")).toContain(
+    "Run personal-control-tower first with --migration personal-control-tower/expenses/dataset.json",
+  );
+  expect(await readdir(temporary)).toEqual([]);
+}, 30_000);
+
 it("runs two isolated apps on one disposable copy, then starts both over", async () => {
   await cp(resolve(EXAMPLE, "../when-we-can"), join(root, "when-we-can"), { recursive: true });
   const file = await copyWithRecords("when-we-can/list", (db) => {
