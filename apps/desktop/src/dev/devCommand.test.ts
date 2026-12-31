@@ -495,10 +495,8 @@ it("runs two isolated apps on one disposable copy, then starts both over", async
   const ready = await dev.next("ready", "failed");
   if (ready.event === "failed") throw new Error(ready.message);
   expect(ready.records).toMatchObject([{ collection: "Gatherings" }]);
-  expect(ready.companion).toMatchObject({
-    appRoot: "when-we-can/guest",
-    operations: ["invitation", "offer", "withdraw"],
-  });
+  expect(ready.companion?.appRoot).toBe("when-we-can/guest");
+  expect(ready.companion?.operations.toSorted()).toEqual(["invitation", "offer", "withdraw"]);
   expect(describeDevEvent(ready)).toContain(ready.companion!.url);
   const host = new URL(ready.url);
   const guest = new URL(ready.companion!.url);
