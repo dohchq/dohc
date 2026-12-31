@@ -100,6 +100,8 @@ test("@canvas-play a layout becomes a choice on drawing arrows, and Play leaves 
     await expect(play.getByRole("status")).toContainText("Crossing");
     await expect(button("Go to Ferry")).toBeVisible();
     await expect(button("Go to Bridge")).toBeVisible();
+    await cameraStill(page);
+    await page.screenshot({ path: test.info().outputPath("route-choice.png"), scale: "css" });
     await page.keyboard.press("ArrowRight");
     await expect(button("Go to Ferry")).toBeFocused();
     await page.keyboard.press("2");

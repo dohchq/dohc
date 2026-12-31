@@ -1,5 +1,6 @@
 import {
   Bot,
+  CopyPlus,
   FilePlus2,
   Globe,
   MessageCirclePlus,
@@ -68,6 +69,8 @@ import { isMain } from "../../canvasLayout";
 import { overlaps, widgetSize } from "./canvasPlacement";
 import { AgentLight } from "./AgentLight";
 import { roomLink, SelectionCanvas } from "./SelectionCanvas";
+import { canTakeNotes } from "./canvasTakesModel";
+import { canCompareImages } from "./canvasImageCompareModel";
 import { isTypingAhead } from "./typeAhead";
 import { WidgetFrame } from "./WidgetSettings";
 import type { MenuEntry, MenuItem } from "../ui/Menu";
@@ -134,12 +137,15 @@ interface Props {
   onPeekJump?(): void;
   onTidy?(ids: readonly string[]): void;
   onNewCanvas?(ids: readonly string[]): void;
+  onTryNote?(note: Placement): void;
+  onCompare?(items: readonly Placement[]): void;
   onAskInRoom?(references: readonly string[]): void;
   onExpand(id: string): void;
   // A key gives no warning, so it leaves behind what the canvas mustn't close without one.
   onRemove?(ids: readonly string[], input?: "key"): void;
   onDropFiles?(files: File[], at: Point): void;
   onNewNote?(at: Point): void;
+  onFirstLetter?(letter: string): void;
   onPaste?(text: string, files: File[], spreadsheet: boolean, at?: Point): void;
   dropLabel?: string;
   // False where no canvas tabs show below the stage.
@@ -1361,6 +1367,23 @@ function CanvasStageInner(props: Props) {
       return event.preventDefault();
     }
     if (event.ctrlKey || event.metaKey) return;
+    // An empty desk has no widgets to peek at. Give even "z" to the new note.
+    // Buttons, editors, drawing mode and commands keep their keyboard behavior.
+    if (
+      props.onFirstLetter &&
+      paper &&
+      !placements.length &&
+      !hand &&
+      !props.ink?.active &&
+      !event.repeat &&
+      event.key.trim() &&
+      [...event.key].length === 1 &&
+      !(event.shiftKey && (event.code === "Digit1" || event.code === "Digit2"))
+    ) {
+      event.preventDefault();
+      props.onFirstLetter(event.key);
+      return;
+    }
     if (event.key === "Delete" || event.key === "Backspace") {
       const ids = selection.map((p) => p.id);
       if (!ids.length || !props.onRemove) {
@@ -1684,6 +1707,13 @@ function CanvasStageInner(props: Props) {
             askAction={askAction}
             onAsk={props.onAskInRoom && askInRoom}
             selected={selection}
+            onCompare={
+              props.onCompare &&
+              selection.length === 2 &&
+              (canTakeNotes(selection) || canCompareImages(selection))
+                ? () => props.onCompare?.(selection)
+                : undefined
+            }
             camera={cameraLink}
             ink={!!props.ink}
             onCreate={
@@ -1699,6 +1729,13 @@ function CanvasStageInner(props: Props) {
           const expanded = expandedId === p.id;
           const b = p.bounds;
           const actions: MenuEntry[] = [];
+          if (props.onTryNote && canTakeNotes([p]))
+            actions.push({
+              id: "try-note",
+              label: "Try another version",
+              icon: <CopyPlus size={15} />,
+              onSelect: () => props.onTryNote?.(p),
+            });
           const link = roomLink(p);
           if (link && props.onAskInRoom)
             actions.push({

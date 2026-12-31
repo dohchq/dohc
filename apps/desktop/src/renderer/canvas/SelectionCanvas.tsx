@@ -1,4 +1,11 @@
-import { ArrowUpRight, LayoutGrid, LockKeyhole, Maximize, MessageCirclePlus } from "lucide-react";
+import {
+  ArrowUpRight,
+  Columns2,
+  LayoutGrid,
+  LockKeyhole,
+  Maximize,
+  MessageCirclePlus,
+} from "lucide-react";
 import { useLayoutEffect, useRef, type RefObject } from "react";
 import { cleanStartPageUrl } from "./browserUrl";
 import { enclosingBounds, footerRoom } from "./stageGeometry";
@@ -13,6 +20,7 @@ export function roomLink({ source, reference, privateThread, decision }: Placeme
 // Follow the selection at screen size, even when the camera moves without a React render.
 export function SelectionCanvas({
   onFit,
+  onCompare,
   onTidy,
   action,
   askAction,
@@ -23,6 +31,7 @@ export function SelectionCanvas({
   onCreate,
 }: {
   onFit: () => void;
+  onCompare?: () => void;
   onTidy?: (ids: readonly string[]) => void;
   action: RefObject<HTMLButtonElement | null>;
   askAction: RefObject<HTMLButtonElement | null>;
@@ -152,6 +161,11 @@ export function SelectionCanvas({
         <span role="status">Room skips {omitted}.</span>
       )}
       <div className="cv-arrange">
+        {onCompare && (
+          <button className="cv-btn" onClick={onCompare} title="Compare these two files">
+            <Columns2 size={16} /> Compare
+          </button>
+        )}
         <button
           className="cv-btn"
           aria-label="Fit selection"

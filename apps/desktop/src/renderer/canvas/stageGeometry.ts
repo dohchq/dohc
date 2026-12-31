@@ -101,13 +101,14 @@ export function freeSpace(
 export function tidyCards<T extends { bounds: Bounds }>(
   cards: readonly T[],
   area: Pick<Bounds, "width" | "height">,
+  center?: Point,
 ): T[] {
   const total = cards.reduce((sum, { bounds: b }) => sum + (b.width + gap) * (b.height + gap), 0);
   const width = Math.max(area.width, Math.sqrt((total * area.width) / area.height));
   let x = 0,
     y = 0,
     rowHeight = 0;
-  return cards.map((card) => {
+  const rows = cards.map((card) => {
     const b = card.bounds;
     if (x && x + b.width > width) {
       y += rowHeight + gap;
@@ -118,6 +119,14 @@ export function tidyCards<T extends { bounds: Bounds }>(
     rowHeight = Math.max(rowHeight, b.height);
     return { ...card, bounds };
   });
+  if (center && rows.length) {
+    const box = enclosingBounds(rows.map(({ bounds }) => bounds));
+    for (const { bounds } of rows) {
+      bounds.x += Math.round(center.x - box.width / 2);
+      bounds.y += Math.round(center.y - box.height / 2);
+    }
+  }
+  return rows;
 }
 
 export function enclosingBounds(places: readonly Bounds[]): Bounds {

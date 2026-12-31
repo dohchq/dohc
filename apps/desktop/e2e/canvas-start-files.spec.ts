@@ -9,6 +9,26 @@ import {
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
+test("typing on the first empty canvas keeps the first key and the words that follow", async () => {
+  const workspace = await createTempWorkspace();
+  const desktop = await launchDesktopApp({ workspace });
+  try {
+    const { page } = desktop;
+    await page.getByRole("button", { name: "Create folder and canvas" }).click();
+    const canvas = page.locator("[data-current-canvas]");
+    await expect(canvas.getByText("Start typing", { exact: false })).toBeVisible();
+    await page.keyboard.type("zero minutes to midnight");
+    const editor = canvas.getByTestId("markdown-editor");
+    await expect(editor).toHaveText("zero minutes to midnight");
+    await expect(editor).toBeFocused();
+    await page.keyboard.type(".");
+    await expect(editor).toHaveText("zero minutes to midnight.");
+    await expect(canvas.locator('[data-cv-kind="file"]')).toHaveCount(1);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
 test("start with two old notes, change the original, and reopen the same pair", async () => {
   test.setTimeout(120_000);
   const workspace = await createTempWorkspace();

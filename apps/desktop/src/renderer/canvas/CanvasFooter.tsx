@@ -164,7 +164,7 @@ function scrollTabsWithWheel(nav: HTMLElement | null) {
 // lands in it (focusCreatedFile in CanvasShell).
 export async function createMarkdown(
   ctx: CanvasContext,
-  options: { title?: string; initialText?: string; at?: Point } = {},
+  options: { title?: string; initialText?: string; at?: Point; firstLetter?: string } = {},
 ) {
   const used = new Set(
     [...ctx.files.map((f) => f.path), ...ctx.folders].map((path) => path.toLowerCase()),
@@ -177,6 +177,8 @@ export async function createMarkdown(
     { workspaceId, versionId: openVersionOf(workspaceId), path },
     !options.initialText,
   );
+  // The key which requested the note arrived before the hold was listening.
+  if (options.firstLetter) hold.text = options.firstLetter;
   for (;;) {
     try {
       const file = await bridge().createWorkspaceFile({
@@ -198,7 +200,11 @@ export async function createMarkdown(
       refuseTypeAhead(hold);
       ctx.refresh();
       if (!isUnanswered(cause)) ctx.refuseAdd();
-      ctx.report("Couldn’t create a note.", cause, () => void createMarkdown(ctx, options));
+      ctx.report(
+        "Couldn’t create a note.",
+        cause,
+        () => void createMarkdown(ctx, { ...options, firstLetter: undefined }),
+      );
       return;
     }
   }

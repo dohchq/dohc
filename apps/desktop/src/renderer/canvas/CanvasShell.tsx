@@ -16,7 +16,7 @@ import {
   type RefObject,
   type SetStateAction,
 } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import {
   Archive,
   ArchiveRestore,
@@ -45,6 +45,7 @@ import {
   MessageCircle,
   Moon,
   PenLine,
+  Play,
   Pin,
   PinOff,
   Plus,
@@ -63,6 +64,7 @@ import {
   UserPlus,
   Trash2,
   RotateCcw,
+  ScanSearch,
   Zap,
 } from "lucide-react";
 import {
@@ -202,6 +204,9 @@ import {
 } from "./CanvasStage";
 import { CanvasZoom } from "./CanvasZoom";
 import { CanvasUpdates } from "./CanvasUpdates";
+import { isPlayable, type PlayEdge } from "./canvasPlayModel";
+import { ownedPage } from "./timeLens";
+import { canCompareImages } from "./canvasImageCompareModel";
 import { AskInRoom } from "../editor/askInRoom";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile, FileWidget } from "./CanvasFile";
@@ -212,6 +217,10 @@ import {
   LazyCanvasAgents,
   LazyCanvasData,
   LazyCanvasHistory,
+  LazyCanvasPlay,
+  LazyCanvasTakes,
+  LazyCanvasImageCompare,
+  LazyCanvasTimeLens,
   LazyCanvasPublish,
   LazyCanvasSyncedPublishedApps,
   LazyOwnerAppReviewDialog,
@@ -1464,10 +1473,10 @@ function Desk({
     stage.current?.restore(view);
     stage.current?.focusStage();
   }
-  const framePair = useRef<string | undefined>(undefined);
+  const frameNewWidgets = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
-    if (framePair.current === id && id && !position.current) stage.current?.fit();
-    framePair.current = undefined;
+    if (frameNewWidgets.current === id && id && !position.current) stage.current?.fit();
+    frameNewWidgets.current = undefined;
   }, [records, id]);
   const cameraFor = (canvas: string): Camera => cameras.current[canvas] ?? blankCamera;
   const camera = id ? cameraFor(id) : blankCamera;
@@ -2386,6 +2395,7 @@ function Desk({
         }
         const { center, size } = viewOf(plan.id);
         plan.cards = placeCards(plan, items, center, size).layout.cards;
+        if (plan.cards.length > 1) plan.cards = tidyCards(plan.cards, size);
       }
       creatingPlan.current = creation;
       pauseSelectedApps(creation);
@@ -3015,7 +3025,7 @@ function Desk({
           ) {
             const bounds = beside(now.cards[0]!.bounds, focus.bounds, size);
             if (bounds) {
-              framePair.current = canvas;
+              frameNewWidgets.current = canvas;
               return { ...now, cards: [...now.cards, { ...focus, bounds }] };
             }
           }
@@ -3023,6 +3033,18 @@ function Desk({
             const bounds = freeSpace([...now.cards, ...threads], focus.bounds, center, size, at);
             stage.current?.reveal(bounds, "nearest");
             return { ...now, cards: [...now.cards, { ...focus, bounds }] };
+          }
+          // Fill an empty paper in pick order. Stacking photos under one another
+          // would hide the next grip as soon as the first photo is selected.
+          if (
+            !at &&
+            !now.cards.length &&
+            !threads.length &&
+            placed.layout.cards.length > 1 &&
+            items.every(({ source }) => source.kind === "file")
+          ) {
+            frameNewWidgets.current = canvas;
+            return { ...now, cards: tidyCards(placed.layout.cards, size, center) };
           }
           const view = { x: center.x - size.width / 2, y: center.y - size.height / 2, ...size };
           const added = placed.layout.cards.slice(now.cards.length);
@@ -4931,6 +4953,59 @@ const CanvasLayer = memo(function CanvasLayer({
   // Once Draw has opened here, the drawing stays: its first file may still be on the way.
   const [drew, setDrew] = useState(drawingHere);
   if (drawingHere && !drew) setDrew(true);
+  const [edges, setEdges] = useState<readonly PlayEdge[]>([]);
+  type Tool = "play" | "lens" | readonly Placement[];
+  const [opened, setOpened] = useState<{ tool: Tool; epoch?: number } | null>(null);
+  const tool = opened?.tool;
+  const toolsHere =
+    visible &&
+    drawHere &&
+    isMain(versionId) &&
+    !openVersion &&
+    !expandedId &&
+    !drawingHere &&
+    !loading &&
+    !pendingPlanMatches;
+  const canType =
+    toolsHere &&
+    !sheetOpenHere &&
+    canAsk &&
+    !inkHere &&
+    !threadsPending &&
+    !threadsError &&
+    !placements.length;
+  const firstLetter = useCallback(
+    (firstLetter: string) => {
+      void createMarkdown(contextForCard, { firstLetter });
+    },
+    [contextForCard],
+  );
+  // A sleeping layer stays mounted. Never resume its dialog or a draft for a replaced file.
+  const selectedFiles = tool && typeof tool !== "string" ? tool : null;
+  const images = selectedFiles && canCompareImages(selectedFiles);
+  const available =
+    toolsHere &&
+    !sheetOpenHere &&
+    opened?.epoch === contextForCard.versionEpoch &&
+    (!selectedFiles ||
+      selectedFiles.every((file) =>
+        placements.some(
+          (p) =>
+            p.id === file.id &&
+            p.reference === file.reference &&
+            p.source?.kind === "file" &&
+            file.source?.kind === "file" &&
+            p.source.path === file.source.path,
+        ),
+      ));
+  if (tool && !available) setOpened(null);
+  const playing = available && tool === "play";
+  const setTool = useCallback(
+    (tool: Tool) => setOpened({ tool, epoch: contextForCard.versionEpoch }),
+    [contextForCard.versionEpoch],
+  );
+  const tryNote = useCallback((p: Placement) => setTool([p]), [setTool]);
+  const closeTool = useCallback(() => setOpened(null), []);
   const ink = useMemo(
     () =>
       warmHere && drawHere && (inkHere || drew)
@@ -4938,11 +5013,13 @@ const CanvasLayer = memo(function CanvasLayer({
             ctx: contextForCard,
             active: drawingHere && !expandedId,
             exists: inkHere,
+            onEdges: setEdges,
             canAsk,
             dark: style === "Dusk",
             onReady: () => {
               const d = deskRef.current;
-              if (visible && !d.position.current && !expandedId) d.stage.current?.restore(null);
+              if (visible && !playing && !d.position.current && !expandedId)
+                d.stage.current?.restore(null);
             },
             close: () => deskRef.current.setDrawing(undefined),
             onUnsaved: (unsaved: boolean) => onUnsavedInk(record.layout.id, unsaved),
@@ -4954,6 +5031,7 @@ const CanvasLayer = memo(function CanvasLayer({
       drawHere,
       inkHere,
       drew,
+      playing,
       drawingHere,
       contextForCard,
       expandedId,
@@ -4974,9 +5052,10 @@ const CanvasLayer = memo(function CanvasLayer({
     (next: Camera, chosen: CanvasPosition | null) => {
       const d = deskRef.current;
       d.cameras.current[canvas] = next;
-      if (visible) d.position.current = chosen;
+      // A tour borrows the camera. Keep the person's reading position for the next visit.
+      if (visible && !playing) d.position.current = chosen;
     },
-    [canvas, visible, deskRef],
+    [canvas, visible, playing, deskRef],
   );
   const onFocus = useCallback(
     (key: string) => {
@@ -5497,6 +5576,17 @@ const CanvasLayer = memo(function CanvasLayer({
       report,
     ],
   );
+  const titleOf = (p: Placement) => {
+    const key = appKey(canvas, p.id);
+    const detail = p.source?.kind === "file" && fileLabels.get(p.source.path);
+    if (detail && p.source?.kind === "file") return fileDisplayName(p.source.path) + " · " + detail;
+    return p.source
+      ? cardHeading(p.source, runningKeys.has(key), canvasNames[key])
+      : (threadsByKey?.get(p.id)?.title ?? "Widget");
+  };
+  const focusCard = (id: string | null) =>
+    id === null ? deskRef.current.setActive(null) : onFocus(id);
+  const toolKey = JSON.stringify([workspaceId, canvas, contextForCard.versionEpoch]);
   return (
     <div
       ref={root}
@@ -5508,6 +5598,77 @@ const CanvasLayer = memo(function CanvasLayer({
       aria-label={record.layout.title}
       data-current-canvas={visible ? canvas : undefined}
     >
+      {toolsHere &&
+        updateSlot &&
+        createPortal(
+          <>
+            {placements.some(isPlayable) && (
+              <button
+                type="button"
+                className="cv-icon"
+                aria-label="Play canvas"
+                title="Play canvas · Follow arrows or move through widgets in order"
+                onClick={() => setTool("play")}
+              >
+                <Play size={17} />
+              </button>
+            )}
+            {placements.some((p) => p.source?.kind === "file" && ownedPage(p.source.path)) && (
+              <button
+                type="button"
+                className="cv-icon"
+                aria-label="Time lens"
+                title="Time lens · Look through earlier versions of your notes"
+                onClick={() => setTool("lens")}
+              >
+                <ScanSearch size={17} />
+              </button>
+            )}
+          </>,
+          updateSlot,
+        )}
+      {playing && stageRef && (
+        <LazyCanvasPlay
+          key={toolKey}
+          ctx={contextForCard}
+          placements={placements}
+          stage={stageRef}
+          position={deskRef.current.position}
+          active={activeId}
+          focus={focusCard}
+          title={titleOf}
+          edges={ink ? edges : []}
+          close={closeTool}
+        />
+      )}
+      {available && tool === "lens" && (
+        <LazyCanvasTimeLens
+          key={toolKey}
+          ctx={contextForCard}
+          placements={placements}
+          camera={deskRef.current.cameras.current[canvas] ?? camera}
+          title={titleOf}
+          activeId={activeId}
+          close={closeTool}
+        />
+      )}
+      {available &&
+        selectedFiles &&
+        (images ? (
+          <LazyCanvasImageCompare
+            key={toolKey}
+            ctx={contextForCard}
+            selected={selectedFiles}
+            close={closeTool}
+          />
+        ) : (
+          <LazyCanvasTakes
+            key={toolKey}
+            ctx={contextForCard}
+            selected={selectedFiles}
+            close={closeTool}
+          />
+        ))}
       {updateSlot && stageRef && seenIn && (
         <CanvasUpdates
           key={JSON.stringify([seenIn, versionId])}
@@ -5518,13 +5679,8 @@ const CanvasLayer = memo(function CanvasLayer({
           stage={stageRef}
           position={deskRef.current.position}
           active={activeId}
-          focus={(id) => (id === null ? deskRef.current.setActive(null) : onFocus(id))}
-          title={(p) => {
-            const key = appKey(canvas, p.id);
-            return p.source
-              ? cardHeading(p.source, runningKeys.has(key), canvasNames[key])
-              : (threadsByKey?.get(p.id)?.title ?? "Widget");
-          }}
+          focus={focusCard}
+          title={titleOf}
         />
       )}
       <AgentLightsContext value={lightsHere}>
@@ -5559,6 +5715,8 @@ const CanvasLayer = memo(function CanvasLayer({
             onPeekJump={visible ? onPeekJump : undefined}
             onReuse={onReuse}
             onNewCanvas={canCreate ? onNewCanvas : undefined}
+            onTryNote={toolsHere ? tryNote : undefined}
+            onCompare={toolsHere ? setTool : undefined}
             onAskInRoom={canLink ? onAskInRoom : undefined}
             onExpand={onExpand}
             onRemove={onRemove}
@@ -5568,6 +5726,7 @@ const CanvasLayer = memo(function CanvasLayer({
             onRoomSettings={contextForCard.openSettings}
             onDropFiles={onDropFiles}
             onNewNote={onNewNote}
+            onFirstLetter={canType ? firstLetter : undefined}
             onPaste={onPaste}
             dropLabel={"Copy to " + record.layout.title}
             renderTitle={renderTitle}
@@ -5620,7 +5779,9 @@ const CanvasLayer = memo(function CanvasLayer({
           </div>
           {!openVersion && (
             <span className="cv-paste-hint">
-              Double-click to write a note, drop files or paste a link
+              {canType
+                ? "Start typing, drop files or paste a link"
+                : "Double-click to write a note, drop files or paste a link"}
             </span>
           )}
         </div>
