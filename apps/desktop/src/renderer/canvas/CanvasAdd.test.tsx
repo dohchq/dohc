@@ -23,6 +23,8 @@ import { deferred } from "../../testing/deferred";
 import { useInstallationNotices } from "../shell/installationNotices";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasAdd, insideFolders } from "./CanvasAdd";
+import { CanvasTablePaste } from "./CanvasTablePaste";
+import { hearListAccount, resetListAccountForTests } from "../listAccount";
 import { canvasFolder, newCanvas } from "./canvasStore";
 import { importCanvasFiles } from "./canvasImport";
 import { sourceName } from "./canvasReport";
@@ -142,6 +144,8 @@ const api = vi.hoisted(() => ({
     path: relativePath,
   })),
   createWorkspaceFolder: vi.fn(),
+  deleteWorkspacePath: vi.fn(async () => {}),
+  cloudStatus: vi.fn(async () => ({})),
   keepCollectionsHere: vi.fn(async () => ({ kept: true })),
 }));
 vi.mock("../bridge", () => ({ bridge: () => api }));
@@ -225,6 +229,7 @@ function picker(
 
 afterEach(() => {
   cleanup();
+  resetListAccountForTests();
   vi.clearAllMocks();
   api.searchWorkspace.mockImplementation(findsNothing);
   api.workspaceSearch.mockImplementation(recallsNothing);
@@ -253,6 +258,122 @@ const created = () =>
       definition: DatasetDefinition;
     }
   ).definition;
+
+it("retries the same approved table and rows after the replies to both writes are lost", async () => {
+  const ctx = context(),
+    close = vi.fn();
+  api.dataset
+    .mockRejectedValueOnce(Error("No reply"))
+    .mockImplementationOnce(async (input) => {
+      const { definition } = input as { definition: DatasetDefinition };
+      return {
+        kind: "approved",
+        revision: {
+          definition,
+          datasetId: definition.datasetId,
+          revision: 1,
+          revisionSha256: "b".repeat(64),
+        },
+      };
+    })
+    .mockRejectedValueOnce(Error("Connection lost"))
+    .mockResolvedValueOnce({ kind: "invoked-many", rows: [{ kind: "saved" }, { kind: "saved" }] });
+  render(
+    <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
+      <CanvasTablePaste
+        text={"ID\tQty\n007\t-1\n008\t2"}
+        ctx={ctx}
+        synced={false}
+        close={close}
+        pasteText={vi.fn()}
+      />
+    </WorkspaceSessionProvider>,
+  );
+  const click = async (name: string) =>
+    fireEvent.click(await screen.findByRole("button", { name }));
+  await click("Create table");
+  await click("Try again");
+  await screen.findByText("Connection lost");
+  expect(api.dataset.mock.calls[1]).toEqual(api.dataset.mock.calls[0]);
+  expect(api.createWorkspaceFile).toHaveBeenCalledOnce();
+  expect(api.deleteWorkspacePath).not.toHaveBeenCalled();
+  expect(ctx.open).not.toHaveBeenCalled();
+  await click("Resume");
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(api.dataset).toHaveBeenCalledTimes(4);
+  expect(api.dataset.mock.calls[3]).toEqual(api.dataset.mock.calls[2]);
+  expect(api.dataset.mock.calls[3]![0]).toMatchObject({
+    action: "invokeMany",
+    expectedDatasetId: created().datasetId,
+    revisionSha256: "b".repeat(64),
+    onlyHere: true,
+  });
+  expect(api.deleteWorkspacePath).toHaveBeenCalledOnce();
+  expect(ctx.open).toHaveBeenCalledOnce();
+});
+
+it.each(["stopped", "final reply pending"])(
+  "retires an interrupted paste on account switch and points to its one table and report (%s)",
+  async (state) => {
+    const ctx = context();
+    const last = deferred<unknown>();
+    api.dataset
+      .mockImplementationOnce(async (input) => {
+        const { definition } = input as { definition: DatasetDefinition };
+        return {
+          kind: "approved",
+          revision: {
+            definition,
+            datasetId: definition.datasetId,
+            revision: 1,
+            revisionSha256: "c".repeat(64),
+          },
+        };
+      })
+      .mockImplementationOnce(async () => {
+        if (state === "stopped") throw Error("Connection lost");
+        return last.promise;
+      });
+    function Sheet() {
+      const [open, setOpen] = useState(true);
+      return open ? (
+        <CanvasTablePaste
+          ctx={ctx}
+          text={"SKU\tQty\n007\t1"}
+          synced={false}
+          close={() => setOpen(false)}
+          pasteText={vi.fn()}
+        />
+      ) : null;
+    }
+    render(
+      <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
+        <Sheet />
+      </WorkspaceSessionProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Create table" }));
+    await screen.findByRole("button", { name: state === "stopped" ? "Resume" : "Stop" });
+    await act(async () =>
+      hearListAccount(
+        { account: "second", expired: false, relay: null, changes: 1, answer: 1 },
+        true,
+      ),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    if (state !== "stopped")
+      await act(async () => last.resolve({ kind: "invoked-many", rows: [{ kind: "saved" }] }));
+    expect(ctx.placeLater).not.toHaveBeenCalled();
+    expect(api.deleteWorkspacePath).not.toHaveBeenCalled();
+    expect(ctx.notice).toHaveBeenCalledWith(
+      expect.stringContaining(
+        created().name + (state === "stopped" ? " from the Library" : " is ready in the Library"),
+      ),
+    );
+    expect(ctx.notice).toHaveBeenCalledWith(
+      expect.stringContaining(api.createWorkspaceFile.mock.calls[0]![0].relativePath),
+    );
+  },
+);
 
 it("starts a blank table, board or calendar from an empty home and places it", async () => {
   for (const [section, view] of [

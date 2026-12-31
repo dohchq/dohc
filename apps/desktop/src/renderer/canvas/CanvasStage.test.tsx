@@ -193,7 +193,7 @@ it("pastes when the canvas has no focused control, except under a modal or on a 
   const { stage, onPaste } = setup();
   const clipboardData = { files: [], getData: () => "Pick up prints" };
   fireEvent.paste(document.body, { clipboardData });
-  expect(onPaste).toHaveBeenCalledWith("Pick up prints", []);
+  expect(onPaste).toHaveBeenCalledWith("Pick up prints", [], false, undefined);
   stage.hidden = true;
   fireEvent.paste(document.body, { clipboardData });
   stage.hidden = false;
@@ -260,7 +260,7 @@ it("pastes only on the paper, leaving the Room and gestures alone", () => {
   expect(fireEvent.paste(input, { clipboardData })).toBe(true);
   expect(onPaste).not.toHaveBeenCalled();
   expect(fireEvent.paste(stage, { clipboardData })).toBe(false);
-  expect(onPaste).toHaveBeenCalledWith("Shopping list", []);
+  expect(onPaste).toHaveBeenCalledWith("Shopping list", [], false, undefined);
   fireEvent.pointerDown(stage, press);
   expect(fireEvent.paste(stage, { clipboardData })).toBe(true);
   expect(onPaste).toHaveBeenCalledOnce();

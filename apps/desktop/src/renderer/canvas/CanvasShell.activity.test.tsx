@@ -1748,6 +1748,19 @@ it.each([
   expect(aside()).toEqual([[notes()[0]![0], "Milk", "main"]]);
 });
 
+it("keeps blank cells around a single pasted URL in a spreadsheet range", async () => {
+  await openHome();
+  const stage = document.querySelector("[data-current-canvas] .cv-stage")!;
+  fireEvent.paste(stage, {
+    clipboardData: {
+      files: [],
+      getData: (type: string) =>
+        type === "text/html" ? '<td data-sheets-value="{}">' : "https://example.com\t\r\n\t\r\n",
+    },
+  });
+  expect(await screen.findByRole("dialog", { name: "Paste as table" })).toBeTruthy();
+});
+
 /** A new note that takes a while to place, with words typed for it. */
 async function slowNote(opens: ReturnType<typeof page>) {
   const home = await openHome();

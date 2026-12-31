@@ -109,10 +109,33 @@ Column order and widths stay on this device for the current view.
 To find one of two people with the same name, search for the name, then choose **Filter** and pick a field such as Role.
 Choose the filter above the table to change it, or use its × to remove it. These quick filters leave a saved view unchanged.
 
-To bring in a list from a spreadsheet, select a cell and paste the rows. In an empty list, click the table first.
+### Paste from a spreadsheet
+
+Copy a rectangle in Google Sheets or Excel. On Main, click empty space on a desktop canvas and press Ctrl+V or ⌘V.
+Name the table, check **Use first row as headers**, and edit the column names and types above the sample.
+Choose **Create table** to place it there. **Paste as text** makes a note instead. Cancel leaves the home unchanged.
+
+dohc reads the tab-separated clipboard values, including blanks and quoted multiline cells.
+It checks all rows when suggesting types. Leading zeros and ambiguous dates stay as text.
+Dates use YYYY-MM-DD. Formulas never run. Workbook formatting, sheets and live links stay in the spreadsheet.
+For plain text without a spreadsheet source, copy at least two rows and two columns.
+Paste up to 10,000 rows including headings, 127 columns and 4 MiB at once. A large retry report can require a smaller range.
+
+The table lives in the Library. Add it from there to another canvas or connect an app to the same Collection.
+Placing a table grants no new access to the records.
+If saving stops, choose **Resume**. To resume later, open **Import or export CSV** on the table and choose
+the saved JSON report in your home. It holds the values and retry keys so the same rows save only once.
+
+To add rows to an existing list, select a cell and paste the rows. In an empty list, click the table first.
 The owner can check the columns, mark a heading row and review the number of records to add.
 Confirm to add the rows as new records. Existing records stay as they were.
 To change an editable text cell, select it, paste one value and press Enter.
+
+To copy back, select a range of loaded cells and press Ctrl+C or ⌘C. This copies values without headings.
+Formula-like text gets a leading apostrophe for safety. Format destination columns as text to preserve identifiers.
+Use **Import or export CSV** for all records exposed by a read action, including headings.
+
+### Use views and operations
 
 The tabs above the records are the Collection's views. **All records** is always the first.
 Choose **+** beside the tabs to add a **Table**, **Board**, or **Calendar** view.

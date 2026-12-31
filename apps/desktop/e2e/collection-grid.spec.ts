@@ -3,6 +3,7 @@ import { launchDesktopApp } from "./helpers/desktopApp";
 import { editCell, fieldCells } from "./helpers/dataCollection";
 import { holdSystemClipboard } from "./helpers/systemClipboard";
 import {
+  canvasWidget,
   cleanupDesktopWorkspace,
   createCanvas,
   createCanvasList,
@@ -10,6 +11,97 @@ import {
   openWorkspaceFromFirstRun,
   widgetMenu,
 } from "./helpers/workspace";
+
+test("a spreadsheet pasted on paper stays editable and reusable after restart", async ({}, info) => {
+  test.setTimeout(150_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { page, app } = desktop;
+    await page.getByRole("button", { name: "Create folder and canvas" }).click();
+    const paper = page.locator("[data-current-canvas] .cv-stage");
+    const dialog = page.getByRole("dialog", { name: "Paste as table" });
+    const cells =
+      'SKU\tCount\tDue\tNotes\r\n007\t-3\t03/04/26\t"Desk\n6"" pot"\r\n008\t\t04/05/26\t=1+1\r\n';
+    async function paste(excel: boolean) {
+      await paper.click({ position: { x: 250, y: 210 } });
+      await holdSystemClipboard(info, async (remainingMs) => {
+        await app.evaluate(
+          ({ clipboard, nativeImage }, { text, excel }) => {
+            clipboard.write({
+              text,
+              html: excel
+                ? '<html xmlns:x="urn:schemas-microsoft-com:office:excel"><table><tr><td>SKU</td></tr></table></html>'
+                : '<table><tr><td data-sheets-value="{}">SKU</td></tr></table>',
+              ...(excel && {
+                image: nativeImage.createFromBitmap(Buffer.alloc(16, 255), { width: 2, height: 2 }),
+              }),
+            });
+          },
+          { text: cells, excel },
+        );
+        await page.keyboard.press("ControlOrMeta+v");
+        await expect(dialog).toBeVisible({ timeout: remainingMs() });
+      });
+    }
+    await paste(false);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(page.locator(".cv-welcome")).toBeVisible();
+    await paste(true);
+    const headers = dialog.getByRole("checkbox", { name: "Use first row as headers" });
+    await expect(headers).toBeChecked();
+    await headers.uncheck();
+    await expect(dialog.getByLabel("Column 2 type")).toHaveValue("text");
+    await headers.check();
+    await expect(dialog.getByLabel("Column 1 type")).toHaveValue("text");
+    await expect(dialog.getByLabel("Column 2 type")).toHaveValue("number");
+    await expect(dialog.getByLabel("Column 3 type")).toHaveValue("text");
+    await dialog.getByLabel("Table name").fill("Deliveries");
+    await dialog.getByLabel("Column 3 name").fill("Delivery");
+    await page.screenshot({ path: info.outputPath("review.png"), animations: "disabled" });
+    await dialog.getByRole("button", { name: "Create table" }).click();
+    await expect(dialog).toBeHidden({ timeout: 30000 });
+    const list = canvasWidget(page, "Deliveries");
+    const codes = await fieldCells(list, "SKU");
+    await expect(codes).toHaveText(["007", "008"]);
+    await expect(await fieldCells(list, "Delivery")).toHaveText(["03/04/26", "04/05/26"]);
+    await editCell(list, codes.first(), "009");
+    await expect(codes).toHaveText(["009", "008"]);
+    await codes.first().click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await holdSystemClipboard(info, async (remainingMs) => {
+      await page.keyboard.press("ControlOrMeta+c");
+      await expect
+        .poll(
+          () => app.evaluate(({ clipboard }) => clipboard.readText().replaceAll("\r\n", "\n")),
+          { timeout: remainingMs() },
+        )
+        .toBe('009\t-3\t03/04/26\t"Desk\n6"" pot"\n008\t\t04/05/26\t\'=1+1');
+    });
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".cv-saving")).toBeEmpty();
+    await desktop.close();
+    desktop = await launchDesktopApp({ workspace });
+    const reopened = desktop.page;
+    await expect(await fieldCells(canvasWidget(reopened, "Deliveries"), "SKU")).toHaveText([
+      "009",
+      "008",
+    ]);
+    await createCanvas(reopened);
+    await reopened.getByRole("button", { name: "Add", exact: true }).click();
+    const picker = reopened.getByRole("dialog", { name: "Add to canvas" });
+    await picker.getByRole("button", { name: "Table", exact: true }).click();
+    await picker
+      .getByRole("button", { name: "Add Deliveries, table, Deliveries", exact: true })
+      .click();
+    const reused = canvasWidget(reopened, "Deliveries");
+    await expect(await fieldCells(reused, "SKU")).toHaveText(["009", "008"]);
+    await reopened.screenshot({ path: info.outputPath("reused.png"), animations: "disabled" });
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
 
 test("a new list gets a second field, reviews a paste, then opens a record and copies a range", async ({}, info) => {
   test.setTimeout(140_000);
