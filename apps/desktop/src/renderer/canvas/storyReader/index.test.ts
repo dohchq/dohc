@@ -187,6 +187,35 @@ it("keeps a quotation restored with Undo separate from the identical pick above 
   expect(draft.value).toBe("My pick is “Booth”." + quote);
 });
 
+it("restores the position through grouped forward deletes above the choice", () => {
+  const { draft, edit, find } = pickPier();
+  const pick = draft.value;
+  edit(0, 0, "Hi\n");
+  while (draft.value) {
+    draft.setSelectionRange(0, 0);
+    draft.dispatchEvent(
+      new reader.InputEvent("beforeinput", { inputType: "deleteContentForward" }),
+    );
+    draft.value = draft.value.slice(1);
+    draft.dispatchEvent(new reader.InputEvent("input", { inputType: "deleteContentForward" }));
+  }
+  edit(0, 0, "\n" + pick, "historyUndo");
+  edit(0, 0, "Hi", "historyUndo");
+  find("#pick-left").click();
+  expect(draft.value).toBe("Hi\nMy pick is “Booth”.");
+});
+
+it("does not claim a pasted vote restored after the reader deleted the original", () => {
+  const { draft, edit, find } = pickPier();
+  const quote = draft.value + "\nThat was Sam’s vote.";
+  edit(0, draft.value.length, "", "deleteContentBackward");
+  edit(0, 0, quote, "insertFromPaste");
+  edit(0, draft.value.length, "", "deleteContentBackward");
+  edit(0, 0, quote, "historyUndo");
+  find("#pick-left").click();
+  expect(draft.value).toBe(quote + "\n\nMy pick is “Booth”.");
+});
+
 it("copies a note only on request and downloads just the edited Markdown", async () => {
   const original = "# Jun,\n\n**Supper?**";
   const find = open({ title: "Letters", start: 0, stops: [note("Late", original), note("Early")] });

@@ -258,47 +258,66 @@
 
   // Track the line we inserted, never search for it in the reader's own words.
   let lastPick;
-  let replaced;
   let edit;
+  // Native Undo can group many keystrokes and skip beforeinput. Remember the
+  // position (or its absence) in recent drafts, including identical quotations.
+  const drafts = [];
+  let current = -1;
+  function remember(value) {
+    drafts.length = current + 1;
+    drafts.push({ value, pick: lastPick });
+    // Bound the extra in-tab memory. For older edits, leave the text alone.
+    let size = 0;
+    for (let i = drafts.length - 1; i >= 0; i--) {
+      size += drafts[i].value.length;
+      if (size > 1024 * 1024 || drafts.length - i > 512) {
+        drafts.splice(0, i + 1);
+        break;
+      }
+    }
+    current = drafts.length - 1;
+  }
   draft.onbeforeinput = () => {
-    edit = { from: draft.selectionStart, to: draft.selectionEnd, value: draft.value };
+    edit = { from: draft.selectionStart, to: draft.selectionEnd, length: draft.value.length };
   };
   draft.oninput = ({ inputType }) => {
     const value = draft.value;
-    const history = inputType === "historyUndo" || inputType === "historyRedo";
-    // A selection pasted over the pick can include an identical quotation. Only
-    // native Undo can give us back the line we wrote. Keep just that one edit.
-    // A run of Backspaces can come back in one Undo, without beforeinput.
-    const undoClear =
-      inputType === "historyUndo" &&
-      replaced?.after === "" &&
-      !edit?.value &&
-      unchangedPick(value, replaced.pick);
-    if (history && (value === replaced?.before || undoClear)) lastPick = { ...replaced.pick };
-    else if (history && value === replaced?.after) lastPick = undefined;
-    else if (lastPick && edit) {
-      const { start, text } = lastPick;
-      const overlaps = edit.from < edit.to && edit.from < start + text.length && edit.to > start;
-      if (!history && (overlaps || !value)) {
-        replaced = { before: edit.value, after: value, pick: lastPick };
-        lastPick = undefined;
-      } else if (history || edit.to <= start) {
-        // Undo restores its own selection. A quotation restored after our
-        // line must not take over the pick even if the two look identical.
-        const shifted = start + value.length - edit.value.length;
-        if (
-          shifted >= 0 &&
-          (!history || draft.selectionEnd <= shifted || !unchangedPick(value, lastPick)) &&
-          value.startsWith(text, shifted) &&
-          value.endsWith(edit.value.slice(start))
-        )
-          lastPick.start = shifted;
+    if (inputType === "historyUndo" || inputType === "historyRedo") {
+      const step = inputType === "historyUndo" ? -1 : 1;
+      let index = current + step;
+      while (drafts[index] && drafts[index].value !== value) index += step;
+      lastPick = drafts[index]?.pick;
+      if (drafts[index]) current = index;
+      else {
+        drafts.length = 0;
+        current = -1;
       }
+    } else if (lastPick || drafts.length) {
+      if (lastPick && edit) {
+        const { start, text } = lastPick;
+        // Replacing a selection can put a lookalike quote in our line.
+        if (edit.from < edit.to && edit.from < start + text.length && edit.to > start)
+          lastPick = undefined;
+        else if (edit.to <= start) {
+          const shifted = start + value.length - edit.length;
+          if (shifted >= 0 && value.startsWith(text, shifted)) lastPick = { start: shifted, text };
+        }
+      }
+      if (lastPick && (value.length <= lastPick.start || value[lastPick.start] === "\n"))
+        lastPick = undefined;
+      remember(value);
     }
-    if (!value) lastPick = undefined;
     edit = undefined;
     changed();
   };
+
+  // Setting the textarea ourselves starts a new native undo history.
+  function wroteDraft() {
+    current = -1;
+    drafts.length = 0;
+    if (lastPick) remember(draft.value);
+    changed();
+  }
 
   function unchangedPick(value, pick) {
     if (!pick) return false;
@@ -315,17 +334,16 @@
     const title = label.replace(/[\\`*_~[\]<>]/g, "\\$&");
     const text = `My pick is “${title}”.`;
     const value = draft.value;
-    replaced = undefined;
     if (unchangedPick(value, lastPick)) {
       const { start } = lastPick;
       if (text !== lastPick.text) draft.setRangeText(text, start, start + lastPick.text.length);
-      lastPick.text = text;
+      lastPick = { start, text };
     } else {
       const gap = value && !value.endsWith("\n\n") ? (value.endsWith("\n") ? "\n" : "\n\n") : "";
       lastPick = { start: value.length + gap.length, text };
       draft.value = value + gap + text;
     }
-    if (value !== draft.value) changed();
+    if (value !== draft.value) wroteDraft();
     write();
     draft.setSelectionRange(draft.value.length, draft.value.length);
     draft.scrollTop = draft.scrollHeight;
@@ -355,13 +373,13 @@
     if (!excerpt) return;
     draft.value += (draft.value ? "\n\n" : "") + excerpt;
     document.getSelection().removeAllRanges();
-    changed();
+    wroteDraft();
     write();
   };
   get("use").onclick = () => {
     if (draft.value) return;
     draft.value = pages[get("source").value].querySelector(".prose").dataset.source;
-    changed();
+    wroteDraft();
     draft.focus();
   };
   get("save").onclick = () => {
