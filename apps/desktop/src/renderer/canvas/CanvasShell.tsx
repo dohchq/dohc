@@ -5823,6 +5823,7 @@ const CanvasLayer = memo(function CanvasLayer({
             key={toolKey}
             ctx={contextForCard}
             placements={placements}
+            cards={cards}
             start={picture}
             deletedFolders={deletedFolders}
             close={closeTool}

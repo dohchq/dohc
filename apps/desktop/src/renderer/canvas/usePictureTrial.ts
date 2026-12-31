@@ -62,19 +62,25 @@ export function usePictureTrial(
     },
   });
   const tokens = shown.value;
-  // Moving to another frame rechecks the pair but reuses the decoded image.
-  // Only a new image request can establish a new baseline for that path.
+  // Only start a trial image request *after* reading its baseline. The strip
+  // and surrounding frames can already have decoded older versions. Keep
+  // the common half of the pair mounted while moving along a row or column.
   const displayed = useRef(new Map<string, string>());
+  const [checked, setChecked] = useState<{ read: string; paths: string[] }>();
   useLayoutEffect(() => displayed.current.clear(), [read]);
   useLayoutEffect(() => {
     if (!tokens) return;
     for (const [i, file] of paths.entries()) {
       const token = tokens[i]!;
       const previous = displayed.current.get(file);
-      if (previous && previous !== token) fail(changed);
-      else displayed.current.set(file, token);
+      if (previous && previous !== token) {
+        fail(changed);
+        return;
+      }
     }
-  }, [paths, tokens]);
+    paths.forEach((file, i) => displayed.current.set(file, tokens[i]!));
+    setChecked({ read, paths });
+  }, [read, paths, tokens]);
   const verified = useWorkspaceQuery(session, {
     key,
     manual: true,
@@ -124,10 +130,12 @@ export function usePictureTrial(
 
   return {
     read,
+    originalChecked: checked?.read === read && checked.paths[0] === original,
+    candidateChecked: checked?.read === read && checked.paths[1] === path,
     refresh,
     commit,
     busy: verified.pending,
-    ready: !!tokens,
+    ready: !!tokens && checked?.paths === paths && checked.read === read,
     error: error ?? (shown.error ? "Couldn’t check both pictures." : undefined),
   };
 }

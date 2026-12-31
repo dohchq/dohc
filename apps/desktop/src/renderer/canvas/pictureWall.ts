@@ -1,11 +1,12 @@
 import { isCanvasBackground } from "@dohc/workspace-contracts/canvas";
 import { isWorkCard, type Layout } from "../../canvasLayout";
-import { sameBounds } from "../../canvasPlacement";
+import { overlaps, sameBounds } from "../../canvasPlacement";
 import { dirnameOf } from "../path";
 import { isImage } from "./canvasImageCompareModel";
 import { inCanvasOrder } from "./canvasPlayModel";
 import { insideFolders } from "./fileScope";
-import type { CanvasContext, Placement, Source } from "./types";
+import { enclosingBounds } from "./stageGeometry";
+import type { Bounds, CanvasContext, Placement, Source } from "./types";
 
 export type PictureFile = Extract<Source, { kind: "file" }>;
 export type Picture = Placement & { reference: string; source: PictureFile };
@@ -47,6 +48,38 @@ export function pictureWall(
   const other: string[] = [];
   for (const path of present) (dirnameOf(path) === folder ? nearby : other).push(path);
   return { frames, choices: nearby.concat(other) };
+}
+
+// Keep small compositions intact. On a large canvas show the area around
+// this place at a useful scale, preserving gaps and clipping (never moving)
+// its neighbours. Navigation still works on the full reading order.
+export function wallView(frames: Picture[], whole: Bounds, target: Picture) {
+  const b = target.bounds;
+  // Allow a four-by-three grid and its gutters to fit as a whole.
+  if (whole.width <= 4.5 * b.width && whole.height <= 3.25 * b.height)
+    return { box: whole, visible: frames };
+
+  const width = 4 * b.width;
+  const height = 2.8 * b.height;
+  const area = {
+    x: whole.width <= width ? whole.x : b.x - (width - b.width) / 2,
+    y: whole.height <= height ? whole.y : b.y - (height - b.height) / 2,
+    width,
+    height,
+  };
+  const visible = frames.filter((p) => overlaps(p.bounds, area));
+  // An isolated picture can use the entire preview. Remove empty margins
+  // before fitting, including the far side of the first or last row.
+  const local = enclosingBounds(visible.map((p) => p.bounds));
+  const x = Math.max(area.x, local.x);
+  const y = Math.max(area.y, local.y);
+  const box = {
+    x,
+    y,
+    width: Math.min(area.x + width, local.x + local.width) - x,
+    height: Math.min(area.y + height, local.y + local.height) - y,
+  };
+  return { box, visible };
 }
 
 export function samePicture(before: Picture, now: Picture) {

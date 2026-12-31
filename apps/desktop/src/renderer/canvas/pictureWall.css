@@ -37,7 +37,12 @@
     padding: clamp(12px, 3cqw, 36px);
     background: var(--dohc-bg);
   }
-  & .pw-board { position: relative; isolation: isolate; }
+  & .pw-board, & .pw-options button > span {
+    position: relative;
+    isolation: isolate;
+    overflow: clip;
+    overflow-clip-margin: 6px;
+  }
   & .pw-options {
     display: grid;
     width: 100cqw;
@@ -57,21 +62,21 @@
       border-radius: 8px;
       &:hover { border-color: var(--dohc-ink); }
     }
-    & span { position: relative; isolation: isolate; }
     & img {
       position: absolute;
+      max-width: none;
       pointer-events: none;
       object-fit: contain;
       background: var(--dohc-panel);
-    }
-    & .pw-replacement {
-      outline: 1px solid var(--dohc-accent);
-      outline-offset: 1px;
     }
     & small {
       position: absolute;
       bottom: 3px;
       right: 3px;
+      max-width: calc(100% - 6px);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
       border-radius: 5px;
       padding: 1px 5px;
       color: var(--dohc-ink);
@@ -94,8 +99,24 @@
     pointer-events: none;
   }
   & .pw-board button img { width: 100%; height: 100%; }
-  & .pw-preview { z-index: 2; }
-  & .pw-board button, & .pw-strip button, & .pw-options button {
+  /* Outline the selected place without lifting its picture above another. */
+  & .pw-cursor {
+    position: absolute;
+    pointer-events: none;
+    border-radius: 4px;
+    outline: 2px solid var(--dohc-accent);
+    outline-offset: 3px;
+  }
+  & .pw-options .pw-cursor {
+    outline-width: 1px;
+    outline-offset: 1px;
+  }
+  &:focus-visible .pw-board .pw-cursor,
+  & .pw-board:has(button:focus-visible) .pw-cursor {
+    outline: 3px double var(--dohc-ink);
+    box-shadow: 0 0 0 6px var(--dohc-panel);
+  }
+  & .pw-strip button, & .pw-options button {
     &[aria-pressed="true"] {
       outline: 2px solid var(--dohc-accent);
       outline-offset: 3px;

@@ -19,7 +19,7 @@ const old = "Bay/Light.jpg";
 const next = "Bay/Blue #7.png";
 const another = "Pier/Blue #7.png";
 
-function wall(extra: string[] = [], arrange?: (frames: Picture[]) => void) {
+function wall(extra: string[] = [], arrange?: (frames: Picture[]) => void, choices: string[] = []) {
   const room = { id: "studio", fileLinks: { kind: "any" } } as CanvasContext["channel"];
   const files = [
     old,
@@ -31,6 +31,7 @@ function wall(extra: string[] = [], arrange?: (frames: Picture[]) => void) {
     "Deleted/Trip.jpg",
     "Notes.md",
     ...extra,
+    ...choices,
   ];
   const ctx = canvasContext({
     folder: "Studio",
@@ -52,6 +53,9 @@ function wall(extra: string[] = [], arrange?: (frames: Picture[]) => void) {
     return candidate;
   });
   const tokens = new Map(files.map((path, i) => [path, i.toString(16).padStart(32, "0")]));
+  const check = vi.fn(async ({ paths }: { paths: string[] }) => ({
+    tokens: paths.map((p) => tokens.get(p)),
+  }));
   vi.stubGlobal("dohcDesktop", {
     onWorkspaceActivity: () => () => {},
     makeWorkReference: make,
@@ -63,9 +67,7 @@ function wall(extra: string[] = [], arrange?: (frames: Picture[]) => void) {
     }),
     listChatChannels: async () => ({ channels: [room] }),
     listWorkspaceVersions: async () => ({ activeVersionId: "main" }),
-    fileTokens: async ({ paths }: { paths: string[] }) => ({
-      tokens: paths.map((p) => tokens.get(p)),
-    }),
+    fileTokens: check,
   });
   const keep = vi.fn(() => true);
   const close = vi.fn();
@@ -74,6 +76,7 @@ function wall(extra: string[] = [], arrange?: (frames: Picture[]) => void) {
       <CanvasPictureWall
         ctx={ctx}
         placements={frames}
+        cards={frames}
         start={frames[0]!}
         deletedFolders={new Set(["Deleted"])}
         keep={keep}
@@ -85,6 +88,7 @@ function wall(extra: string[] = [], arrange?: (frames: Picture[]) => void) {
   const ready = async (path: string) => {
     const preview = await screen.findByAltText<HTMLImageElement>(path);
     const board = screen.getByRole("group", { name: "Pictures on this canvas" });
+    await waitFor(() => expect(board.querySelector('[aria-pressed="true"] img[src]')).toBeTruthy());
     for (const img of board.querySelectorAll("button img")) fireEvent.load(img);
     fireEvent.load(preview);
     await waitFor(() => expect(button("Keep change").getAttribute("aria-disabled")).toBe("false"));
@@ -99,6 +103,7 @@ function wall(extra: string[] = [], arrange?: (frames: Picture[]) => void) {
     ready,
     candidate,
     tokens,
+    check,
     dialog: screen.getByRole("dialog"),
     leave: () => view.rerender(show("other")),
   };
@@ -116,6 +121,8 @@ it("tries a picture across the actual frames, peeks without a write, then keeps 
   const search = screen.getByRole("searchbox", { name: "Find a picture or folder" });
   await user.type(search, another);
   expect(within(strip).getAllByRole("button")).toHaveLength(1);
+  await user.clear(search);
+  expect(button("Try " + another).getAttribute("aria-pressed")).toBe("true");
   expect(document.activeElement).toBe(search);
   await user.keyboard("{Enter}");
   expect(document.activeElement).toBe(dialog);
@@ -143,7 +150,7 @@ it("compares six complete arrangements and opens the keyboard selection without 
   const { ready, make, dialog, frames } = wall(["A.jpg", "B.jpg", "C.jpg", "D.jpg"]);
   const preview = await ready(next);
   expect(document.activeElement).toBe(dialog);
-  const originals = [...dialog.querySelectorAll<HTMLImageElement>("[data-picture-place] img")];
+  const originals = () => [...dialog.querySelectorAll<HTMLImageElement>("[data-picture-place] img")];
   await user.keyboard("g");
   const group = screen.getByRole("group", { name: "Choose an arrangement" });
   const options = within(group).getAllByRole("button");
@@ -154,10 +161,10 @@ it("compares six complete arrangements and opens the keyboard selection without 
       "See " + next + " in place of " + frames[i].source.path,
     );
     expect(images(option).map((img) => img.src)).toEqual(
-      originals.map((img, j) => (i === j ? preview.src : img.src)),
+      originals().map((img, j) => (i === j ? preview.src : img.src)),
     );
     for (const [j, img] of images(option).entries()) {
-      const spot = originals[j].parentElement!.style;
+      const spot = originals()[j].parentElement!.style;
       expect([img.style.left, img.style.top, img.style.width, img.style.height]).toEqual([
         spot.left,
         spot.top,
@@ -171,7 +178,7 @@ it("compares six complete arrangements and opens the keyboard selection without 
   expect(document.activeElement).toBe(options[1]);
   expect(options.filter((option) => option.tabIndex === 0)).toEqual([options[1]]);
   for (const option of options) {
-    expect(images(option).map((img) => img.src)).toEqual(originals.map((img) => img.src));
+    expect(images(option).map((img) => img.src)).toEqual(originals().map((img) => img.src));
   }
   await user.keyboard("[/Space]{Enter}");
   expect(group.isConnected).toBe(false);
@@ -182,7 +189,10 @@ it("compares six complete arrangements and opens the keyboard selection without 
 });
 
 it("sweeps a thumbnail to a different place and cancels without creating a reference", async () => {
-  const { dialog, ready, close, make } = wall();
+  const { dialog, ready, close, make } = wall(["Far.jpg"], ([first, second, far]) => {
+    second.bounds = { ...first.bounds, y: first.bounds.y + 300 };
+    far.bounds = { ...first.bounds, y: first.bounds.y + 8000 };
+  });
   const thumb = button("Try " + another);
   thumb.setPointerCapture = vi.fn();
   const hit = vi.spyOn(document, "elementFromPoint");
@@ -193,9 +203,12 @@ it("sweeps a thumbnail to a different place and cancels without creating a refer
   }
   point("pointerdown");
   const place = button("Try in place of Bay/Sand.jpg");
+  const top = place.style.top;
   hit.mockReturnValue(place);
   point("pointermove");
+  expect(place.style.top).toBe(top);
   point("lostpointercapture");
+  expect(place.style.top).not.toBe(top);
   hit.mockReturnValue(button("Try in place of " + old));
   point("pointermove");
   const preview = await ready(another);
@@ -245,7 +258,7 @@ it("does not accept new bytes behind the same preview when moving to another pla
 
 it("waits for the newly checked original and candidate even if both were already on screen", async () => {
   const user = userEvent.setup();
-  const { ready, tokens, keep, make } = wall();
+  const { ready, tokens, keep, make, check } = wall();
   await ready(next);
   const sand = "Bay/Sand.jpg";
   const original = () => button("Try in place of " + sand).querySelector("img")!;
@@ -260,8 +273,13 @@ it("waits for the newly checked original and candidate even if both were already
   fireEvent.load(original());
   await waitFor(() => expect(button("Keep change").getAttribute("aria-disabled")).toBe("false"));
   tokens.set(another, "e".repeat(32));
+  const pending = Promise.withResolvers<{ tokens: (string | undefined)[] }>();
+  check.mockReturnValueOnce(pending.promise);
   await user.keyboard("{ArrowRight}{Enter}");
   expect(make).not.toHaveBeenCalled();
+  expect(screen.queryByAltText(another)).toBeNull();
+  expect(check.mock.calls.at(-1)?.[0].paths).toEqual([sand, another]);
+  await act(async () => pending.resolve({ tokens: [tokens.get(sand), tokens.get(another)] }));
   const preview = await screen.findByAltText<HTMLImageElement>(another);
   expect(preview.src).not.toBe(thumbnail);
   fireEvent.error(preview);
@@ -280,6 +298,7 @@ it("keeps keyboard focus and readable local arrangements across a long wall and 
         bounds.y = i * 300;
       });
     },
+    Array.from({ length: 60 }, (_, i) => `Spare ${i}.jpg`),
   );
   const preview = await ready(next);
   expect(parseFloat(preview.style.height)).toBeGreaterThan(30);
@@ -299,6 +318,11 @@ it("keeps keyboard focus and readable local arrangements across a long wall and 
   last.focus();
   await user.keyboard("{ArrowDown}");
   expect(document.activeElement).toBe(button("Try in place of " + old));
+  button("Try " + next).focus();
+  await user.keyboard("{End}");
+  expect(document.activeElement).toBe(button("Try Spare 59.jpg"));
+  await user.keyboard("{ArrowRight}");
+  expect(document.activeElement).toBe(button("Try " + next));
   expect(make).not.toHaveBeenCalled();
 });
 
