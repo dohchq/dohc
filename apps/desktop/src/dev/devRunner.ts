@@ -55,8 +55,8 @@ export type DevEvent =
   | { event: "failed"; message: string; running: boolean }
   | { event: "call"; operation: string; ok: true; result: unknown }
   | { event: "call"; operation: string; ok: false; message: string }
-  | { event: "refused"; operation: string; message: string }
-  | { event: "crashed"; message: string }
+  | { event: "refused"; operation: string; message: string; appRoot?: string }
+  | { event: "crashed"; message: string; appRoot?: string }
   | { event: "warning"; message: string }
   | {
       event: "checked";
@@ -141,6 +141,8 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
   const workspaceId = randomUUID();
   const workspaceRoot = await realpath(await mkdtemp(join(tmpdir(), `dohc-dev-${process.pid}-`)));
   const records: DevRecords[] = [];
+  // Only paired runs have two possible sources for a page event.
+  const pairedRoots = new Map<string, string>();
   const closing: (() => Promise<unknown>)[] = [
     () => rm(workspaceRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
   ];
@@ -236,6 +238,7 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
             if (!signal?.aborted)
               report({
                 event: "refused",
+                appRoot: pairedRoots.get(publicationId),
                 operation: String((input as { operation?: unknown } | null)?.operation ?? action),
                 message: operationMessage(error),
               });
@@ -251,6 +254,7 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
       approvedArtifacts: host.approvedArtifacts,
       staged,
       launcher,
+      pairedRoots,
       records,
       close,
     };
@@ -322,13 +326,26 @@ function createDevApp(options: DevAppOptions, folder = options.folder) {
     migrations: Record<string, string>,
     alongside?: DevBuild,
   ): Promise<DevBuild> {
-    const summary = await store.staged.stage({
-      appRoot,
-      migrations,
-      deferredWrites: [],
-      adapter: sources.adapter,
-      signal,
-    });
+    const summary = await store.staged
+      .stage({
+        appRoot,
+        migrations,
+        deferredWrites: [],
+        adapter: sources.adapter,
+        signal,
+      })
+      .catch((error: unknown) => {
+        if (!alongside || !(error instanceof DatasetSchemaChangedError)) throw error;
+        if (alongside.collections.some((c) => c.datasetPath === error.datasetPath))
+          throw new Error(
+            `Both apps must use the same files and revision of "${error.collection}".`,
+            { cause: error },
+          );
+        throw new Error(
+          `The tables of "${error.collection}" changed. Run ${appRoot} first with --migration ${error.datasetPath}=<file.sql>, or use --empty to start without records.`,
+          { cause: error },
+        );
+      });
     // Files read on both sides of a save fit no version of the app.
     if (await sources.stale())
       throw new Error("A file changed while dohc-dev was reading the app. Run it again.");
@@ -440,12 +457,14 @@ function launch(
   link: { port: number; secret: string },
   rebuilding = false,
 ) {
+  const appRoot = store.pairedRoots.get(built.publicationId);
   const open = (port: number) =>
     store.launcher.launchSession(built.publicationId, options.signal, {
       dev: {
         port,
         secret: link.secret,
-        onCrash: (message) => options.report({ event: "crashed", message }),
+        fixedBuild: appRoot !== undefined,
+        onCrash: (message) => options.report({ event: "crashed", message, appRoot }),
       },
     });
   return open(link.port).catch((error: NodeJS.ErrnoException) => {
@@ -494,6 +513,8 @@ export async function runFixedBuild(
       second = await other.build(store, other.sources(), {}, built);
       if (await sources.stale()) throw new Error("The first app changed. Run both apps again.");
       companion = { appRoot: other.appRoot, operations: [...second.operations.keys()] };
+      store.pairedRoots.set(built.publicationId, app.appRoot);
+      store.pairedRoots.set(second.publicationId, other.appRoot);
     }
     const first = await launch(options, store, built, {
       port: check ? 0 : (options.port ?? DEV_DEFAULT_PORT),

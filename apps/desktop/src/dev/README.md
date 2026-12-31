@@ -65,6 +65,8 @@ Open both links on this computer. In **When we can**, choose **Open invitation**
 
 Press Ctrl+C to discard the run. Run the same command again and open the new links to start over. A pair stays on the builds you started until you restart it, even when you save files.
 
+For a pair, the terminal names the app that stopped or whose operation failed. In JSON, `crashed` and `refused` include its `appRoot`.
+
 To start from a private copy made with `dohc copy create`, run this inside the copy, with both app folders under `when-we-can`:
 
 ```sh

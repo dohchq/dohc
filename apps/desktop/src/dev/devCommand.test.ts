@@ -484,6 +484,17 @@ it("starts from a private copy's records without changing them", async () => {
   );
 }, 90_000);
 
+it("explains why a second app cannot join and leaves no store", async () => {
+  const same = start("personal-control-tower", "--with", "personal-control-tower", "--check");
+  expect(await same.done).toBe(2);
+  expect(same.errors[0]).toContain("different app folder");
+  await cp(resolve(EXAMPLE, "../when-we-can"), join(root, "when-we-can"), { recursive: true });
+  const unrelated = start("personal-control-tower", "--with", "when-we-can/guest", "--check");
+  expect(await unrelated.done).toBe(1);
+  expect(unrelated.lines.join("\n")).toContain("common Data Collection");
+  expect(await readdir(temporary)).toEqual([]);
+}, 30_000);
+
 it("runs two isolated apps on one disposable copy, then starts both over", async () => {
   await cp(resolve(EXAMPLE, "../when-we-can"), join(root, "when-we-can"), { recursive: true });
   const file = await copyWithRecords("when-we-can/list", (db) => {
@@ -529,6 +540,7 @@ it("runs two isolated apps on one disposable copy, then starts both over", async
   for (const link of [host, guest]) {
     const response = await fetch(link.origin + "/bootstrap");
     expect(response.headers.get("content-security-policy")).toContain("connect-src 'self'");
+    expect.soft((await response.text()).includes("Restart dohc-dev")).toBe(true);
     expect(await (await post(link, "/resume")).json()).toMatchObject({ html: expect.any(String) });
   }
   expect((await call(guest, "desk")).ok).toBe(false);
@@ -547,6 +559,15 @@ it("runs two isolated apps on one disposable copy, then starts both over", async
   const conflict = await call(host, "confirmPlan", { version: 10 });
   expect(conflict.headers.get("x-dohc-app-refusal")).toBe("1");
   expect(await conflict.json()).toMatchObject({ code: "stale" });
+  const failed = dev.lines
+    .map((line) => JSON.parse(line) as DevEvent)
+    .find((e) => e.event === "refused" && e.operation === "confirmPlan");
+  expect.soft(failed).toMatchObject({ appRoot: "when-we-can/host" });
+  if (failed) expect.soft(describeDevEvent(failed)).toContain("when-we-can/host");
+  expect((await post(guest, "/host", { op: "host.crashed", message: "No screen" })).ok).toBe(true);
+  const crash = await dev.next("crashed");
+  expect.soft(crash).toMatchObject({ appRoot: "when-we-can/guest", message: "No screen" });
+  expect.soft(describeDevEvent(crash)).toContain("when-we-can/guest");
   dev.stop.abort();
   expect(await dev.done).toBe(0);
   for (const link of [host, guest]) await expect(post(link, "/resume")).rejects.toThrow();
@@ -620,6 +641,7 @@ it("removes the records that a killed run left", async () => {
 it.each([
   [["one", "two"], "Choose one app folder, not 2."],
   [["one", "--with", "two", "--with", "three"], "--with needs one companion app folder."],
+  [["one", "--new", "--with", "two"], "--with runs two existing apps. Create the new app first."],
   [
     ["one", "--with", "two", "--allow-network"],
     "--with keeps both apps offline. Leave out --allow-network.",

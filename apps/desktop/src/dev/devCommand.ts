@@ -191,9 +191,11 @@ export function describeDevEvent(event: DevEvent): string {
           : `${event.operation} failed: ${event.message}`,
       );
     case "refused":
-      return plain(`The page called ${event.operation}, which failed: ${event.message}`);
+      return plain(
+        `${event.appRoot ?? "The page"} called ${event.operation}, which failed: ${event.message}`,
+      );
     case "crashed":
-      return plain(`The page stopped working: ${event.message}`);
+      return plain(`${event.appRoot ?? "The page"} stopped working: ${event.message}`);
     case "warning":
       return plain(`Warning: ${event.message}`);
     case "checked": {
