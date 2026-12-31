@@ -983,6 +983,27 @@ it("refreshes Home map on in-place List and visibility changes with unchanged fi
   expect(map.queryByRole("button", { name: /^Trace/ })).toBeNull();
 });
 
+it("retires a Home map connection when capture catches up to an external move", async () => {
+  const home = await openHome([card], undefined, undefined, LOCAL);
+  const path = "Lanterns.md";
+  let captured = false;
+  home.named.describeWorkReferences = async () => ({
+    links: [{ reference, open: captured ? null : { to: "file", path } }],
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Home map" }));
+  const route = { name: "Trace Lanterns on 3 canvases" };
+  await screen.findByRole("button", route);
+  const changed = (pathSetChanged: boolean) =>
+    home.after(() =>
+      home.notifyRenderer({ workspaceId: HOME.workspaceId, paths: [path], pathSetChanged }),
+    );
+  await changed(true);
+  expect(screen.getByRole("button", route)).toBeTruthy();
+  captured = true;
+  await changed(false);
+  expect(screen.queryByRole("button", route)).toBeNull();
+});
+
 it("opens Home map from inside a widget or with every canvas settled, only in local Main", async () => {
   const home = await openHome([card], undefined, undefined, LOCAL);
   const shortcut = () => press("M", { code: "KeyM", ctrlKey: true, shiftKey: true });

@@ -1,12 +1,15 @@
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { isDecisionCard, safeBrowserTitle } from "@dohc/workspace-contracts/canvas";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import { bridge } from "../bridge";
+import { isDatasetDescriptor } from "../path";
 import { useWorkspaceQuery, type WorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { readTables, sourceKey } from "./canvasLibrary";
 import { sourceName } from "./canvasReport";
 import {
+  activityMovesSources,
   canvasFolder,
   isBrowserCard,
   isWorkCard,
@@ -121,7 +124,7 @@ export function useHomeMap<T extends { layout: Layout }>(
   workspaceId: string,
   canvases: readonly T[],
   files: readonly WorkspaceFileEntry[],
-  revision: number,
+  homeRevision: number,
 ) {
   const references = useMemo(
     () => [...new Set(canvases.flatMap(({ layout }) => workReferences(layout.cards)))].sort(),
@@ -137,6 +140,25 @@ export function useHomeMap<T extends { layout: Layout }>(
   const key = references.join(",");
   const { value, pending, retry } = names;
   const failed = names.error !== null;
+  // The map also shows files on unvisited canvases. After an external rename
+  // the engine can capture the old path after the watcher has already fired.
+  const [sourceRevision, changed] = useState(0);
+  const sources = value?.sources;
+  useEffect(() => {
+    return bridge().onWorkspaceActivity((event) => {
+      if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
+      // Broad and chat events already advance the home's revision.
+      if (!event.paths || event.chatChanged) return;
+      if (
+        event.paths.some(isDatasetDescriptor) ||
+        (sources
+          ? activityMovesSources(event, sources, bridge().platform)
+          : event.paths.length || event.pathSetChanged)
+      )
+        changed((n) => n + 1);
+    });
+  }, [sources, workspaceId]);
+  const revision = homeRevision + sourceRevision;
   const previous = useRef({ files, revision, key, retry });
   useEffect(() => {
     const last = previous.current;

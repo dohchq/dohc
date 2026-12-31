@@ -1322,7 +1322,6 @@ function Desk({
   const [focusRoom, setFocusRoom] = useState<string>();
   const focused = useCallback(() => setFocusRoom(undefined), []);
   const [revision, setRevision] = useState(0);
-  const [mapRevision, setMapRevision] = useState(0);
   const [changedFiles, setChangedFiles] = useState<Record<string, number>>({});
   // Moves when any file may have changed, without saying which.
   const [anyFile, setAnyFile] = useState(0);
@@ -2052,12 +2051,7 @@ function Desk({
         if (paths) held.current.push(...named.filter((p) => shown.has(p)));
       }
       if (!paths || e.pathSetChanged || paths.length) listing.schedule();
-      if (!paths || e.pathSetChanged || paths.some(changesLists)) {
-        setSourcesChanging(true);
-        // A descriptor or visibility edit can change a route without changing
-        // a single file path. Broad and chat events already bump revision.
-        if (paths && !e.chatChanged) setMapRevision((r) => r + 1);
-      }
+      if (!paths || e.pathSetChanged || paths.some(changesLists)) setSourcesChanging(true);
       if (
         activityMovesSources(
           { ...e, ...(paths ? { paths } : {}) },
@@ -4265,7 +4259,7 @@ function Desk({
               active={active}
               camera={expanded ? undefined : camera}
               files={files}
-              revision={revision + mapRevision}
+              revision={revision}
               canvases={ordered
                 .filter((tab) => tab.archive !== "Deleted" && !unavailableIds.includes(tab.id))
                 .map((tab) => ({
