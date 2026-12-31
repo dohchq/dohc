@@ -132,7 +132,7 @@ function pickPier() {
   const edit = (from: number, to: number, value: string, inputType = "insertText") => {
     draft.setSelectionRange(from, to);
     draft.dispatchEvent(new reader.InputEvent("beforeinput", { inputType }));
-    draft.setRangeText(value);
+    draft.setRangeText(value, from, to, inputType === "historyUndo" ? "select" : "preserve");
     draft.dispatchEvent(new reader.InputEvent("input", { inputType }));
   };
   find("#pick-right").click();
@@ -160,12 +160,31 @@ it("leaves a pasted quotation alone even when the final period was not selected"
 it("can still switch after undoing a deletion and correcting a stray keystroke", () => {
   const { draft, edit, find } = pickPier();
   const pick = draft.value;
-  edit(0, pick.length, "", "deleteContentBackward");
-  edit(0, 0, pick, "historyUndo");
+  for (let i = pick.length; i > 0; i--) {
+    draft.setSelectionRange(i, i);
+    draft.dispatchEvent(
+      new reader.InputEvent("beforeinput", { inputType: "deleteContentBackward" }),
+    );
+    draft.value = pick.slice(0, i - 1);
+    draft.dispatchEvent(new reader.InputEvent("input", { inputType: "deleteContentBackward" }));
+  }
+  draft.value = pick;
+  draft.dispatchEvent(new reader.InputEvent("input", { inputType: "historyUndo" }));
   edit(pick.length, pick.length, " ");
   edit(pick.length, pick.length + 1, "", "deleteContentBackward");
   find("#pick-left").click();
   expect(draft.value).toBe("My pick is “Booth”.");
+});
+
+it("keeps a quotation restored with Undo separate from the identical pick above it", () => {
+  const { draft, edit, find } = pickPier();
+  const pick = draft.value;
+  const quote = "\nSam’s vote:\n" + pick;
+  edit(pick.length, pick.length, quote);
+  edit(pick.length, draft.value.length, "", "deleteContentBackward");
+  edit(pick.length, pick.length, quote, "historyUndo");
+  find("#pick-left").click();
+  expect(draft.value).toBe("My pick is “Booth”." + quote);
 });
 
 it("copies a note only on request and downloads just the edited Markdown", async () => {

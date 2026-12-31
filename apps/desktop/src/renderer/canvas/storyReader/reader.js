@@ -268,7 +268,13 @@
     const history = inputType === "historyUndo" || inputType === "historyRedo";
     // A selection pasted over the pick can include an identical quotation. Only
     // native Undo can give us back the line we wrote. Keep just that one edit.
-    if (history && value === replaced?.before) lastPick = { ...replaced.pick };
+    // A run of Backspaces can come back in one Undo, without beforeinput.
+    const undoClear =
+      inputType === "historyUndo" &&
+      replaced?.after === "" &&
+      !edit?.value &&
+      unchangedPick(value, replaced.pick);
+    if (history && (value === replaced?.before || undoClear)) lastPick = { ...replaced.pick };
     else if (history && value === replaced?.after) lastPick = undefined;
     else if (lastPick && edit) {
       const { start, text } = lastPick;
@@ -277,11 +283,12 @@
         replaced = { before: edit.value, after: value, pick: lastPick };
         lastPick = undefined;
       } else if (history || edit.to <= start) {
-        // Undo can happen with the caret elsewhere. Move only if the same
-        // sentence is still there after accounting for the change above it.
+        // Undo restores its own selection. A quotation restored after our
+        // line must not take over the pick even if the two look identical.
         const shifted = start + value.length - edit.value.length;
         if (
           shifted >= 0 &&
+          (!history || draft.selectionEnd <= shifted || !unchangedPick(value, lastPick)) &&
           value.startsWith(text, shifted) &&
           value.endsWith(edit.value.slice(start))
         )
@@ -293,9 +300,9 @@
     changed();
   };
 
-  function unchangedPick(value) {
-    if (!lastPick) return false;
-    const { start, text } = lastPick;
+  function unchangedPick(value, pick) {
+    if (!pick) return false;
+    const { start, text } = pick;
     const end = start + text.length;
     return (
       (start === 0 || value[start - 1] === "\n") &&
@@ -309,7 +316,7 @@
     const text = `My pick is “${title}”.`;
     const value = draft.value;
     replaced = undefined;
-    if (unchangedPick(value)) {
+    if (unchangedPick(value, lastPick)) {
       const { start } = lastPick;
       if (text !== lastPick.text) draft.setRangeText(text, start, start + lastPick.text.length);
       lastPick.text = text;
