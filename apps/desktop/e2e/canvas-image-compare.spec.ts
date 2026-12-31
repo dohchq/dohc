@@ -82,8 +82,9 @@ test("Compare images on a canvas keeps the same detail in both exports and leave
     await expect(slider).toHaveAttribute("aria-valuenow", "50");
     // The controls can be ready one frame before Chromium paints both SVGs.
     // Check for the orange sky on the left and a blue sky on the right (BGRA).
+    const app = desktop;
     await expect(async () => {
-      const { left, right } = await colors(desktop, stage);
+      const { left, right } = await colors(app, stage);
       expect(left[2]).toBeGreaterThan(left[0] + 80);
       expect(right[0]).toBeGreaterThan(right[2] + 30);
     }).toPass({ timeout: 5000 });
