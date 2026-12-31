@@ -5765,6 +5765,7 @@ const CanvasLayer = memo(function CanvasLayer({
             onNewCanvas={canCreate ? onNewCanvas : undefined}
             onTryNote={toolsHere ? tryNote : undefined}
             onCompare={toolsHere ? setTool : undefined}
+            compareDetails={fileLabels}
             onAskInRoom={canLink ? onAskInRoom : undefined}
             onExpand={onExpand}
             onRemove={onRemove}

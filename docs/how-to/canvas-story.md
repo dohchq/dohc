@@ -12,7 +12,7 @@ Starting with an empty canvas instead? Type your first sentence straight onto th
 
 ## Make a picture together
 
-Hold **Shift** and click the title of each picture. With the keyboard, focus each title and press **Shift+Enter**. Choose **Compare**.
+Open **… → Compare with…** on a picture and choose the other one. You can also hold **Shift** and click the title of each picture, then choose **Compare**. With the keyboard, focus each title and press **Shift+Enter**.
 
 Drag the divider to put the two halves together. Zoom in on one detail and both sides move together. Press **A** or **B** to see one picture and press it again to return. Try **Swap sides** and **Difference**. If you started with the story, use pictures 02 and 03 and look closely at the tiles.
 
@@ -20,7 +20,9 @@ Drag the divider to put the two halves together. Zoom in on one detail and both 
 
 From a note’s **…** menu, choose **Try another version**. Write the other ending in the new note. The original and the new note are separate Markdown files.
 
-Select their titles the same way you selected the pictures. Choose **Compare**, pick a side for each change, or press **+** to keep both. Check **Preview**, then **Create new note**. Both earlier drafts stay where they were. The story has two endings ready to mix in notes 04 and 05.
+Choose **Compare with…** on either note. Pick a side for each change, or press **+** to keep both. Check **Preview**, then **Create new note**. Both earlier drafts stay where they were. The story has two endings ready to mix in notes 04 and 05.
+
+To keep a quotation while you work, drag a paragraph by its handle or select words and drag them onto blank paper. You can also select text and press **Ctrl+Shift+C** (**Cmd+Shift+C** on Mac). The new note links back to the original. Undo removes the placement and keeps both files. This works on a private local canvas without a drawing or custom background.
 
 To play with the order of a single note, choose **… → Pull apart**. Drag a numbered edge or use **Alt+↑** or **Alt+↓** (**Option** on Mac). Press **Enter** in a paragraph to split it. **Gather** applies the result to the note in one edit. Undo in the editor to take the whole edit back.
 
