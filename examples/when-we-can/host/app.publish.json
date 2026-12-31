@@ -1,0 +1,10 @@
+{
+  "version": 8,
+  "entryPath": "index.tsx",
+  "inputs": ["index.tsx", "desk.css"],
+  "dataset": {
+    "kind": "dataset",
+    "datasetPath": "when-we-can/list/dataset.json",
+    "operations": ["desk", "saveDraft", "openPlan", "confirmPlan", "retirePlan"]
+  }
+}

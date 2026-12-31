@@ -1,0 +1,40 @@
+{
+  "formatVersion": 2,
+  "datasetId": "7c132328-374d-4975-9d7a-4ebb04977af8",
+  "name": "Gatherings",
+  "tables": [
+    {
+      "name": "Invitations",
+      "sqlName": "plans",
+      "primaryKey": "id",
+      "fields": [
+        { "name": "Gathering", "sqlColumn": "id", "type": "number", "required": true, "unique": true },
+        { "name": "Edition", "sqlColumn": "edition", "type": "number", "required": true },
+        { "name": "Stage", "sqlColumn": "stage", "type": "text", "required": true },
+        { "name": "Invitation", "sqlColumn": "terms", "type": "text", "required": true }
+      ]
+    },
+    {
+      "name": "Offers",
+      "sqlName": "offers",
+      "primaryKey": "id",
+      "fields": [
+        { "name": "Number", "sqlColumn": "id", "type": "number", "required": true, "unique": true },
+        { "name": "Gathering", "sqlColumn": "plan", "type": "number", "required": true },
+        { "name": "Edition", "sqlColumn": "edition", "type": "number", "required": true },
+        { "name": "Nickname", "sqlColumn": "nickname", "type": "text" },
+        { "name": "Alternatives", "sqlColumn": "choices", "type": "text" }
+      ]
+    }
+  ],
+  "operations": [
+    { "name": "desk", "label": "Review the plan and private offers", "table": "plans", "kind": "action", "access": "owner", "readOnly": true },
+    { "name": "saveDraft", "label": "Save a private invitation", "table": "plans", "kind": "action", "access": "owner" },
+    { "name": "openPlan", "label": "Open new terms and release earlier offers", "table": "plans", "kind": "action", "access": "owner" },
+    { "name": "confirmPlan", "label": "Confirm who takes each job", "table": "plans", "kind": "action", "access": "owner" },
+    { "name": "retirePlan", "label": "End the invitation and start a new draft", "table": "plans", "kind": "action", "access": "owner" },
+    { "name": "invitation", "label": "See the invitation, progress and my ticket", "table": "plans", "kind": "action", "access": "link", "readOnly": true },
+    { "name": "offer", "label": "Offer to do one job or change my offer", "table": "offers", "kind": "action", "access": "link" },
+    { "name": "withdraw", "label": "Release my offer, even after confirmation", "table": "offers", "kind": "action", "access": "link" }
+  ]
+}
