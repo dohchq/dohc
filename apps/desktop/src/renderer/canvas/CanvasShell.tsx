@@ -163,6 +163,8 @@ import { useSparks } from "./widgetSpark";
 import type { AgentLights } from "./agentLights";
 import { createAgentWatch } from "./agentWatch";
 import { CanvasFileIcon } from "./CanvasArtwork";
+import { StartWithFiles, startingFile } from "./StartWithFiles";
+import { fileDetails, insideFolders } from "./fileScope";
 import { CanvasThread, CanvasThreadPicker, type ThreadDrafts } from "./CanvasThreads";
 import { CollectionFieldMarksProvider } from "../collections/collectionFieldMarks";
 import { MessageDeleteRole } from "../workbench/messageDelete";
@@ -335,6 +337,7 @@ const SETTINGS_ROWS = [
 ] as const;
 
 type Sheet =
+  | "start-with-files"
   | "link-thread"
   | "new-thread"
   | {
@@ -2357,8 +2360,8 @@ function Desk({
     if (cards.length !== ids.length || !cards.some((card) => card.reference !== "room")) return;
     void create(undefined, cards);
   }
-  async function create(source?: Layout, cards?: Card[], file?: string) {
-    if (inFlight.current || !live.current || (file && (selected.current || creatingPlan.current)))
+  async function create(source?: Layout, cards?: Card[], paths?: readonly string[]) {
+    if (inFlight.current || !live.current || (paths && (selected.current || creatingPlan.current)))
       return;
     inFlight.current = true;
     setCreating(true);
@@ -2369,14 +2372,20 @@ function Desk({
     };
     const { plan, sourceId } = creation;
     try {
-      if (file) {
+      if (paths) {
         // Resolve before persisting the plan. A refused file must never leave
         // an empty canvas behind, and a retry must keep the original reference.
-        const item = { kind: "file" as const, path: file };
-        const reference = await referenceFor(workspaceId, item);
-        if (!live.current) return;
+        const items: { source: Source; reference: string }[] = [];
+        for (let i = 0; i < paths.length; i += 16) {
+          const batch = paths.slice(i, i + 16).map(async (path) => {
+            const source = { kind: "file" as const, path };
+            return { source, reference: await referenceFor(workspaceId, source) };
+          });
+          items.push(...(await Promise.all(batch)));
+          if (!live.current) return;
+        }
         const { center, size } = viewOf(plan.id);
-        plan.cards = placeCards(plan, [{ source: item, reference }], center, size).layout.cards;
+        plan.cards = placeCards(plan, items, center, size).layout.cards;
       }
       creatingPlan.current = creation;
       pauseSelectedApps(creation);
@@ -2401,7 +2410,12 @@ function Desk({
     } catch (cause) {
       if (!live.current) return;
       if (creatingPlan.current !== creation) {
-        report("Couldn’t start a canvas with this file.", cause);
+        report(
+          paths && paths.length > 1
+            ? "Couldn’t start a canvas with these files."
+            : "Couldn’t start a canvas with this file.",
+          cause,
+        );
         return;
       }
       if (cause instanceof OccupiedFolder) {
@@ -2409,7 +2423,7 @@ function Desk({
         setPending(undefined);
         localStorage.removeItem(pendingKey);
         report(
-          file
+          paths
             ? "Couldn’t use this folder. Open the file and try again."
             : "Couldn’t use this folder. Try New canvas again.",
           cause,
@@ -2802,6 +2816,19 @@ function Desk({
   const createLabel = pendingPlan ? "Resume creating " + pendingPlan.title : "New canvas";
   const starting = !current && (creating || activation?.target === "first-canvas");
   const firstCanvas = !allRecords.length && !unavailableIds.length;
+  const canStartWithFiles =
+    drawHere &&
+    !openVersion &&
+    !pendingPlan &&
+    !versionMoves &&
+    (firstCanvas || (!!current && !current.layout.cards.length && canLinkInRoom(current.channel)));
+  const starterFiles = useMemo(
+    () =>
+      canStartWithFiles
+        ? files.filter((f) => startingFile(f) && !insideFolders(deletedFolders, f.path))
+        : [],
+    [canStartWithFiles, files, deletedFolders],
+  );
   const hasFiles = files.some((entry) => !entry.path.endsWith("/canvas.dohc.json"));
   const group = archive ? ordered.filter((tab) => tab.archive === archive) : tabs;
   function moveCanvas(from: string, to: string) {
@@ -3678,7 +3705,7 @@ function Desk({
         if (current) desk.ctx?.open({ kind: "file", path });
         else {
           desk.close();
-          void desk.create(undefined, undefined, path);
+          void desk.create(undefined, undefined, [path]);
         }
       },
       importFiles: () => {
@@ -3785,6 +3812,7 @@ function Desk({
             offerThreads={visible ? Boolean(offerThreads) : false}
             pendingPlanMatches={pendingPlan?.id === canvas}
             canCreate={visible && !creating && !pendingPlan}
+            offerFiles={visible && starterFiles.length > 0}
             focusRoomHere={visible && focusRoom === canvas}
             roomFocusHere={visible && roomFocus?.canvasId === canvas ? roomFocus : null}
             questionHere={visible && questionFocus?.canvas === canvas ? questionFocus : null}
@@ -3826,6 +3854,11 @@ function Desk({
             <Plus size={16} />
             {createLabel}
           </button>
+          {firstCanvas && starterFiles.length > 0 && (
+            <button className="cv-btn" onClick={() => show("start-with-files")}>
+              <Layers size={16} /> Start with files
+            </button>
+          )}
           {hasFiles && (
             <button
               className="cv-btn"
@@ -4053,6 +4086,19 @@ function Desk({
       )}
       {!runtime.workspaceStopped && (
         <>
+          {sheet === "start-with-files" && sheetOwner === id && canStartWithFiles && (
+            <Panel title="Start with files" close={close} wide>
+              <StartWithFiles
+                files={starterFiles}
+                titles={canvasTitles}
+                start={(paths) => {
+                  close();
+                  if (ctx) ctx.open(paths.map((path) => ({ kind: "file", path })));
+                  else void create(undefined, undefined, paths);
+                }}
+              />
+            </Panel>
+          )}
           {targeted?.action === "paste" &&
             targeted.canvas === id &&
             ctx &&
@@ -4691,6 +4737,7 @@ type CanvasLayerProps = {
   offerThreads: boolean;
   pendingPlanMatches: boolean;
   canCreate: boolean;
+  offerFiles: boolean;
   focusRoomHere: boolean;
   roomFocusHere: { canvasId: string; threadId?: string; messageId?: string } | null;
   questionHere: QuestionFocus | null;
@@ -4749,6 +4796,7 @@ const CanvasLayer = memo(function CanvasLayer({
   offerThreads,
   pendingPlanMatches,
   canCreate,
+  offerFiles,
   focusRoomHere,
   roomFocusHere,
   questionHere,
@@ -4794,6 +4842,17 @@ const CanvasLayer = memo(function CanvasLayer({
     [resolved, sourcesRef],
   );
   const cards = useMemo(() => record.layout.cards.filter(desktopCard), [record.layout.cards]);
+  const fileLabels = useMemo(
+    () =>
+      fileDetails(
+        cards.flatMap((card) => {
+          const source = sourceFor(card);
+          return source?.kind === "file" ? [source.path] : [];
+        }),
+        contextForCard.canvasTitles,
+      ),
+    [cards, sourceFor, contextForCard.canvasTitles],
+  );
   const comparisons = useMemo(() => cards.filter(isDecisionCard), [cards]);
   const compare = useCallback(
     (decision: DecisionCard["decision"], inRoom?: boolean) =>
@@ -5119,10 +5178,15 @@ const CanvasLayer = memo(function CanvasLayer({
                 : Table2;
       const key = appKey(canvas, p.id);
       const name = cardHeading(source, runningKeys.has(key), canvasNames[key]);
+      const detail = source.kind === "file" && fileLabels.get(source.path);
       return (
-        <span className="cv-heading">
+        <span
+          className="cv-heading"
+          title={detail && source.kind === "file" ? source.path : undefined}
+        >
           {source.kind === "file" ? <CanvasFileIcon path={source.path} /> : <Icon size={16} />}
           <span>{name}</span>
+          {detail && <small className="cv-file-detail">{detail}</small>}
           {source.kind === "room" && roomRunning && <small>Running</small>}
         </span>
       );
@@ -5134,6 +5198,7 @@ const CanvasLayer = memo(function CanvasLayer({
       runningKeys,
       canvasNames,
       roomRunning,
+      fileLabels,
       cards,
       missingFiles,
       lookupError,
@@ -5542,6 +5607,12 @@ const CanvasLayer = memo(function CanvasLayer({
               <MessageCircle size={15} />
               Room
             </button>
+            {offerFiles && (
+              <button className="cv-btn" onClick={() => deskRef.current.show("start-with-files")}>
+                <Layers size={15} />
+                Start with files
+              </button>
+            )}
             <button className="cv-btn" onClick={() => deskRef.current.show("add")}>
               <Plus size={15} />
               Library
@@ -5549,8 +5620,7 @@ const CanvasLayer = memo(function CanvasLayer({
           </div>
           {!openVersion && (
             <span className="cv-paste-hint">
-              Paste spreadsheet cells with {bridge().platform === "darwin" ? "⌘V" : "Ctrl+V"} to
-              make a table
+              Double-click to write a note, drop files or paste a link
             </span>
           )}
         </div>

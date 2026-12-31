@@ -1,0 +1,18 @@
+.cv-start-files {
+  display:flex;flex-direction:column;gap:14px;min-height:0;flex:1;
+  & p {color:var(--cv-muted);font-size:13px;line-height:1.45}
+  & .cv-form {gap:8px}
+  & .cv-primary {align-self:flex-end;gap:8px}
+  & .cv-start-list {flex:1;overflow:auto;min-height:80px}
+  & .cv-start-list .cv-btn {
+    display:flex;width:100%;gap:10px;min-height:42px;padding:6px 10px;text-align:left;
+    & span {flex:1}
+    & small {display:block;color:var(--cv-muted);font-weight:400}
+    &[aria-pressed=true] {color:var(--cv-accent)}
+  }
+  & :is(span,small) {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  & .cv-picked {
+    display:flex;gap:5px;flex-wrap:wrap;max-height:86px;overflow:auto;
+    & .cv-btn {max-width:100%;gap:4px;padding:3px 8px;background:var(--cv-hover);font-size:12px}
+  }
+}
