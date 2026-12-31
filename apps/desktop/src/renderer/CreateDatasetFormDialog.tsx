@@ -312,7 +312,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
         className={
           guestOnly
             ? "h-full"
-            : "dohc-elevated flex h-[min(720px,85vh)] w-[980px] max-w-[92vw] flex-col overflow-hidden rounded-xl border border-line bg-panel"
+            : "dohc-elevated flex h-[min(720px,85vh)] max-h-[max(240px,calc(100dvh_-_7rem_-_var(--dohc-toast-room,0px)))] w-[980px] max-w-[92vw] flex-col overflow-hidden rounded-xl border border-line bg-panel"
         }
       >
         <div
