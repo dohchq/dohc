@@ -167,7 +167,10 @@ const matchKey = (row: Row) =>
 function combine(rows: Row[]) {
   const first = rows[0]!;
   if (rows.length === 1) return first;
-  const present = Map.groupBy(rows.flatMap((row) => row.paths), column);
+  const present = Map.groupBy(
+    rows.flatMap((row) => row.paths),
+    column,
+  );
   const missing = new Set(rows.flatMap((row) => row.missing));
   return {
     ...first,
