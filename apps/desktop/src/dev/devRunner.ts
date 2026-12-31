@@ -467,7 +467,9 @@ async function checkPage(url: string, signal: AbortSignal) {
     signal,
   });
   if (!page.ok || !document.ok || !((await document.json()) as { html?: string }).html)
-    throw new Error(`The app built, but its page did not load (${page.status}, ${document.status}).`);
+    throw new Error(
+      `The app built, but its page did not load (${page.status}, ${document.status}).`,
+    );
 }
 
 /** Check one or both pages, or keep a pair together until stopped. A restart replaces both. */

@@ -202,7 +202,8 @@ export function describeDevEvent(event: DevEvent): string {
         ? `Both apps built and their pages loaded in ${seconds(event.ms)}. Neither page's code was run.`
         : `Checked in ${seconds(event.ms)}: the app builds and its page loads. The page's code was not run.`;
       return plain(
-        result + (event.records.length ? ` Records from this private copy: ${from(event.records)}.` : ""),
+        result +
+          (event.records.length ? ` Records from this private copy: ${from(event.records)}.` : ""),
       );
     }
   }
