@@ -61,7 +61,9 @@ export async function createStory(ctx: CanvasContext, signal: AbortSignal) {
       // in Main before going on, without repeating the write or starting over.
       const uncertain = isUnanswered(error);
       if (uncertain) {
-        const saved = await bridge().readWorkspaceText(target).catch(() => null);
+        const saved = await bridge()
+          .readWorkspaceText(target)
+          .catch(() => null);
         if (saved && !saved.truncated && !saved.notUtf8 && saved.text === initialText) {
           paths.push(target.relativePath);
           continue;

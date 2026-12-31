@@ -151,7 +151,10 @@ it("recovers a selected part across a rename, skipping protected, replaced and d
     { kind: "file", path: recovered },
     { x: 630, y: 100 },
     "edit",
-    expect.objectContaining({ note: { workspaceId: "home", versionId: "main", path: recovered }, blank: false }),
+    expect.objectContaining({
+      note: { workspaceId: "home", versionId: "main", path: recovered },
+      blank: false,
+    }),
   );
   expect(close).toHaveBeenCalledOnce();
   expect(notice).toHaveBeenCalledOnce();

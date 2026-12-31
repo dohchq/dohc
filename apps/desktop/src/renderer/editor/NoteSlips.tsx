@@ -154,7 +154,8 @@ function Desk(session: Session & { paused: boolean; close: () => void }) {
   function resume() {
     setLeaving(false);
     const row = list.current?.children[selected];
-    const target = returnTo.current ?? row?.querySelector("textarea") ?? row?.querySelector("button");
+    const target =
+      returnTo.current ?? row?.querySelector("textarea") ?? row?.querySelector("button");
     returnTo.current = null;
     target?.focus();
   }
@@ -164,7 +165,8 @@ function Desk(session: Session & { paused: boolean; close: () => void }) {
     if (!dirty) return close();
     if (leaving) return resume();
     const target = document.activeElement;
-    returnTo.current = target instanceof HTMLElement && list.current?.contains(target) ? target : null;
+    returnTo.current =
+      target instanceof HTMLElement && list.current?.contains(target) ? target : null;
     setLeaving(true);
   }
 

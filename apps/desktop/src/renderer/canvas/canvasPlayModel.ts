@@ -76,7 +76,10 @@ export function inCanvasOrder<T extends Placement>(placements: readonly T[]): T[
 }
 
 export function readingOrder(placements: readonly Placement[]) {
-  return inCanvasOrder(placements.filter(isPlayable)).map(({ id, reference }) => ({ id, reference }));
+  return inCanvasOrder(placements.filter(isPlayable)).map(({ id, reference }) => ({
+    id,
+    reference,
+  }));
 }
 
 // Keep the reading order for one play, but use live bounds, titles and arrows.

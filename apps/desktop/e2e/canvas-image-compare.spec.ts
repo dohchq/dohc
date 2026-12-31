@@ -80,8 +80,14 @@ test("Compare images on a canvas keeps the same detail in both exports and leave
     const stage = dialog.getByRole("region", { name: "Image previews" });
     const slider = dialog.getByRole("slider", { name: "Image split" });
     await expect(slider).toHaveAttribute("aria-valuenow", "50");
+    // The controls can be ready one frame before Chromium paints both SVGs.
+    // Check for the orange sky on the left and a blue sky on the right (BGRA).
+    await expect(async () => {
+      const { left, right } = await colors(desktop, stage);
+      expect(left[2]).toBeGreaterThan(left[0] + 80);
+      expect(right[0]).toBeGreaterThan(right[2] + 30);
+    }).toPass({ timeout: 5000 });
     const initial = await colors(desktop, stage);
-    expect(initial.left).not.toEqual(initial.right);
     await dialog.screenshot({ path: info.outputPath("ridge-split.png") });
     await dialog.getByRole("button", { name: "Swap sides" }).click();
     const swapped = await colors(desktop, stage);
