@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { resolveWorkspaceImageSrc } from "../editor/imageSrc";
 import { registerYDocDelivery } from "../pendingYDocDeliveries";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { canvasContext } from "./canvasContext.testSupport";
@@ -154,7 +155,10 @@ it("pauses a private cross-folder copy before relative images can point somewher
   const { ctx, show, createWorkspaceFile } = setup([a], [text]);
   show();
   const check = await screen.findByText(/relative links and images/i);
-  expect(check.textContent).toContain("Archive");
+  const location = screen.getByRole("combobox", { name: "Save in" });
+  expect(screen.getByRole("option", { selected: true }).textContent).toContain("Archive");
+  fireEvent.change(location, { target: { value: "canvas" } });
+  expect(screen.getByText(/may need updating/).textContent).toContain("Archive");
   expect(screen.queryByText(/Anyone with access/)).toBeNull();
   expect(createWorkspaceFile).not.toHaveBeenCalled();
   expect(button("Create copy").getAttribute("aria-describedby")).toBe(check.id);
@@ -162,6 +166,40 @@ it("pauses a private cross-folder copy before relative images can point somewher
   await waitFor(() => expect(ctx.open).toHaveBeenCalledOnce());
   expect(createWorkspaceFile).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ relativePath: b.source.path, initialText: text }),
+  );
+});
+
+it("keeps the chosen image's folder in a Mix and withdraws that choice for conflicting paths", async () => {
+  const first = "![First](plan.png)\n\nMorning\n";
+  const second = "![Second](plan.png)\n\nEvening\n";
+  const { ctx, show, createWorkspaceFile } = setup([a, b], [first, second]);
+  ctx.files = [
+    { kind: "file", path: "Archive/plan.png" },
+    { kind: "file", path: "canvas-1/plan.png" },
+  ];
+  show();
+  await screen.findByRole("button", { name: "Use B for change 2" });
+  fireEvent.click(button("Keep both for change 1"));
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(screen.getByText(/may need updating/)).toBeTruthy();
+  fireEvent.click(button("Use A for change 1"));
+  fireEvent.click(button("Use B for change 2"));
+  fireEvent.change(screen.getByRole("combobox", { name: "Save in" }), {
+    target: { value: "original" },
+  });
+  fireEvent.click(button("Preview"));
+  expect(screen.getByRole("option", { selected: true }).textContent).toContain("Archive");
+  fireEvent.click(button("Create new note"));
+  await waitFor(() => expect(ctx.open).toHaveBeenCalledOnce());
+  const docPath = createWorkspaceFile.mock.calls[0]![0].relativePath;
+  expect(createWorkspaceFile).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      relativePath: "Archive/Garden · Mix.md",
+      initialText: first.replace("Morning", "Evening"),
+    }),
+  );
+  expect(resolveWorkspaceImageSrc({ workspaceId: ctx.workspaceId, docPath }, "plan.png")).toBe(
+    "dohc-file://home/Archive/plan.png",
   );
 });
 
@@ -178,6 +216,7 @@ it("shows the folders of namesakes and checks the chosen paths in Compare and Pr
   await screen.findByRole("heading", { name: "Garden · Almanac/Spring" });
   expect(screen.getByRole("heading", { name: "Garden · Greenhouse" })).toBeTruthy();
   expect(container.innerHTML).not.toContain(folder);
+  expect(screen.queryByRole("combobox")).toBeNull();
   expect(screen.getByText(/relative links and images/i)).toBeTruthy();
   fireEvent.click(button("Use B for change 1"));
   expect(screen.queryByText(/relative links and images/i)).toBeNull();
@@ -250,6 +289,7 @@ it("checks sharing again and retires a pending creation without retrying in anot
   const view = show();
   await screen.findByText(/Anyone with access/);
   expect(screen.getByText(/relative links and images/i)).toBeTruthy();
+  expect(screen.queryByRole("combobox")).toBeNull();
   expect(createWorkspaceFile).not.toHaveBeenCalled();
   fireEvent.click(button("Create copy"));
   expect(createWorkspaceFile).toHaveBeenCalledOnce();

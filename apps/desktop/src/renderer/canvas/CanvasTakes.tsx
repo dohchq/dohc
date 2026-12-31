@@ -27,13 +27,14 @@ import {
 } from "../../workspaces/workspaceTextLimits";
 import { ipcErrorMessage } from "../ipcError";
 import { dialogPanel, Overlay } from "../Overlay";
+import { dirnameOf } from "../path";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { canTakeNotes, type TakeNote } from "./canvasTakesModel";
 import { inCanvasOrder } from "./canvasPlayModel";
 import { compareNotes, composeNote, type PickSide } from "./canvasTakeDiff";
 import { compareProse, Marked, readProse } from "./CanvasTakeProse";
-import { checkTakeLinks } from "./canvasTakeLinks";
+import { canSaveSibling, checkTakeLinks, linkedSources } from "./canvasTakeLinks";
 import {
   NoteUnavailable,
   readTakeNotes,
@@ -83,7 +84,7 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
     return () => clearTimeout(timer);
   }, [copying]);
 
-  async function create(text: string) {
+  async function create(text: string, destination = ctx.folder) {
     if (write.current || !read.value) return;
     write.current = new AbortController();
     const { signal } = write.current;
@@ -91,7 +92,7 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
     setFailed(undefined);
     let path: string;
     try {
-      path = await saveTake(ctx, read.value.snapshots, text, signal);
+      path = await saveTake(ctx, read.value.snapshots, text, signal, destination);
     } catch (error) {
       if (signal.aborted) return;
       ctx.refresh();
@@ -133,6 +134,18 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
     if (automatic && snapshots) void create(snapshots[0]!.text);
   }, [automatic, snapshots]);
 
+  const busy = saving || !!(failed && write.current);
+  const privateLocal = !!(ctx.directOpen && read.value?.direct);
+  const access = privateLocal
+    ? null
+    : "Anyone with access to this canvas folder can read the new note.";
+  const location = useSaveFolder(
+    ctx,
+    checkLinks && snapshots ? snapshots : [],
+    privateLocal,
+    busy,
+    "copy",
+  );
   const title = copying ? "Try another version" : "Compare notes";
   if (copying && ctx.directOpen && !slow && !read.error && !failed && (!snapshots || automatic))
     return (
@@ -151,12 +164,6 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
       {failed}
     </div>
   );
-  const busy = saving || !!(failed && write.current);
-  const access =
-    !ctx.directOpen || !read.value?.direct
-      ? "Anyone with access to this canvas folder can read the new note."
-      : null;
-
   return (
     <Overlay
       onClose={saving ? undefined : close}
@@ -168,7 +175,7 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
       {!copying && snapshots ? (
         <Compare
           snapshots={snapshots}
-          name={fileDisplayName(takePaths(ctx, snapshots).next())}
+          ctx={ctx}
           closeButton={closeButton}
           problem={problem}
           access={access}
@@ -201,10 +208,10 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
           ) : snapshots && (!automatic || failed) ? (
             <>
               <p>
-                Make a separate, editable copy of <bdi>{snapshots[0]!.title}</bdi> in{" "}
+                Make a separate, editable copy of <bdi>{snapshots[0]!.title}</bdi> on{" "}
                 <bdi>{ctx.title}</bdi>. {access}
               </p>
-              {checkLinks && <LinkNotice snapshots={snapshots} />}
+              {location.notice}
               {problem}
               <footer>
                 <button className="cv-btn" disabled={saving} onClick={close}>
@@ -214,7 +221,7 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
                   className="cv-primary"
                   aria-describedby={checkLinks ? "cv-take-links" : undefined}
                   disabled={busy}
-                  onClick={() => create(snapshots[0]!.text)}
+                  onClick={() => create(snapshots[0]!.text, location.folder)}
                 >
                   <CopyPlus size={15} /> {saving ? "Creating…" : "Create copy"}
                 </button>
@@ -231,18 +238,56 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
   );
 }
 
-function LinkNotice({ snapshots }: { snapshots: Snapshot[] }) {
-  const [folder, other] = snapshots.filter((note) => note.moved).map((note) => note.folder);
-  return (
-    <div className="cv-take-links" role="status">
+// The file's real folder is what makes relative links keep working after
+// reopen. Offer a sibling only when every chosen path has the same base.
+function useSaveFolder(
+  ctx: CanvasContext,
+  linked: readonly Snapshot[],
+  privateLocal: boolean,
+  busy: boolean,
+  mode: "copy" | "mix",
+) {
+  const [chosen, setChosen] = useState<string>();
+  const from = linked.find((note) => note.moved);
+  if (!from) return { folder: ctx.folder, notice: null };
+  const original = dirnameOf(from.path);
+  const same = linked.every((note) => dirnameOf(note.path) === original);
+  const offer = same && canSaveSibling(ctx, from.path, privateLocal);
+  const beside = offer && (chosen === undefined ? mode === "copy" : chosen === original);
+  const notice = (
+    <div className="cv-take-links" data-beside={beside}>
       <Link2 size={16} aria-hidden />
-      <div id="cv-take-links">
-        Relative links and images from{" "}
-        {other && other !== folder ? "other folders" : <bdi title={folder}>{folder}</bdi>} keep
-        their paths and may need updating in the new note.
+      <div>
+        {offer && (
+          <label>
+            Save in
+            <select
+              disabled={busy}
+              value={beside ? "original" : "canvas"}
+              onChange={(event) =>
+                setChosen(event.target.value === "original" ? original : ctx.folder)
+              }
+            >
+              <option value="original">{from.folder} · Original folder</option>
+              <option value="canvas">{ctx.title} · Canvas folder</option>
+            </select>
+          </label>
+        )}
+        <div id="cv-take-links" role="status">
+          {beside ? (
+            "Relative links and images will use the same folder as the original."
+          ) : (
+            <>
+              Relative links and images from{" "}
+              {same ? <bdi title={from.folder}>{from.folder}</bdi> : "different folders"} keep their
+              paths and may need updating in the new note.
+            </>
+          )}
+        </div>
       </div>
     </div>
   );
+  return { folder: beside ? original : ctx.folder, notice };
 }
 
 function endings(text: string) {
@@ -254,7 +299,7 @@ const sides = ["A", "B"] as const;
 
 function Compare({
   snapshots,
-  name,
+  ctx,
   access,
   closeButton,
   problem,
@@ -263,13 +308,13 @@ function Compare({
   create,
 }: {
   snapshots: Snapshot[];
-  name: string;
+  ctx: CanvasContext;
   access: string | null;
   closeButton: ReactNode;
   problem: ReactNode;
   busy: boolean;
   saving: boolean;
-  create(text: string): void;
+  create(text: string, destination: string): void;
 }) {
   const { parts, changes } = useMemo(
     () => compareNotes(sections(snapshots[0]!), sections(snapshots[1]!)),
@@ -286,9 +331,14 @@ function Compare({
   const { text, pieces } = mix;
   const previewProse = useMemo(() => (preview ? readProse(pieces) : null), [preview, pieces]);
   const hasProse = (previewProse ?? prose).size > 0;
-  const checkLinks = useMemo(
-    () => changes > 0 && checkTakeLinks(snapshots, mix),
+  const linked = useMemo(
+    () => (changes > 0 ? linkedSources(snapshots, mix) : []),
     [changes, snapshots, mix],
+  );
+  const location = useSaveFolder(ctx, linked, access === null, busy, "mix");
+  const name = useMemo(
+    () => fileDisplayName(takePaths(ctx, snapshots, location.folder).next()),
+    [ctx, snapshots, location.folder],
   );
   const bytes = useMemo(() => utf8ByteLength(text), [text]);
   const tooBig = bytes > WORKSPACE_TEXT_EDITOR_MAX_BYTES;
@@ -521,7 +571,7 @@ function Compare({
           </>
         )}
       </div>
-      {checkLinks && <LinkNotice snapshots={snapshots} />}
+      {location.notice}
       {problem}
       {tooBig && (
         <div className="cv-take-problem" role="alert">
@@ -551,9 +601,9 @@ function Compare({
             </button>
             <button
               className="cv-primary"
-              aria-describedby={checkLinks ? "cv-take-links" : undefined}
+              aria-describedby={location.notice ? "cv-take-links" : undefined}
               disabled={busy || tooBig}
-              onClick={() => create(text)}
+              onClick={() => create(text, location.folder)}
             >
               <CopyPlus size={16} />
               {saving ? "Creating…" : "Create new note"}

@@ -128,7 +128,7 @@ export async function readTakeNotes(
 
 // Keep provenance in the filename. No extra lines in the document, hidden
 // pointers, workspace paths or Room details. A copy of Take 2 becomes Take 3.
-export function takePaths(ctx: CanvasContext, snapshots: Snapshot[]) {
+export function takePaths(ctx: CanvasContext, snapshots: Snapshot[], destination = ctx.folder) {
   const [a, b] = snapshots.map(({ title }) => title.replace(/ · Take \d+$/, "") || title);
   const base =
     b && b !== a ? truncateName(a!, 104) + " + " + truncateName(b, 104) : truncateName(a!, 216);
@@ -137,9 +137,9 @@ export function takePaths(ctx: CanvasContext, snapshots: Snapshot[]) {
   const used = new Set([...ctx.files, ...snapshots].map((file) => file.path.toLowerCase()));
   for (const folder of ctx.folders) used.add(folder.toLowerCase());
   // The original counts as the first take.
-  if (!b) used.add((ctx.folder + "/" + stem + ".md").toLowerCase());
+  if (!b) used.add(((destination ? destination + "/" : "") + stem + ".md").toLowerCase());
   return {
-    next: () => nextPagePath(ctx.folder, stem, used, platform),
+    next: () => nextPagePath(destination, stem, used, platform),
     taken: (path: string) => used.add(path.toLowerCase()),
   };
 }
@@ -149,8 +149,9 @@ export async function saveTake(
   snapshots: Snapshot[],
   initialText: string,
   signal: AbortSignal,
+  destination = ctx.folder,
 ) {
-  const paths = takePaths(ctx, snapshots);
+  const paths = takePaths(ctx, snapshots, destination);
   for (;;) {
     signal.throwIfAborted();
     const relativePath = paths.next();
