@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { canvasContext } from "./canvasContext.testSupport";
+import { LastLight } from "./LastLight";
 import { StoryExport } from "./StoryExport";
 import type { StoryFile } from "./storyFiles";
 import * as picture from "./storyPicture";
@@ -111,31 +113,55 @@ it.each(["share", "excluded", "redacted"] as const)(
 
 const button = (name: string) => screen.getByRole("button", { name });
 
-it("gathers a fast reverse stroke, then reviews and verifies only the surviving path", async () => {
+it("keeps drawing across a scroll and verifies only the gathered, trimmed path", async () => {
   const { rules, readWorkspaceText, exportDocumentFile } = choose();
   fireEvent.click(button("Select all"));
   expect(readWorkspaceText).not.toHaveBeenCalled();
-  fireEvent.click(button("Last Light"));
+  fireEvent.click(button("Arrange and trim"));
   const field = await screen.findByRole("group", { name: "Story cards" });
   field.setPointerCapture = vi.fn();
+  let top = -40;
+  vi.spyOn(field, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, top, 300, 200));
   vi.spyOn(field.closest("section")!, "getBoundingClientRect").mockReturnValue(
     new DOMRect(0, 0, 300, 100),
   );
   for (const [i, name] of ["Ferry", "Diary", "Harbor"].entries()) {
-    const card = new DOMRect(i * 100, 0, 90, 80);
-    vi.spyOn(button(name), "getBoundingClientRect").mockReturnValue(card);
+    vi.spyOn(button(name), "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(i * 100, top, 90, 80),
+    );
   }
-  function point(type: string, x: number) {
-    const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: 40 });
+  function point(type: string, x: number, target = field) {
+    const event = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      clientX: x,
+      clientY: 20,
+    });
     Object.defineProperties(event, { isPrimary: { value: true }, pointerId: { value: 1 } });
-    fireEvent(field, event);
+    return fireEvent(target, event);
   }
   point("pointerdown", 40);
   point("pointermove", 240);
+  expect(button("Diary").getAttribute("aria-pressed")).toBe("true");
   point("lostpointercapture", 240);
   expect(button("Ferry").getAttribute("aria-pressed")).toBe("false");
-  point("pointerdown", 240);
+  // Model the browser's default focus scroll, which jsdom doesn't perform.
+  const harbor = button("Harbor");
+  vi.spyOn(harbor, "focus").mockImplementation((options) => {
+    if (!options?.preventScroll) top = 0;
+  });
+  if (point("pointerdown", 240, harbor)) harbor.focus();
+  point("pointerup", 140);
+  expect(top).toBe(-40);
+  expect(button("Diary").getAttribute("aria-description")).toBe("Stop 2");
+  point("pointerdown", 40);
+  point("pointercancel", 40);
+  top = -50;
+  expect(button("Ferry").getAttribute("aria-pressed")).toBe("false");
+  point("pointerdown", 140);
   point("pointerup", 40);
+  expect(button("Ferry").getAttribute("aria-description")).toBe("Stop 3");
+  fireEvent.click(button("Gather 3"));
   const end = () => screen.getByRole("slider", { name: "Last stop in the copy" });
   expect(end().getAttribute("aria-valuetext")).toBe("3 of 3 · Ferry");
   fireEvent.change(end(), { target: { value: "2" } });
@@ -159,6 +185,47 @@ it("gathers a fast reverse stroke, then reviews and verifies only the surviving 
   expect(readWorkspaceText).toHaveBeenCalledTimes(3);
 });
 
+it("undoes Start over by keyboard and sends the edited path on Back", async () => {
+  const user = userEvent.setup();
+  const back = vi.fn();
+  render(
+    <LastLight
+      story={{
+        title: "At sea",
+        start: 0,
+        stops: ["Ferry", "Diary", "Harbor"].map((title) => ({
+          title,
+          body: { kind: "note", markdown: title },
+          exits: [],
+        })),
+      }}
+      back={back}
+      review={vi.fn()}
+    />,
+  );
+  button("Diary").focus();
+  await user.keyboard(" ");
+  await user.tab();
+  await user.keyboard("{Enter}");
+  button("Ferry").focus();
+  await user.keyboard(" ");
+  button("Gather 3").focus();
+  await user.keyboard("{Enter}");
+  const end = () => screen.getByRole("slider", { name: "Last stop in the copy" });
+  fireEvent.change(end(), { target: { value: "2" } });
+  button("Start over").focus();
+  await user.keyboard("{Enter}");
+  expect(button("Gather").hasAttribute("disabled")).toBe(true);
+  expect(document.activeElement).toBe(button("Undo"));
+  await user.keyboard("{Enter}");
+  expect(end().getAttribute("aria-valuetext")).toBe("2 of 3 · Harbor");
+  button("Edit path").focus();
+  await user.keyboard("{Enter}");
+  button("Back").focus();
+  await user.keyboard("{Enter}");
+  expect(back).toHaveBeenCalledWith({ order: [1, 2], end: 0 });
+});
+
 it("previews the chosen sides, skips unchecked files and rechecks access", async () => {
   const stops = ["Dawn", "Dusk", "Harbor", "Diary"].map(stop);
   for (const file of stops.slice(0, 2)) file.source.path = file.id + ".png";
@@ -167,7 +234,7 @@ it("previews the chosen sides, skips unchecked files and rechecks access", async
   for (const name of [/Dawn/, /Dusk/, /Harbor/]) {
     fireEvent.click(screen.getByRole("checkbox", { name }));
   }
-  fireEvent.click(button("Last Light"));
+  fireEvent.click(button("Arrange and trim"));
   await screen.findByRole("button", { name: "Harbor" });
   expect(encode).toHaveBeenCalledTimes(2);
   expect(readWorkspaceText).toHaveBeenCalledTimes(1);

@@ -11,7 +11,7 @@ export type LightCut = { order: number[]; end: number };
 type Props = {
   story: PortableStory;
   initial?: LightCut;
-  back(): void;
+  back(cut: LightCut): void;
   review(cut: LightCut): void;
 };
 
@@ -46,12 +46,10 @@ function LightTable({
   stops,
   order,
   change,
-  gather,
 }: {
   stops: StoryStop[];
   order: number[];
   change(next: number[]): void;
-  gather(next: number[]): void;
 }) {
   const stroke = useRef<Stroke | null>(null);
   const thread = useRef<SVGPolylineElement>(null);
@@ -62,8 +60,17 @@ function LightTable({
     change(order.includes(index) ? order.filter((i) => i !== index) : [...order, index]);
   }
 
+  function append(touched: Set<number>) {
+    return [...new Set([...order, ...touched])];
+  }
+
   function start(event: PointerEvent<HTMLDivElement>) {
     if (!event.isPrimary || event.button !== 0 || stroke.current) return;
+    // Native focus would scroll a clipped button into view after we measure
+    // the stroke, moving every card out from under the pointer.
+    event.preventDefault();
+    if (event.target instanceof Element)
+      event.target.closest("button")?.focus({ preventScroll: true });
     const field = event.currentTarget;
     // Capture carries the pointer outside the scroller. A stroke leaving
     // the sheet must not collect an unseen row underneath the footer.
@@ -102,7 +109,7 @@ function LightTable({
     const point = { x: event.clientX, y: event.clientY };
     const before = touched.size;
     for (const i of crossedCards(cards, last, point)) touched.add(i);
-    if (touched.size !== before) setPreview([...new Set([...order, ...touched])]);
+    if (touched.size !== before) setPreview(append(touched));
     pen.last = point;
     const points = [...touched].map((index) => {
       const card = cards[index]!;
@@ -124,7 +131,7 @@ function LightTable({
     trace(event);
     if (!stroke.current) return;
     cancel();
-    if (pen.touched.size > 1) gather([...new Set([...order, ...pen.touched])]);
+    if (pen.touched.size > 1) change(append(pen.touched));
     else if (pen.touched.size) toggle([...pen.touched][0]!);
   }
 
@@ -195,27 +202,46 @@ function Spread({ left, right }: { left: StoryStop; right: StoryStop }) {
 }
 
 export function LastLight({ story, initial, back, review }: Props) {
-  const [order, setOrder] = useState(initial?.order ?? []);
-  const [end, setEnd] = useState(initial?.end ?? 0);
+  const [cut, setCut] = useState<LightCut>(initial ?? { order: [], end: 0 });
+  const [undo, setUndo] = useState<LightCut>();
+  const { order, end } = cut;
   const gathered = end > 0;
   const stage = useRef<HTMLElement>(null);
+  const reset = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    stage.current?.focus();
+    // Keep the keyboard on Undo when Start over brings back the cards.
+    if (!reset.current?.matches(":focus")) stage.current?.focus();
     if (stage.current) stage.current.scrollTop = 0;
   }, [gathered]);
 
-  function gather(next: number[]) {
-    setOrder(next);
-    setEnd(next.length);
+  function editPath(order: number[]) {
+    setUndo(undefined);
+    setCut({ order, end: 0 });
   }
 
   const pages = order.slice(0, end).map((index) => story.stops[index]!);
   const light = gathered && order.length > 1 ? (end - 1) / (order.length - 1) : 1;
-  const pictures = story.stops.filter((stop) => stop.body.kind === "image").length;
   const spread =
     pages[0]?.body.kind === "note" &&
     pages[1]?.body.kind === "image" &&
     pages[2]?.body.kind === "image";
+
+  function hint() {
+    if (spread)
+      return "Try the divider. Your reader starts with the pictures split down the middle.";
+    if (gathered)
+      return order.length > 1
+        ? "Slide the sun left to shorten the story, or right to bring the ending back."
+        : "Check the full copy on the next screen.";
+    if (undo) return "Undo to bring your path back before picking another card.";
+    if (!order.length) {
+      const pictures = story.stops.filter((stop) => stop.body.kind === "image").length;
+      if (pictures >= 2 && pictures < story.stops.length)
+        return "Start with a note and two pictures to open with a sliding comparison.";
+    }
+    return "Scroll between strokes. Pick a lit card to remove it. Gather when ready.";
+  }
+
   return (
     <>
       <section ref={stage} tabIndex={-1} aria-label={gathered ? "Your story" : "Draw a path"}>
@@ -227,7 +253,9 @@ export function LastLight({ story, initial, back, review }: Props) {
                 ? `${end} of ${story.stops.length} in the copy`
                 : order.length
                   ? `${order.length} on your path`
-                  : "Drag across cards to keep them, or click in order"}
+                  : undo
+                    ? "Path cleared"
+                    : "Drag across cards, tap or use Tab and Space"}
             </span>
           </div>
           {gathered ? (
@@ -241,7 +269,7 @@ export function LastLight({ story, initial, back, review }: Props) {
               )}
             </div>
           ) : (
-            <LightTable stops={story.stops} order={order} change={setOrder} gather={gather} />
+            <LightTable stops={story.stops} order={order} change={editPath} />
           )}
         </div>
       </section>
@@ -255,52 +283,39 @@ export function LastLight({ story, initial, back, review }: Props) {
             min={1}
             max={order.length}
             value={end}
-            onChange={(event) => setEnd(event.currentTarget.valueAsNumber)}
+            onChange={(event) => setCut({ order, end: event.currentTarget.valueAsNumber })}
           />
           <bdi>
             {end} · {pages.at(-1)!.title}
           </bdi>
         </label>
       )}
-      <p>
-        {gathered
-          ? spread
-            ? "Try the divider. Your reader starts with the pictures split down the middle."
-            : order.length > 1
-              ? "Slide the sun left to shorten the story, or right to bring the ending back."
-              : "Check the full copy on the next screen."
-          : pictures >= 2 && pictures < story.stops.length
-            ? "Start with a note and two pictures to open with a sliding comparison."
-            : "Click a lit card to leave it out. You can shorten the path after you gather it."}
-      </p>
+      <p>{hint()}</p>
       <footer>
         {gathered ? (
-          <SecondaryButton
-            onClick={() => {
-              setOrder(order.slice(0, end));
-              setEnd(0);
-            }}
-          >
-            Edit path
-          </SecondaryButton>
+          <SecondaryButton onClick={() => editPath(order.slice(0, end))}>Edit path</SecondaryButton>
         ) : (
-          <SecondaryButton onClick={back}>Back</SecondaryButton>
+          <SecondaryButton onClick={() => back(cut)}>Back</SecondaryButton>
         )}
         <GhostButton
-          disabled={!order.length}
+          ref={reset}
+          disabled={!order.length && !undo}
           onClick={() => {
-            setOrder([]);
-            setEnd(0);
+            setUndo(undo ? undefined : cut);
+            setCut(undo ?? { order: [], end: 0 });
           }}
         >
-          <RotateCcw size={14} /> Start over
+          <RotateCcw size={14} /> {undo ? "Undo" : "Start over"}
         </GhostButton>
         {gathered ? (
-          <PrimaryButton onClick={() => review({ order, end })}>
+          <PrimaryButton onClick={() => review(cut)}>
             Review copy <ArrowRight size={16} />
           </PrimaryButton>
         ) : (
-          <PrimaryButton disabled={!order.length} onClick={() => gather(order)}>
+          <PrimaryButton
+            disabled={!order.length}
+            onClick={() => setCut({ order, end: order.length })}
+          >
             Gather {order.length || ""} <ArrowRight size={16} />
           </PrimaryButton>
         )}

@@ -11,7 +11,7 @@
   &:disabled svg {color:inherit}
 }
 
-.cv-export.cv-light {
+.cv-export.cv-light-editor {
   width:min(100%,930px);max-height:min(90vh,800px);
   &:has(.cv-light-sky) {height:min(90vh,620px)}
   & > section {flex:auto;padding-bottom:4px;outline:none}
@@ -49,7 +49,7 @@
   user-select:none;
 }
 .cv-light-field {
-  touch-action:none;
+  touch-action:pan-y;
   & button {
     flex:1 1 140px;max-width:244px;min-width:0;border-radius:8px;cursor:crosshair;
   }
