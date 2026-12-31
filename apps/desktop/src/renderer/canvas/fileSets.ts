@@ -235,7 +235,24 @@ export function gapSelection(
   }
   if (!rows.length) return { evidence: undefined, selection: undefined };
   const sizes = new Map([...(saved?.sizes ?? []), ...(visible?.sizes ?? [])]);
-  const matched = [...groups.values()].map(combine);
+  // A search for a single filename has no grouped view. Match that pick
+  // afresh each time so removing it, or adding a second version, reopens the gap.
+  const manual = Map.groupBy(remaining, (path) => subject(path).toLowerCase());
+  const matched = [...groups.values()].map((group) => {
+    const row = combine(group);
+    if (row.folder || !row.missing.length) return row;
+    const candidates = manual.get(row.label.toLowerCase());
+    if (!candidates) return row;
+    const byType = Map.groupBy(candidates, column);
+    const paths: string[] = [];
+    for (const type of row.missing) {
+      const picks = byType.get(type);
+      if (picks?.length !== 1) continue;
+      paths.push(picks[0]!);
+      remaining.delete(picks[0]!);
+    }
+    return paths.length ? combine([row, { ...row, paths }]) : row;
+  });
   matched.sort((a, b) => compare(a.label, b.label) || compare(a.paths[0]!, b.paths[0]!));
   const selection = selectedRows(matched, sizes, remaining);
   return { evidence: { rows, additions, sizes: selection.sizes }, selection };

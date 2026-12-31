@@ -288,6 +288,39 @@ it("keeps opposite gaps from different searches through Start and Place", () => 
   }
 });
 
+it("fills a chosen gap with its one manually picked counterpart in either search order", () => {
+  const jetty = "Trip/Notes/Jetty.md";
+  const poster = "Exports/Jetty.svg";
+  const other = "Print/Jetty final.jpg";
+  const trip = fileSets([
+    "Trip/Notes/Beach.md",
+    "Trip/Notes/Market.md",
+    jetty,
+    "Trip/Posters/Beach.svg",
+    "Trip/Posters/Market.svg",
+  ])!;
+  const first = gapSelection([jetty], undefined, trip);
+  for (const paths of [
+    [jetty, poster],
+    [poster, jetty],
+  ]) {
+    const picked =
+      paths[0] === jetty
+        ? gapSelection(paths, first.evidence, null)
+        : gapSelection(paths, undefined, trip);
+    const start = gapSelection(paths, picked.evidence);
+    assert.deepEqual(start.selection?.rows, [
+      { label: "Jetty", paths: [jetty, poster], missing: [] },
+    ]);
+    assert.equal(start.selection?.gaps, 0);
+    assert.deepEqual(gapSelection([jetty], start.evidence).selection, first.selection);
+    const ambiguous = gapSelection([...paths, other], start.evidence);
+    assert.equal(ambiguous.selection?.gaps, 1);
+    assert.deepEqual(ambiguous.selection?.rows[1]?.paths, [poster, other]);
+    assert.deepEqual(gapSelection(paths, ambiguous.evidence).selection, start.selection);
+  }
+});
+
 it("carries only chosen rows between disjoint searches and leaves partial picks loose", () => {
   const east = fileSets(["East/A.md", "East/B.md", "East/B.pdf", "East/C.md", "East/C.pdf"])!;
   const west = fileSets(
