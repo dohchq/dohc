@@ -233,6 +233,35 @@ it.each([
   },
 );
 
+it.each([
+  ["“Room 1204. Call 1700.”", "Room 1204. ", "", " PIN 4412.", "”"],
+  ["“Load in at 1900.”", "in at 1900", "at noon", " 4412", ".”"],
+])(
+  "asks again even when a deletion masks a new private detail in %s",
+  async (selection, removed, replacement, extra, end) => {
+    const prefix = "Crew: ";
+    const note = await showNote("Show\n\n" + prefix + selection, selection, prefix.length);
+    const receipt = await note.markAndClose();
+    const at = note.from + selection.indexOf(removed);
+    act(() =>
+      note.editor.view.dispatch(
+        note.editor.state.tr.insertText(replacement, at, at + removed.length),
+      ),
+    );
+    const shorter = selection.replace(removed, replacement);
+    const insertAt = note.from + shorter.length - end.length;
+    act(() => note.editor.view.dispatch(note.editor.state.tr.insertText(extra, insertAt)));
+    expect(note.editor.getText()).toContain(shorter.slice(0, -end.length) + extra + end);
+    const reopened = await note.open();
+    const row = await reopened.findByRole("article", { name: "Crew" });
+    expect(row.textContent).not.toContain("4412");
+    expect(within(row).getByText("Choose passage")).toBeTruthy();
+    expect(reopened.queryByRole("button", { name: "Copy correction" })).toBeNull();
+    expect(note.clipboard.mock.calls).toEqual([[selection]]);
+    expect(note.disk.text).toBe(receipt);
+  },
+);
+
 it("does not assign the remaining guest time to Crew after two external saves", async () => {
   const line = "Calls: 7 pm for Crew, 7 pm for Guests, 9 pm for Hosts.";
   const note = await showNote("Show\n\n" + line, "7 pm", line.indexOf("7 pm"));

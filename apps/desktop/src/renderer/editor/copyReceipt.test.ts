@@ -7,6 +7,7 @@ import {
   readReceipt,
   receipt,
   reviewCopies,
+  samePassage,
   threads,
   toggleSent,
   type Book,
@@ -33,6 +34,16 @@ it("round trips a literal selection without letting it create links or a sent ma
   assert.throws(() => readReceipt({ ...source, objectId: "replacement" }, body));
   assert.throws(() => readReceipt(source, body + "My own notes\n"));
   assert.throws(() => readReceipt(source, body.slice(0, -3)));
+});
+
+it("permits a time or a venue correction and declines a rewrite with matching punctuation", () => {
+  assert.ok(samePassage("7:00", "10:15"));
+  assert.ok(samePassage("7 pm", "10 pm"));
+  assert.ok(samePassage("Meet at Clover Gate by 16:20.", "Meet at Lantern Yard by 16:20."));
+  assert.ok(!samePassage("“Room 1204. Call 1700.”", "“Call 1700. PIN 4412.”"));
+  assert.ok(!samePassage("“Load in at 1900.”", "“Load at noon 4412.”"));
+  assert.ok(!samePassage("“Doors at four.”", "“Doors at five1234.”"));
+  assert.ok(!samePassage("Doors at four", ""));
 });
 
 it("keeps the earlier confirmed words while a correction is pending and after undo", () => {

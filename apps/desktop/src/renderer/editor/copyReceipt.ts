@@ -147,31 +147,46 @@ export function threads(copies: Copy[]) {
   })).reverse();
 }
 
-// The Yjs items outside a selection can survive both a correction and an
-// insertion inside a closing quote. Check the quotation itself, even if it
-// got shorter. Allow substitutions, never additional words or separators.
+// The outside Yjs items can survive deleting one instruction and adding
+// another inside the same quotes. Even the word count can be identical.
+// Admit one substitution at a time. History can prove a sequence of these.
 export function samePassage(before: string, after: string) {
   if (before === after) return true;
-  const parts = /[\p{L}\p{M}]+|\p{N}+|[^\p{L}\p{M}\p{N}]+/gu;
-  const next = after.matchAll(parts);
-  let first = true;
-  let grew = false;
-  for (const [old] of before.matchAll(parts)) {
-    const value = next.next().value?.[0];
-    if (!value) return false;
-    const number = /^\p{N}/u.test(old);
-    if (!number && !/^[\p{L}\p{M}]/u.test(old)) {
-      if (old !== value) return false;
-      continue;
-    }
-    if (number ? !/^\p{N}/u.test(value) : !/^[\p{L}\p{M}]/u.test(value)) return false;
-    // An extra digit in a time such as 7:00 → 10:15 is unambiguous.
-    // Otherwise a longer outer word might include an adjacent insertion.
-    grew = value.length > old.length && !(first && /^\d{1,2}:\d{2}$/.test(after));
-    if (first && grew) return false;
-    first = false;
+  const parts = /[\p{L}\p{M}]+|\d{1,2}:\d{2}|\p{N}+|[^\p{L}\p{M}\p{N}]+/gu;
+  const old = before.match(parts) ?? [];
+  const next = after.match(parts) ?? [];
+  if (old.length !== next.length) return false;
+  let left = 0;
+  let right = old.length - 1;
+  while (old[left] === next[left]) left++;
+  while (old[right] === next[right]) right--;
+  const word = /^[\p{L}\p{M}]+$/u;
+  const from = old[left]!;
+  const to = next[left]!;
+  if (left !== right) {
+    // A two-word venue must still have unchanged prose on both sides.
+    return (
+      right === left + 2 &&
+      old[left + 1] === " " &&
+      next[left + 1] === " " &&
+      [from, to, old[right]!, next[right]!].every((part) => word.test(part)) &&
+      left >= 2 &&
+      right + 2 < old.length
+    );
   }
-  return !first && !grew && next.next().done;
+  const time = /^(?:[01]?\d|2[0-3]):[0-5]\d$/;
+  if (time.test(from) && time.test(to)) return true;
+  if (/^\p{N}+$/u.test(from) && /^\p{N}+$/u.test(to)) {
+    return (
+      to.length <= from.length ||
+      (/^\d$/.test(from) && /^1[0-2]$/.test(to) && /^(?:am|pm)$/i.test(next[left + 2] ?? ""))
+    );
+  }
+  return (
+    word.test(from) &&
+    word.test(to) &&
+    (to.length <= from.length || (left >= 2 && right + 2 < old.length && !to.includes(from)))
+  );
 }
 
 export function reviewCopies(
@@ -188,8 +203,14 @@ export function reviewCopies(
     if (!found.has(key)) found.set(key, resolve(key));
     // Share the lookup, never the decision. Two audiences at the same
     // place can have copied different words.
-    const candidate = found.get(key) ?? restored?.get(latest);
-    const match = candidate && samePassage(latest.text, candidate.text) ? candidate : null;
+    const candidate = found.get(key);
+    // A restored passage was checked through each intermediate save. Don't
+    // mistake two separate corrections for one unexplained live rewrite.
+    const match = candidate
+      ? samePassage(latest.text, candidate.text)
+        ? candidate
+        : null
+      : (restored?.get(latest) ?? null);
     const live =
       match && match.place !== latest.place
         ? { text: match.text, place: latest.place, anchor: match.place }
