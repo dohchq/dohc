@@ -1,4 +1,4 @@
-import { FileSpreadsheet, FileText, FileType, Film, PanelTop } from "lucide-react";
+import { FileSpreadsheet, FileText, FileType, Film, PanelTop, Presentation } from "lucide-react";
 import { useState } from "react";
 import { assetUrl } from "../editor/imageSrc";
 import { KindGlyph, listedFileKind } from "../ui/KindGlyph";
@@ -6,6 +6,7 @@ import { chatFileLook } from "../workbench/chatFileLook";
 import type { LibraryItem } from "./canvasLibrary";
 
 export function CanvasFileIcon({ path }: { path: string }) {
+  if (/\.pptx$/i.test(path)) return <Presentation size={17} className="cv-red" />;
   if (/\.xlsx?$/i.test(path)) return <FileSpreadsheet size={17} className="cv-green" />;
   if (/\.docx?$/i.test(path)) return <FileText size={17} className="cv-blue" />;
   if (/\.pdf$/i.test(path)) return <FileType size={17} className="cv-red" />;

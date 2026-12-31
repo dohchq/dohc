@@ -69,6 +69,16 @@ Select the number on **All canvases** to review questions across your home, incl
 
 When a Room question in **Needs you** contains a record link, select it to check the details before answering. On a phone, unfinished answers stay on that device. Reopening a draft never sends it. If someone else answers first, you can still copy your text or discard the draft.
 
+## Review an Office file together
+
+On desktop, put a Word (.docx), Excel (.xlsx) or PowerPoint (.pptx) file from your home on a canvas. You can read document text, switch sheets or page through slide text on the card. Select **Edit a copy** to work offline. Choose **Save a copy** and then **Show on canvas** to compare the result with the original.
+
+The copy appears beside the original in Files, for example `Budget (edited).xlsx`. Existing copies keep their names. The new file has its own History and follows the folder’s existing sharing and sync settings. Removing the card leaves the file in place. Save before leaving the editor. Discarding edits loses changes since you opened it.
+
+An agent with permission to work on those files can use its own Office tools. Ask it to save a new file and name what changed, for example “Keep Budget.xlsx intact. Change the stall fee on Costs to 90 in Budget proposed.xlsx, then tell me which totals changed.” Open both files on the canvas. Check the formulas and totals, then tell the next person or agent which file to use. Edits in an open editor stay private to that session until saved. Two editors cannot merge changes to individual cells, paragraphs or slides.
+
+Editing requires a writable home and a file up to 10 MiB. For older formats, encrypted files or macros, use **Open in default app** where available. Check complex formulas, fonts, charts and slide layouts in the original app before distributing a copy.
+
 ## Hand a visual review to another agent
 
 Put the previous and proposed pictures side by side. Give each a distinct filename. On a page beside them, name the editable source and the build you reviewed. If a preview matters, include the address you want to pass on. A running preview can change at the same address. Use the Sketch to point to a detail you want to keep.

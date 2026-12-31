@@ -9,6 +9,24 @@ function archive(parts: Record<string, string>) {
   );
 }
 
+it("shows slide paragraphs in deck order without including speaker notes or unlisted slides", async () => {
+  const deck = archive({
+    "ppt/presentation.xml":
+      '<p:presentation><p:sldIdLst><p:sldId r:id="second"/><p:sldId r:id="first"/></p:sldIdLst></p:presentation>',
+    "ppt/_rels/presentation.xml.rels":
+      '<Relationships><Relationship Id="first" Type="x/slide" Target="slides/slide1.xml"/><Relationship Id="second" Type="x/slide" Target="slides/slide2.xml"/></Relationships>',
+    "ppt/slides/slide1.xml": "<p:sld><a:p><a:t>June</a:t></a:p></p:sld>",
+    "ppt/slides/slide2.xml":
+      "<p:sld><a:p><a:t>May </a:t><a:t>notes</a:t></a:p><a:p><a:t>Supplies</a:t></a:p></p:sld>",
+    "ppt/slides/slide3.xml": "<p:sld><a:t>Old</a:t></p:sld>",
+    "ppt/notesSlides/notesSlide1.xml": "<p:notes><a:t>Private</a:t></p:notes>",
+  });
+  expect(await readOffice("pptx", deck)).toEqual({
+    kind: "slides",
+    slides: ["May notes\nSupplies", "June"],
+  });
+});
+
 it("reads DOCX headings, runs and table cells as text without loading relationships", async () => {
   const bytes = archive({
     "word/document.xml": `<w:document xmlns:w="urn:word"><w:body>

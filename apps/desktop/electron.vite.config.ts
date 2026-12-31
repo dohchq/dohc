@@ -7,6 +7,7 @@ import { dirname, join, relative, sep } from "node:path";
 import type { Plugin } from "vite";
 import { singleReact } from "../../tools/single-react";
 import { lazySchemas } from "./scripts/lazy-schemas.mjs";
+import { buildOfficeAssets } from "./scripts/office-assets.mjs";
 import { EXCALIDRAW_ASSET_FOLDER } from "./src/renderer/excalidrawFonts";
 
 // Electron 43.3.0 ships Chromium 150 and Node 24.18. electron-vite 5.0.0
@@ -270,6 +271,7 @@ export default defineConfig(({ mode }) => {
         tailwindcss(),
         excalidrawFonts(),
         documentAssets(),
+        { name: "offline-office-editors", buildStart: () => buildOfficeAssets() },
         singleReact(),
       ],
       resolve: { alias: rendererAlias },

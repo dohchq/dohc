@@ -1,4 +1,7 @@
 import type { RecordShareMove } from "./workspaceShareMoves";
+import { dirname } from "node:path";
+import { SaveOfficeCopyPayload } from "../ipc/contracts/files";
+import { checkOfficePackage, officeFormat } from "./officeCopy";
 import { duplicateWorkspaceFile } from "./workspaceDuplicate";
 import { DuplicateWorkspaceFilePayload, DuplicateWorkspaceFileResult } from "../ipc/bridgeContract";
 import { createHash, randomUUID } from "node:crypto";
@@ -116,9 +119,11 @@ export interface WorkspaceFileMutationOwner<
   >;
   writeText: WorkspaceFileMutationIpcHandler<Event, WriteWorkspaceTextResult>;
   writeAsset: WorkspaceFileMutationIpcHandler<Event>;
+  saveOfficeCopy: WorkspaceFileMutationIpcHandler<Event, CreateWorkspaceFileResult>;
 }
 
 export interface WorkspaceFileMutationWorkspace {
+  readOnly?: boolean;
   workspaceId: string;
   rootPath: string;
   shareView?: unknown;
@@ -692,6 +697,62 @@ export function createWorkspaceFileMutationOwner<
             },
           );
           return WriteWorkspaceTextResult.parse(result);
+        },
+      );
+    },
+
+    saveOfficeCopy: async (event, payload) => {
+      const request = admitMutation(event, payload, SaveOfficeCopyPayload.parse);
+      const person = await dependencies.localPerson();
+      return runAdmittedMutation(
+        event,
+        request,
+        async ({ workspace, input, signal, capture, assertCurrent }) => {
+          assertWritableWorkspace(workspace);
+          if (workspace.readOnly) throw new Error("This home is read-only.");
+          if (!capture) throw historyUnavailable();
+          await checkOfficePackage(input.relativePath, input.bytes);
+          const { rootPath } = workspace;
+          return withStaleSensitiveWorkspaceOperation(rootPath, async (lease) => {
+            const source = await resolveWorkspaceFile(rootPath, input.relativePath);
+            const format = officeFormat(source.normalized);
+            if (officeFormat(source.resolvedPath) !== format) throw pathChanged();
+            const stem = source.normalized.slice(0, -5);
+            for (let n = 1; n <= 1000; n++) {
+              const path = `${stem} (edited${n === 1 ? "" : " " + n}).${format}`;
+              await refuseMoveAcrossShareMount(
+                rootPath,
+                source.normalized,
+                path,
+                storedShareMounts(workspace),
+                shareMountRegistryIsPresent(workspace),
+              );
+              const { target } = await prepareNewFile(rootPath, path, input.bytes);
+              if (dirname(target) !== dirname(source.realTarget)) throw pathChanged();
+              assertCurrent();
+              try {
+                const written = await withOrderedWorkspaceTargetPathInLease(
+                  rootPath,
+                  lease,
+                  target,
+                  () =>
+                    writeAsPerson(capture, rootPath, target, input.bytes, person, {
+                      createOnly: true,
+                      expectedVersionId: input.versionId,
+                      typedNotReady: false,
+                      signal,
+                    }),
+                );
+                if (!written) throw historyUnavailable();
+              } catch (error) {
+                if (targetExists(error)) continue;
+                throw error;
+              }
+              dependencies.onPathSetChanged?.(workspace.workspaceId);
+              return { path };
+            }
+            throw new Error("All 1,000 edited copy names are taken. Rename one in Files first.");
+          });
         },
       );
     },

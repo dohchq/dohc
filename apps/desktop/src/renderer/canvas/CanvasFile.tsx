@@ -21,6 +21,7 @@ import { chatFileLook } from "../workbench/chatFileLook";
 import type { PathAllows } from "../shell/pathAllows";
 import { canvasPages, sameStringList } from "./canvasPages";
 import { DocumentPreview } from "./DocumentPreview";
+import { OfficeActions } from "./OfficeEditor";
 import { CanvasFileInspector } from "./useHtmlAppCheck";
 import type { CanvasContext } from "./types";
 import { WidgetActions } from "./WidgetSettings";
@@ -162,7 +163,7 @@ export const CanvasFile = memo(function CanvasFile({
     () => (kind === "markdown" ? canvasPages(files, folders, path, canvasTitles) : undefined),
     [files, folders, path, canvasTitles, kind],
   );
-  if (/\.(docx?|xlsx?|pdf)$/i.test(path))
+  if (/\.(docx?|xlsx?|pptx|pdf)$/i.test(path))
     return <DocumentPreview workspaceId={workspaceId} path={path} revision={revision} />;
   if (media) {
     const player = (url: string) => (
@@ -236,6 +237,7 @@ export function FileWidget({
   if (!opened && (inUse || isHtmlPath(path))) setOpened(true);
   // Followed from here, so the canvas can count and point to a change in a file that is not open yet.
   const { versionEpoch = 0, mountContentEpoch = 0 } = ctx;
+  const office = !isSharedWithMePath(path) && /\.(docx|xlsx|pptx)$/i.test(path);
   useSeenFile(ctx.workspaceId, path, `${versionEpoch}:${props.revision}:${mountContentEpoch}`);
   return (
     <>
@@ -252,6 +254,14 @@ export function FileWidget({
         />
       )}
       {props.sync && <p className="cv-file-sync">{largeFileNote(props.sync)}</p>}
+      {opened && office && (
+        <OfficeActions
+          key={JSON.stringify([ctx.workspaceId, path, versionEpoch])}
+          ctx={ctx}
+          path={path}
+          revision={props.revision}
+        />
+      )}
       {opened ? (
         <CanvasFile {...props} followed />
       ) : (

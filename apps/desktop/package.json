@@ -30,6 +30,11 @@
   },
   "devDependencies": {
     "@babel/parser": "7.29.8",
+    "@betteroffice/docx-react": "0.8.1",
+    "@betteroffice/fonts": "0.6.2",
+    "@betteroffice/fonts-latin": "0.6.2",
+    "@betteroffice/pptx-react": "0.8.1",
+    "@betteroffice/xlsx-react": "0.8.1",
     "@codemirror/commands": "^6.10.4",
     "@codemirror/lang-css": "^6.3.1",
     "@codemirror/lang-html": "^6.4.12",

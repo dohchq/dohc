@@ -12,6 +12,7 @@ const sheet = z.object({
   rows: z.array(z.array(z.string().nullable()).max(256)).max(20000),
 });
 export const OfficePreview = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("slides"), slides: z.array(z.string()).min(1).max(4096) }),
   z.object({ kind: z.literal("word"), legacy: z.boolean(), blocks: z.array(block).max(10000) }),
   z.object({ kind: z.literal("excel"), sheets: z.array(sheet).min(1).max(128) }),
   z.object({ kind: z.literal("error"), message: z.string().max(300) }),

@@ -5,6 +5,7 @@ import { ListWorkspaceHeadingsPayload, ListWorkspaceHeadingsResult } from "./con
 import { extractWorkspaceHeadings, workspaceHeadingRecords } from "../workspaces/workspaceHeadings";
 import { contentToken, createFileTokens } from "../workspaces/fileTokens";
 import { documentPreviews } from "../workspaces/documentPreviews";
+import { checkOfficePackage, officeFormat } from "../workspaces/officeCopy";
 import { canvasSizeSkip, isLargeFile } from "../workspaces/largeFiles";
 import { basename, isAbsolute } from "node:path";
 import { validateUserReadPath } from "@dohc/workspace-core";
@@ -771,6 +772,23 @@ export function createWorkspaceFilesIpc<
         return read.bytes;
       }),
 
+    readOfficeFile: async ({ relativePath }, { operation }) => {
+      const { workspace } = operation;
+      assertWritableWorkspace(workspace);
+      officeFormat(relativePath);
+      if (!withVersionLock) throw new Error("History is unavailable.");
+      return withVersionLock(workspace, async (versionId) => {
+        if (!versionId) throw new Error("Wait for History to open before editing.");
+        await ensureOwnedProjectionCurrent(workspace, relativePath);
+        if ((await externalOpen(workspace, relativePath)).readOnlyCopy)
+          throw new Error("This file is read-only.");
+        const { bytes } = await dependencies.readOwnedWorkspaceAssetFor(workspace, relativePath);
+        await checkOfficePackage(relativePath, bytes);
+        operation.assertCurrent();
+        return { bytes: new Uint8Array(bytes), versionId };
+      });
+    },
+    saveOfficeCopy: (input, { event }) => workspaceFileMutations.saveOfficeCopy(event, input),
     writeWorkspaceText: (input, { event }) => workspaceFileMutations.writeText(event, input),
     writeWorkspaceAsset: (input, { event }) => workspaceFileMutations.writeAsset(event, input),
 

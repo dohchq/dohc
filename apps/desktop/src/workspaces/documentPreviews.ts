@@ -91,7 +91,7 @@ export function documentPreviews<Sender>() {
     if (pictureType !== null) {
       if (!format || !pictureType.startsWith("image/"))
         throw new Error("Choose a supported picture to include in the export.");
-    } else if (!["doc", "docx", "xls", "xlsx", "pdf"].includes(format))
+    } else if (!["doc", "docx", "xls", "xlsx", "pptx", "pdf"].includes(format))
       throw new Error("This file type has no document preview.");
     const abort = new AbortController();
     requests.set(requestId, { sender, workspaceId, abort });

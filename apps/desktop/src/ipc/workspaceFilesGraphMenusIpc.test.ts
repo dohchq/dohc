@@ -34,6 +34,7 @@ import { createTestScratch } from "../workspaces/testTemp";
 import { testRoomHome } from "../workspaces/testRoomHome";
 import { systemMarkedCopies, type MarkedCopies } from "../workspaces/markedCopies";
 import { isInside } from "../security/pathContainment";
+import { buildStoreZip } from "../workspaces/zipWriter";
 
 type Sender = { id: number };
 type Event = { sender: Sender; trusted: boolean };
@@ -170,6 +171,7 @@ async function harness(versionId = "main") {
       readHistoryOperation: unexpectedMutation,
       writeText: unexpectedMutation,
       writeAsset: unexpectedMutation,
+      saveOfficeCopy: unexpectedMutation,
     },
     listOwnedWorkspaceFilesFor: listing,
     readOwnedWorkspaceTextFor: readText,
@@ -308,6 +310,30 @@ describe("registered workspace file handlers", () => {
       expect(await readFile(destination, "utf8")).toBe(success ? "Reviewed" : "Existing file");
     },
   );
+
+  it("opens an owned workbook at the current version and refuses received or macro-bearing files", async () => {
+    const h = await harness();
+    const parts = [
+      { path: "[Content_Types].xml", data: Buffer.from("<Types/>") },
+      { path: "xl/workbook.xml", data: Buffer.from("<workbook/>") },
+    ];
+    const bytes = buildStoreZip(parts);
+    const input = { workspaceId: h.workspace.workspaceId, relativePath: "Costs.xlsx" };
+    const path = join(h.workspace.rootPath, input.relativePath);
+    await writeFile(path, bytes);
+    const read = (trusted = true) =>
+      h.invoke(workspaceFileOperations.readOfficeFile.channel, input, trusted);
+    await expect(read(false)).rejects.toThrow("untrusted");
+    await expect(read()).resolves.toEqual({ bytes: new Uint8Array(bytes), versionId: "main" });
+    await writeFile(
+      path,
+      buildStoreZip([...parts, { path: "xl/vbaProject.bin", data: Buffer.of(1) }]),
+    );
+    await expect(read()).rejects.toThrow("Office file");
+    await writeFile(path, bytes);
+    h.workspace.shareView = {} as Workspace["shareView"];
+    await expect(read()).rejects.toThrow();
+  });
 
   it("rechecks both tracked objects before a comparison can use their file tokens", async () => {
     const h = await harness();

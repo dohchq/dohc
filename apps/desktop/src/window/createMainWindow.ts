@@ -15,6 +15,7 @@ import { canvasNumberInput } from "../shortcuts/canvasNumberKey";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { registerInternalLoopbackPort } from "../security/internalLoopbackPorts";
 import { visualPreviewHost, type VisualPreviewHost } from "../security/visualPreviewHost";
+import { officeNavigation } from "../security/officeProtocol";
 import { resolveDesktopIconDirectory, resolveSystemThemeIconPath } from "../systemThemeIcon";
 import { stateDir } from "../workspaces/WorkspaceRegistry";
 import { installRendererCrashRecovery } from "./rendererCrashRecovery";
@@ -130,6 +131,12 @@ export function frameNavigationAllowed(
   event: { url: string; isMainFrame: boolean; frame: { url: string; parent: unknown } | null },
   host: Pick<VisualPreviewHost, "frameNavigation"> = visualPreviewHost,
 ): boolean {
+  const office = officeNavigation(
+    event.url,
+    event.frame?.url,
+    !event.isMainFrame && event.frame?.parent === owner.mainFrame,
+  );
+  if (office === false) return false;
   const visual = host.frameNavigation({
     senderId: owner.id,
     url: event.url,
@@ -137,6 +144,7 @@ export function frameNavigationAllowed(
     parentIsMainFrame: !event.isMainFrame && event.frame?.parent === owner.mainFrame,
   });
   if (visual !== "not-visual") return visual === "admit";
+  if (office) return true;
   return allowsNavigation(event.url, navigationPolicy());
 }
 

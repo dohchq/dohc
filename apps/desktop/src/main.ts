@@ -234,6 +234,7 @@ import {
 import { closeAppPreview, openAppPreview, previewOwner } from "./window/appPreviewWindow";
 import { createVisualPreviewHandlers } from "./ipc/visualPreviewIpc";
 import { denyVisualPermissions, visualPreviewHost } from "./security/visualPreviewHost";
+import { OFFICE_SCHEME, officeAssets } from "./security/officeProtocol";
 import { previewStagedApp } from "./workspaces/localStagedApps";
 import { receivedCanvasApp } from "./workspaces/receivedCanvasApp";
 import { runAppFrontendBrowserVerification } from "./window/appFrontendVerifyBrowser";
@@ -1381,6 +1382,10 @@ const {
   },
 });
 protocol.registerSchemesAsPrivileged([
+  {
+    scheme: OFFICE_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+  },
   {
     scheme: DOHC_FILE_SCHEME,
     privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
@@ -10536,6 +10541,7 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
           isTrustedFrame,
         });
         protocol.handle(DOHC_FILE_SCHEME, workspaceFiles.handle);
+        protocol.handle(OFFICE_SCHEME, officeAssets(join(import.meta.dirname, "../office")));
         session.defaultSession.webRequest.onBeforeSendHeaders(
           { urls: [`${DOHC_FILE_SCHEME}://*/*`] },
           workspaceFiles.admit,

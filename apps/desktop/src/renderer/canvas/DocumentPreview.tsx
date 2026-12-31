@@ -75,6 +75,7 @@ export function DocumentPreview({ workspaceId, path, revision }: Props) {
         </div>
       );
     if (value?.kind === "excel") return <Workbook sheets={value.sheets} />;
+    if (value?.kind === "slides") return <Slides slides={value.slides} />;
     if (value?.kind === "pdf") return <Pdf bytes={value.bytes} failure={failure} />;
     if (value?.kind === "word")
       return (
@@ -177,6 +178,30 @@ function Pager({
         <ChevronRight size={16} />
       </button>
     </span>
+  );
+}
+
+function Slides({ slides }: { slides: string[] }) {
+  const [selected, select] = useState(1);
+  const page = Math.min(selected, slides.length);
+  const [title, ...body] = slides[page - 1]!.split("\n");
+  return (
+    <>
+      <div className="cv-doc-bar">
+        Slide text
+        <Pager page={page} pages={slides.length} change={select} />
+      </div>
+      <article className="cv-doc-scroll cv-word" tabIndex={0} key={page}>
+        {title ? (
+          <>
+            <h1>{title}</h1>
+            <p>{body.join("\n")}</p>
+          </>
+        ) : (
+          <p>No text on this slide.</p>
+        )}
+      </article>
+    </>
   );
 }
 

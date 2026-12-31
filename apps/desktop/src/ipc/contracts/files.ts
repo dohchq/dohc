@@ -6,6 +6,7 @@ import {
   type UndoRefusal,
 } from "@dohc/workspace-contracts/history-operation";
 import { z } from "zod";
+import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
 import { newFileTextLimitReason, utf8ByteLength } from "../../workspaces/workspaceTextLimits";
 import { MAX_FILE_TOKENS, WRITE_ASSET_MAX_BYTES } from "../bridgeConstants";
 import {
@@ -377,6 +378,20 @@ export const OpenFileExternallyPayload = z.object({
   workspaceId: WORKSPACE_ID,
   relativePath: PATH_STRING,
 });
+
+export const OfficeFileResult = z.object({
+  bytes: z
+    .instanceof(Uint8Array)
+    .refine((bytes) => bytes.byteLength <= MAX_VERSIONED_BINARY_FILE_BYTES, {
+      error: (issue) =>
+        "Editing allows 10 MiB (10,485,760 bytes). This file uses " +
+        (issue.input as Uint8Array).byteLength +
+        " bytes.",
+    }),
+  versionId: OPAQUE_ID,
+});
+
+export const SaveOfficeCopyPayload = OpenFileExternallyPayload.extend(OfficeFileResult.shape);
 
 // What Open externally gives for a file: the file itself, or a read-only copy.
 export const ReadExternalOpenResult = z.object({ readOnlyCopy: z.boolean() });
