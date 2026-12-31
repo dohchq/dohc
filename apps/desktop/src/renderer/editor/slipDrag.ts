@@ -19,7 +19,11 @@ type Lift = {
 // Let the paper follow the hand, and let its slot (and the preview) follow
 // the insertion point. The list keeps pointer capture even as React moves
 // the gripped button in the DOM.
-export function useSlipDrag(slips: Slip[], place: (from: number, to: number) => void) {
+export function useSlipDrag(
+  slips: Slip[],
+  place: (from: number, to: number) => void,
+  visible: boolean,
+) {
   const list = useRef<HTMLOListElement>(null);
   const lift = useRef<Lift | null>(null);
   const [slot, setSlot] = useState<{ from: number; to: number } | null>(null);
@@ -107,15 +111,21 @@ export function useSlipDrag(slips: Slip[], place: (from: number, to: number) => 
 
   useLayoutEffect(() => {
     const cancel = () => finish(false);
+    if (!visible) {
+      cancel();
+      previous.current.clear();
+      return;
+    }
     window.addEventListener("blur", cancel);
     return () => {
       window.removeEventListener("blur", cancel);
       if (lift.current?.frame !== undefined) cancelAnimationFrame(lift.current.frame);
     };
-  }, []);
+  }, [visible]);
 
   const order = shown.map((slip) => slip.id).join(",");
   useLayoutEffect(() => {
+    if (!visible) return;
     const desk = list.current!;
     const drag = lift.current;
     if (drag) follow(drag);
@@ -157,13 +167,14 @@ export function useSlipDrag(slips: Slip[], place: (from: number, to: number) => 
       }
     }
     previous.current = positions;
-  }, [order]);
+  }, [order, visible]);
 
   return {
     list,
     shown,
     lifted,
     start,
+    cancel: () => finish(false),
     handlers: {
       onPointerMove: move,
       onPointerUp: (event: PointerEvent) => {

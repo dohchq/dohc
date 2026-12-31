@@ -19,13 +19,21 @@ import { serializeBlockToMarkdown } from "./blockControls";
 import { leafText } from "./clipboardText";
 import { useSlipDrag } from "./slipDrag";
 import { canType, editSlip, gather, matchesNote, moveSlip, pullApart } from "./slipDraft";
+import type { OpenSlips } from "./useSlipHost";
 import "./noteSlips.css";
 
 type Note = { editor: Editor; history: Y.UndoManager; path: string };
 type Session = Note & { original: ProseMirrorNode; first: number };
 
-export function NoteSlips({ editor, history, path }: Note) {
-  const [session, setSession] = useState<Session | null>(null);
+export function NoteSlips({ editor, history, path, open }: Note & { open: OpenSlips }) {
+  const pause = useRef<(() => void) | null>(null);
+  useLayoutEffect(
+    () => () => {
+      pause.current?.();
+      pause.current = null;
+    },
+    [editor, history, open],
+  );
   const visible = useContext(CanvasVisible);
   const inWidget = useInWidget();
   const available = useEditorState({
@@ -35,31 +43,29 @@ export function NoteSlips({ editor, history, path }: Note) {
       return doc.childCount > 1 || (!!doc.firstChild && canType(doc.firstChild));
     },
   });
-  if (session && (!visible || editor !== session.editor || history !== session.history))
-    setSession(null);
-  if (!visible || !inWidget || (!session && !available)) return null;
+  if (!visible || !inWidget || !available) return null;
 
   return (
-    <>
-      <WidgetMenuItems
-        order={-1}
-        entries={[
-          {
-            id: "pull-apart",
-            label: "Pull apart",
-            title: "Rearrange paragraphs and preview the note",
-            icon: <Scissors size={15} aria-hidden />,
-            onSelect: () => {
-              if (editor.isDestroyed || !editor.isEditable || editor.view.composing) return;
-              const { doc, selection } = editor.state;
-              const first = Math.min(selection.$from.index(0), doc.childCount - 1);
-              setSession({ editor, history, path, original: doc, first });
-            },
+    <WidgetMenuItems
+      order={-1}
+      entries={[
+        {
+          id: "pull-apart",
+          label: "Pull apart",
+          title: "Rearrange paragraphs and preview the note",
+          icon: <Scissors size={15} aria-hidden />,
+          onSelect: () => {
+            if (editor.isDestroyed || !editor.isEditable || editor.view.composing) return;
+            const { doc, selection } = editor.state;
+            const first = Math.min(selection.$from.index(0), doc.childCount - 1);
+            const session = { editor, history, path, original: doc, first };
+            pause.current = open((paused, close) => (
+              <Desk {...session} paused={paused} close={close} />
+            ));
           },
-        ]}
-      />
-      {session && <Desk {...session} close={() => setSession(null)} />}
-    </>
+        },
+      ]}
+    />
   );
 }
 
@@ -96,27 +102,36 @@ function current({ editor, history, original }: Session) {
   );
 }
 
-function Desk(session: Session & { close: () => void }) {
-  const { editor, history, original, first, path, close } = session;
+function Desk(session: Session & { paused: boolean; close: () => void }) {
+  const { editor, history, original, first, path, paused, close } = session;
+  const visible = useContext(CanvasVisible);
   const [slips, setSlips] = useState(() => pullApart(original));
   const [active, setActive] = useState(first);
   const [refused, setRefused] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const keep = useRef<HTMLButtonElement>(null);
+  const returnTo = useRef<HTMLElement | null>(null);
   const [announcement, announce] = useState("");
   const valid = useEditorState({ editor, selector: () => current(session) });
-  const stale = refused || !valid;
+  const stale = paused || refused || !valid;
   const nextId = useRef(original.childCount);
   const preview = useRef<HTMLDivElement>(null);
   const focus = useRef<{ index: number; caret?: number } | null>({ index: first });
   const instructions = useId();
-  const drag = useSlipDrag(slips, move);
+  const drag = useSlipDrag(slips, move, visible);
   const { shown, lifted, list } = drag;
   const selected = shown.findIndex((slip) => slip.id === active);
   const dirty = !matchesNote(original, shown);
-  const canGather = dirty && !stale && lifted === undefined;
+  const canGather = dirty && !stale && !leaving && lifted === undefined;
 
   // Reparenting a focused piece can send focus to the document body. Keep
   // the caret through a keyboard move, and follow a cut to its tail.
   useLayoutEffect(() => {
+    if (!visible) {
+      focus.current = { index: selected };
+      returnTo.current = null;
+      return;
+    }
     const request = focus.current;
     if (!request) return;
     focus.current = null;
@@ -126,11 +141,32 @@ function Desk(session: Session & { close: () => void }) {
     target?.focus({ preventScroll: true });
     if (field && request.caret !== undefined) field.setSelectionRange(request.caret, request.caret);
     target?.scrollIntoView?.({ block: "nearest" });
-  }, [slips]);
+  }, [slips, visible]);
 
   useLayoutEffect(() => {
     preview.current?.children[selected]?.scrollIntoView?.({ block: "nearest" });
-  }, [active, selected, shown[selected]?.node]);
+  }, [active, selected, shown[selected]?.node, visible]);
+
+  useLayoutEffect(() => {
+    if (leaving) keep.current?.focus();
+  }, [leaving, visible]);
+
+  function resume() {
+    setLeaving(false);
+    const row = list.current?.children[selected];
+    const target = returnTo.current ?? row?.querySelector("textarea") ?? row?.querySelector("button");
+    returnTo.current = null;
+    target?.focus();
+  }
+
+  function requestClose() {
+    if (lifted !== undefined) return drag.cancel();
+    if (!dirty) return close();
+    if (leaving) return resume();
+    const target = document.activeElement;
+    returnTo.current = target instanceof HTMLElement && list.current?.contains(target) ? target : null;
+    setLeaving(true);
+  }
 
   function move(from: number, to: number, caret?: number) {
     const next = moveSlip(slips, from, to);
@@ -198,9 +234,26 @@ function Desk(session: Session & { close: () => void }) {
       );
   }
 
+  // A warm canvas keeps the draft, never its portal or its keyboard handler.
+  if (!visible) return null;
+
+  const copyDraft = (
+    <CopyButton
+      label="Copy draft"
+      size="button"
+      getText={() =>
+        serializeRichdocBody(
+          escapeHighlightMarkdown({
+            type: "doc",
+            content: slips.map(({ node }) => node.toJSON()),
+          }),
+        )
+      }
+    />
+  );
   return (
     <Overlay
-      onClose={close}
+      onClose={requestClose}
       panelProps={{
         ...dialogPanel("Pull apart"),
         className: "dohc-slips dohc-elevated",
@@ -246,7 +299,10 @@ function Desk(session: Session & { close: () => void }) {
                   key={id}
                   data-lifted={id === lifted || undefined}
                   data-active={id === active || undefined}
-                  onFocus={() => setActive(id)}
+                  onFocus={() => {
+                    setActive(id);
+                    if (leaving) setLeaving(false);
+                  }}
                   onKeyDown={(event) => {
                     if (isComposingKey(event) || lifted !== undefined) return;
                     const field = event.target instanceof HTMLTextAreaElement ? event.target : null;
@@ -331,24 +387,30 @@ function Desk(session: Session & { close: () => void }) {
         <span className="sr-only" role="status">
           {announcement}
         </span>
-        {stale ? (
+        {leaving ? (
+          <>
+            <span role="alert" className="mr-auto">
+              Discard your draft? Your edits haven’t changed the note.
+            </span>
+            <GhostButton size="toolbar" className="text-danger" onClick={close}>
+              Discard
+            </GhostButton>
+            {copyDraft}
+            <PrimaryButton ref={keep} onClick={resume}>
+              Keep editing
+            </PrimaryButton>
+          </>
+        ) : stale ? (
           <>
             <span role="alert" className="mr-auto text-warning">
-              {refused ? "Could not gather these slips." : "This note changed elsewhere."} Copy your
-              draft before closing.
+              {paused
+                ? "Editing stopped for this draft."
+                : refused
+                  ? "Could not gather these slips."
+                  : "This note changed elsewhere."}{" "}
+              Copy your draft before closing.
             </span>
-            <CopyButton
-              label="Copy draft"
-              size="button"
-              getText={() =>
-                serializeRichdocBody(
-                  escapeHighlightMarkdown({
-                    type: "doc",
-                    content: slips.map(({ node }) => node.toJSON()),
-                  }),
-                )
-              }
-            />
+            {copyDraft}
           </>
         ) : (
           <>
@@ -370,10 +432,12 @@ function Desk(session: Session & { close: () => void }) {
             <span className="slip-privacy">Your note stays as it is until you gather.</span>
           </>
         )}
-        <GhostButton size="toolbar" className="ml-auto" onClick={close}>
-          {stale ? "Close" : "Cancel"}
-        </GhostButton>
-        {!stale && (
+        {!leaving && (
+          <GhostButton size="toolbar" className="ml-auto" onClick={requestClose}>
+            {stale ? "Close" : "Cancel"}
+          </GhostButton>
+        )}
+        {!stale && !leaving && (
           <PrimaryButton
             disabled={!canGather}
             title={

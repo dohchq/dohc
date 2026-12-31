@@ -13,6 +13,7 @@ import { stubEditorLayout } from "./editorLayout.testSupport";
 import { liveNote } from "./liveNote.testSupport";
 import { editSlip, gather, moveSlip, pullApart } from "./slipDraft";
 import { noteEditorDoc } from "./testDocs";
+import { useSlipHost } from "./useSlipHost";
 
 beforeEach(stubEditorLayout);
 const notes: ReturnType<typeof liveNote>[] = [];
@@ -26,31 +27,38 @@ afterEach(() => {
 async function openNote(markdown: string) {
   const ydoc = liveNote(markdown);
   notes.push(ydoc);
-  const widget = ({
+  function Widget({
     visible = true,
     readOnly = false,
     doc = ydoc,
     workspaceId = "workspace-1",
     path = "Plan.md",
-  } = {}) => (
-    <PortalOverlays.Provider value>
-      <CanvasVisible.Provider value={visible}>
-        <WidgetFrame title="Plan" actions={[]}>
-          <MarkdownEditor
-            pullApart
-            readOnly={readOnly}
-            value={markdown}
-            onDirty={vi.fn()}
-            workspaceId={workspaceId}
-            path={path}
-            knownFiles={[]}
-            collab={{ ydoc: doc, status: "disabled", peerCount: 0, synced: true }}
-          />
-        </WidgetFrame>
-      </CanvasVisible.Provider>
-    </PortalOverlays.Provider>
-  );
-  const view = render(widget());
+    opening = false,
+  }) {
+    const slips = useSlipHost(workspaceId, path);
+    return (
+      <PortalOverlays.Provider value>
+        <CanvasVisible.Provider value={visible}>
+          <WidgetFrame title="Plan" actions={[]}>
+            {slips.desk}
+            {!opening && (
+              <MarkdownEditor
+                pullApart={slips.open}
+                readOnly={readOnly}
+                value={markdown}
+                onDirty={vi.fn()}
+                workspaceId={workspaceId}
+                path={path}
+                knownFiles={[]}
+                collab={{ ydoc: doc, status: "disabled", peerCount: 0, synced: true }}
+              />
+            )}
+          </WidgetFrame>
+        </CanvasVisible.Provider>
+      </PortalOverlays.Provider>
+    );
+  }
+  const view = render(<Widget />);
   const element = (await screen.findByTestId("markdown-editor")) as TiptapEditorHTMLElement;
   const editor = element.editor!;
   const open = async () => {
@@ -58,7 +66,7 @@ async function openNote(markdown: string) {
     // jsdom still considers an open manual popover hidden.
     fireEvent.click(await screen.findByText("Pull apart"));
   };
-  const show = (options: Parameters<typeof widget>[0]) => view.rerender(widget(options));
+  const show = (options: Parameters<typeof Widget>[0]) => view.rerender(<Widget {...options} />);
   return { ydoc, editor, open, show };
 }
 
@@ -139,6 +147,10 @@ it("keeps the rewrite for copying across editor replacement without writing into
   show({ doc: replacement });
   const field = screen.getByDisplayValue("My revision");
   expect(screen.getByRole("button", { name: "Copy draft" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Gather" })).toBeNull();
+  show({ opening: true });
+  expect(screen.getByDisplayValue("My revision")).toBe(field);
+  show({ doc: ydoc });
   expect(screen.queryByRole("button", { name: "Gather" })).toBeNull();
   fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
   expect(yDocToMarkdown(ydoc)).toBe("One\n\nTwo\n");

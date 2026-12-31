@@ -82,6 +82,7 @@ import { useSeenWidget } from "../canvas/seen";
 import { FindReplaceBar } from "./FindReplaceBar";
 import { RewritePreview } from "./RewritePreview";
 import { NoteSlips } from "./NoteSlips";
+import type { OpenSlips } from "./useSlipHost";
 import { findReplaceExtension, runFindCommand } from "./findReplace";
 import { onEditorMenuCommand } from "./editorMenuCommands";
 import { makeInlineAtomPlugin } from "./inlineAtomPlugin";
@@ -258,7 +259,7 @@ export type MarkdownEditorProps = {
   onBlockTargetConsumed?: (nonce: number) => void;
   resolveWorkspaceAssetUrl?: (workspacePath: string) => string | null;
   readOnly?: boolean;
-  pullApart?: boolean;
+  pullApart?: OpenSlips;
   collab?: MarkdownEditorCollab | null;
   changeMarks?: readonly BlockChangeMark[];
   onOpenMomentDiff?: (momentId: string, path: string) => void;
@@ -1502,6 +1503,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         {pullApart && editor && collaborationHistory && !readOnly && !rewrite ? (
           <NoteSlips
             key={JSON.stringify([workspaceId, path])}
+            open={pullApart}
             editor={editor}
             history={collaborationHistory}
             path={path}
