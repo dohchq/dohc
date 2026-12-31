@@ -1,0 +1,47 @@
+.cv-export {
+  display:flex;flex-direction:column;
+  width:min(100%,560px);max-height:min(80vh,720px);overflow:hidden;
+  font-size:14px;line-height:1.45;
+  & > header, & > footer, & .cv-export-count, & .cv-export-row {
+    display:flex;align-items:center;gap:10px;
+  }
+  & > header {align-items:flex-start;padding:22px 22px 16px 24px}
+  & > header > div {flex:1}
+  & h2 {font-size:24px;letter-spacing:-.025em;line-height:1.2;margin-bottom:6px}
+  & p, & small {color:var(--cv-muted);font-size:13px;overflow-wrap:anywhere}
+  & > section {min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 24px 16px}
+  & > section > p {margin-top:14px}
+  & .cv-export-title {display:flex;flex-direction:column;gap:6px;font-size:13px}
+  & .cv-export-title input {
+    background:var(--cv-hover);color:inherit;border-radius:8px;font-size:15px;padding:9px 12px;
+  }
+  & .cv-export-count {justify-content:space-between;color:var(--cv-muted);margin:14px 0 4px;font-size:13px}
+  & .cv-export-count button {color:var(--cv-ink);font-weight:550;padding:5px;cursor:pointer}
+  & .cv-export-row {
+    padding:10px 8px;border-radius:8px;cursor:pointer;
+    &:hover {background:var(--cv-hover)}
+    &:has(:checked) {background:color-mix(in srgb,var(--cv-accent) 9%,transparent)}
+    & svg, & input {flex:none}
+    & input {width:16px;height:16px;accent-color:var(--cv-accent)}
+    & bdi, & small {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+    & small {margin-left:auto;max-width:40%}
+    & + & {margin-top:2px}
+  }
+  & h3 {overflow-wrap:anywhere;font-size:18px;font-weight:600}
+  & article {
+    padding:14px 0;border-top:1px solid var(--cv-hover);margin-top:10px;
+    & h4 {overflow-wrap:anywhere;font-weight:600;margin-bottom:10px}
+    & small {margin-inline-start:8px;font-weight:400}
+    & pre {white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;font:inherit}
+    /* Preview the same surface as the offline reader, including in dark mode. */
+    & img {max-width:100%;max-height:50vh;border-radius:8px;background:#efe9de}
+    & p {margin-top:8px}
+  }
+  & > p {padding:6px 24px}
+  & [role=alert] {color:var(--color-danger)}
+  & > footer {justify-content:space-between;padding:14px 24px;border-top:1px solid var(--cv-hover)}
+  & > footer button {display:inline-flex;align-items:center;justify-content:center;gap:7px}
+}
+@media (max-height:550px) {
+  .cv-export {max-height:93vh}
+}

@@ -41,6 +41,7 @@ export interface OwnedWorkspaceFileReader {
   readAsset(
     path: string,
     expectedObjectId?: string,
+    restrictTo?: "exact-local",
   ): Promise<{ path: string } & Extract<ShareViewFileReadOutcome, { kind: "asset" }>>;
   readDatabase(path: string): Promise<DatabaseSnapshotView>;
   readDatabasePage(path: string, table: string, offset: number): Promise<DatabasePageView>;
@@ -124,6 +125,7 @@ export function createOwnedWorkspaceFileReader(input: {
   async function readAsset(
     path: string,
     expectedObjectId?: string,
+    restrictTo?: "exact-local",
   ): Promise<{
     path: string;
     kind: "asset";
@@ -131,6 +133,13 @@ export function createOwnedWorkspaceFileReader(input: {
     mediaType: string;
   }> {
     const prepared = await prepareRead(path);
+    // A picture selected for export must be the visible local path we checked.
+    // Decide on the same prepared read so a link cannot redirect it afterwards.
+    if (
+      restrictTo === "exact-local" &&
+      (prepared.kind !== "local" || prepared.source.path !== path)
+    )
+      throw new Error("Choose the original picture in this home, outside any received share.");
     if (prepared.kind === "local") {
       const source = await prepared.source.readAsset();
       if (expectedObjectId !== undefined) {

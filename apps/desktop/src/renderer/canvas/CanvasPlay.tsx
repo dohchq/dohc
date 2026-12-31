@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, CornerUpLeft, GitFork, RotateCcw, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, CornerUpLeft, Download, GitFork, RotateCcw, X } from "lucide-react";
 import {
   useEffectEvent,
   useLayoutEffect,
@@ -9,15 +9,23 @@ import {
   type RefObject,
 } from "react";
 import { dialogPanel, Overlay } from "../Overlay";
+import { preloadableDialog } from "../DialogBoundary";
 import { isComposingKey } from "../ui/keys";
 import type { CanvasPosition, CanvasStageHandle } from "./CanvasStage";
 import { playRoute, readingOrder, type PlayEdge, type PlayRoute } from "./canvasPlayModel";
 import { enclosingBounds, viewport } from "./stageGeometry";
+import { canPack } from "./storyFiles";
 import type { CanvasContext, Placement } from "./types";
 import "./play.css";
 
+const ExportDialog = preloadableDialog(
+  () => import("./StoryExport").then((m) => m.StoryExport),
+  "Save playable copy",
+);
+
 type Props = {
   received?: boolean;
+  exportFrom?: CanvasContext;
   ctx: Pick<CanvasContext, "title">;
   placements: readonly Placement[];
   stage: RefObject<CanvasStageHandle | null>;
@@ -161,6 +169,9 @@ export function CanvasPlay(props: Props) {
   const { start, stops, paths, spatial, index } = route;
   const [history, setHistory] = useState<string[]>([]);
   const [showMap, setShowMap] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const home =
+    !props.received && props.exportFrom && stops.some(canPack) ? props.exportFrom : undefined;
   const [preview, setPreview] = useState<string>();
   const trail = history.filter((id) => index.has(id));
   // Ink can arrive after Play opens. Until the first step, let it pick the start.
@@ -255,176 +266,195 @@ export function CanvasPlay(props: Props) {
     onBlur: () => setPreview(undefined),
   });
   return (
-    <Overlay
-      scrim={false}
-      panelRef={panel}
-      panelProps={{
-        ...dialogPanel(`Play ${ctx.title}`),
-        "aria-description":
-          "Use the arrow keys to move. Choose a path by number. Page Up and Page Down scroll a note. Escape goes back to the canvas.",
-        className: "cv-play",
-        onKeyDown: keyDown,
-      }}
-      onClose={map ? toggleMap : exit}
-    >
-      <header className="cv-play-head cv-glass">
-        {(map || stops.length > 1) && (
-          <button
-            type="button"
-            className="cv-btn cv-play-overview"
-            aria-label="Route map"
-            aria-expanded={map}
-            aria-keyshortcuts="M"
-            title="Route map (M)"
-            onClick={toggleMap}
-          >
-            <RouteMap route={route} trail={trail} preview={preview} />
-          </button>
-        )}
-        <div role="status" aria-atomic="true">
-          <span>{map ? "Route map" : count}</span>
-          <strong dir="auto">{map || !current ? ctx.title : title(current)}</strong>
-          {!map && fork && <span className="sr-only">Choose from {choices.length} paths.</span>}
-        </div>
-        {stops.length > 1 && (
-          <button
-            type="button"
-            className="cv-icon"
-            aria-label="Restart"
-            aria-keyshortcuts="Home"
-            title="Restart (Home)"
-            onClick={() => travel([])}
-          >
-            <RotateCcw size={16} />
-          </button>
-        )}
-        <button
-          type="button"
-          className="cv-btn cv-play-close"
-          aria-label="Exit Play"
-          aria-keyshortcuts="Escape"
-          title="Exit Play (Esc)"
-          onClick={exit}
-        >
-          <X size={17} />
-          <kbd>Esc</kbd>
-        </button>
-      </header>
-      <div
-        className="cv-play-window"
-        ref={space}
-        onWheel={(event) => {
-          if (!map && !event.ctrlKey && !event.metaKey) read(event.deltaY, event.deltaMode);
+    <>
+      <Overlay
+        scrim={false}
+        panelRef={panel}
+        panelProps={{
+          ...dialogPanel(`Play ${ctx.title}`),
+          "aria-description":
+            "Use the arrow keys to move. Choose a path by number. Page Up and Page Down scroll a note. Escape goes back to the canvas.",
+          className: "cv-play",
+          onKeyDown: exporting && home ? undefined : keyDown,
         }}
-      />
-      {map && current ? (
-        <section aria-label="Route map" className="cv-play-list cv-glass">
-          <RouteMap route={route} trail={trail} preview={preview} />
-          <div>
-            {stops.map((stop, i) => (
-              <button
-                type="button"
-                key={stop.id}
-                data-play-step=""
-                className="cv-btn"
-                aria-current={current.id === stop.id ? "step" : undefined}
-                onClick={() => choose(stop.id)}
-                {...highlight(stop.id)}
-              >
-                <span>{i + 1}</span>
-                <bdi>{title(stop)}</bdi>
-                {(paths.get(stop.id)?.length ?? 0) > 1 && <GitFork size={15} aria-label="Choice" />}
-              </button>
-            ))}
-          </div>
-        </section>
-      ) : null}
-      <footer>
-        {!map && spatial && current && (props.received || trail.length === 1 || ending) && (
-          <p className="cv-play-hint">{props.received ? "Following the layout" : hint}</p>
-        )}
-        <div className="cv-play-controls cv-glass">
-          {map ? (
-            <button type="button" className="cv-btn" onClick={toggleMap}>
-              <ArrowLeft size={16} /> Back to Play
+        onClose={map ? toggleMap : exit}
+      >
+        <header className="cv-play-head cv-glass">
+          {(map || stops.length > 1) && (
+            <button
+              type="button"
+              className="cv-btn cv-play-overview"
+              aria-label="Route map"
+              aria-expanded={map}
+              aria-keyshortcuts="M"
+              title="Route map (M)"
+              onClick={toggleMap}
+            >
+              <RouteMap route={route} trail={trail} preview={preview} />
             </button>
-          ) : (
-            <>
-              {stops.length > 1 && (
+          )}
+          <div role="status" aria-atomic="true">
+            <span>{map ? "Route map" : count}</span>
+            <strong dir="auto">{map || !current ? ctx.title : title(current)}</strong>
+            {!map && fork && <span className="sr-only">Choose from {choices.length} paths.</span>}
+          </div>
+          {home && (
+            <button
+              type="button"
+              className="cv-icon"
+              aria-label="Save playable copy"
+              title="Save playable copy for anyone to open offline"
+              aria-haspopup="dialog"
+              onClick={() => setExporting(true)}
+            >
+              <Download size={16} />
+            </button>
+          )}
+          {stops.length > 1 && (
+            <button
+              type="button"
+              className="cv-icon"
+              aria-label="Restart"
+              aria-keyshortcuts="Home"
+              title="Restart (Home)"
+              onClick={() => travel([])}
+            >
+              <RotateCcw size={16} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="cv-btn cv-play-close"
+            aria-label="Exit Play"
+            aria-keyshortcuts="Escape"
+            title="Exit Play (Esc)"
+            onClick={exit}
+          >
+            <X size={17} />
+            <kbd>Esc</kbd>
+          </button>
+        </header>
+        <div
+          className="cv-play-window"
+          ref={space}
+          onWheel={(event) => {
+            if (!map && !event.ctrlKey && !event.metaKey) read(event.deltaY, event.deltaMode);
+          }}
+        />
+        {map && current ? (
+          <section aria-label="Route map" className="cv-play-list cv-glass">
+            <RouteMap route={route} trail={trail} preview={preview} />
+            <div>
+              {stops.map((stop, i) => (
                 <button
                   type="button"
-                  className="cv-icon"
-                  disabled={trail.length < 2}
-                  aria-label="Back"
-                  aria-keyshortcuts="ArrowLeft"
-                  title="Back (←)"
-                  onClick={back}
+                  key={stop.id}
+                  data-play-step=""
+                  className="cv-btn"
+                  aria-current={current.id === stop.id ? "step" : undefined}
+                  onClick={() => choose(stop.id)}
+                  {...highlight(stop.id)}
                 >
-                  <ArrowLeft size={17} />
+                  <span>{i + 1}</span>
+                  <bdi>{title(stop)}</bdi>
+                  {(paths.get(stop.id)?.length ?? 0) > 1 && (
+                    <GitFork size={15} aria-label="Choice" />
+                  )}
                 </button>
-              )}
-              {!current && (
-                <p>
-                  {props.received
-                    ? "No widgets are available to play."
-                    : "Add a page, list or app to play this canvas."}
-                </p>
-              )}
-              {fork && <span className="cv-play-prompt">Choose a path</span>}
-              <div className="cv-play-choices">
-                {choices.map(({ to, label }, i) => {
-                  const loop = visited.has(to);
-                  const name = title(at(to));
-                  const action = loop ? "Return to" : fork ? "Go to" : "Next";
-                  const shortcut = fork
-                    ? i < 9
-                      ? String(i + 1)
-                      : undefined
-                    : loop
-                      ? undefined
-                      : "ArrowRight";
-                  return (
+              ))}
+            </div>
+          </section>
+        ) : null}
+        <footer>
+          {!map && spatial && current && (props.received || trail.length === 1 || ending) && (
+            <p className="cv-play-hint">{props.received ? "Following the layout" : hint}</p>
+          )}
+          <div className="cv-play-controls cv-glass">
+            {map ? (
+              <button type="button" className="cv-btn" onClick={toggleMap}>
+                <ArrowLeft size={16} /> Back to Play
+              </button>
+            ) : (
+              <>
+                {stops.length > 1 && (
+                  <button
+                    type="button"
+                    className="cv-icon"
+                    disabled={trail.length < 2}
+                    aria-label="Back"
+                    aria-keyshortcuts="ArrowLeft"
+                    title="Back (←)"
+                    onClick={back}
+                  >
+                    <ArrowLeft size={17} />
+                  </button>
+                )}
+                {!current && (
+                  <p>
+                    {props.received
+                      ? "No widgets are available to play."
+                      : "Add a page, list or app to play this canvas."}
+                  </p>
+                )}
+                {fork && <span className="cv-play-prompt">Choose a path</span>}
+                <div className="cv-play-choices">
+                  {choices.map(({ to, label }, i) => {
+                    const loop = visited.has(to);
+                    const name = title(at(to));
+                    const action = loop ? "Return to" : fork ? "Go to" : "Next";
+                    const shortcut = fork
+                      ? i < 9
+                        ? String(i + 1)
+                        : undefined
+                      : loop
+                        ? undefined
+                        : "ArrowRight";
+                    return (
+                      <button
+                        key={to}
+                        type="button"
+                        data-play-step=""
+                        className="cv-btn"
+                        aria-label={`${action} ${label ? label + " · " : ""}${name}`}
+                        aria-keyshortcuts={shortcut}
+                        title={label ? `${label} → ${name}` : name}
+                        onClick={() => choose(to)}
+                        {...highlight(to)}
+                      >
+                        {fork && shortcut && <kbd>{shortcut}</kbd>}
+                        {loop && <CornerUpLeft size={16} />}
+                        <span>
+                          {label && <small dir="auto">{label}</small>}
+                          <bdi>{loop ? `Return to ${name}` : name}</bdi>
+                        </span>
+                        {!loop && <ArrowRight size={16} />}
+                      </button>
+                    );
+                  })}
+                  {lastFork >= 0 && (
                     <button
-                      key={to}
                       type="button"
                       data-play-step=""
                       className="cv-btn"
-                      aria-label={`${action} ${label ? label + " · " : ""}${name}`}
-                      aria-keyshortcuts={shortcut}
-                      title={label ? `${label} → ${name}` : name}
-                      onClick={() => choose(to)}
-                      {...highlight(to)}
+                      onClick={() => travel(trail.slice(0, lastFork + 1))}
                     >
-                      {fork && shortcut && <kbd>{shortcut}</kbd>}
-                      {loop && <CornerUpLeft size={16} />}
-                      <span>
-                        {label && <small dir="auto">{label}</small>}
-                        <bdi>{loop ? `Return to ${name}` : name}</bdi>
-                      </span>
-                      {!loop && <ArrowRight size={16} />}
+                      <GitFork size={16} /> Try another path
                     </button>
-                  );
-                })}
-                {lastFork >= 0 && (
-                  <button
-                    type="button"
-                    data-play-step=""
-                    className="cv-btn"
-                    onClick={() => travel(trail.slice(0, lastFork + 1))}
-                  >
-                    <GitFork size={16} /> Try another path
-                  </button>
-                )}
-                {ending && (
-                  <button type="button" data-play-step="" className="cv-btn" onClick={exit}>
-                    Back to canvas
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-      </footer>
-    </Overlay>
+                  )}
+                  {ending && (
+                    <button type="button" data-play-step="" className="cv-btn" onClick={exit}>
+                      Back to canvas
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </footer>
+      </Overlay>
+      {exporting && home && (
+        <ExportDialog ctx={home} stops={stops} edges={edges} close={() => setExporting(false)} />
+      )}
+    </>
   );
 }

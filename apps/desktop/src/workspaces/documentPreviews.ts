@@ -2,7 +2,7 @@ import { extname, join } from "node:path";
 import type { z } from "zod";
 import type { ReadDocumentPreviewPayload } from "../ipc/bridgeContract";
 import { OfficePreview, type DocumentPreviewResult } from "../ipc/documentPreview";
-import { WORKSPACE_ASSET_MAX_BYTES } from "./workspaceAssets";
+import { mediaTypeForExtension, WORKSPACE_ASSET_MAX_BYTES } from "./workspaceAssets";
 
 const cancelled = { kind: "cancelled" } as const;
 
@@ -87,7 +87,11 @@ export function documentPreviews<Sender>() {
     if (previous) throw new Error("Preview already running.");
     const path = input.relativePath;
     const format = extname(path).toLowerCase().slice(1);
-    if (!["doc", "docx", "xls", "xlsx", "pdf"].includes(format))
+    const pictureType = input.picture ? mediaTypeForExtension(path) : null;
+    if (pictureType !== null) {
+      if (!format || !pictureType.startsWith("image/"))
+        throw new Error("Choose a supported picture to include in the export.");
+    } else if (!["doc", "docx", "xls", "xlsx", "pdf"].includes(format))
       throw new Error("This file type has no document preview.");
     const abort = new AbortController();
     requests.set(requestId, { sender, workspaceId, abort });
@@ -110,6 +114,8 @@ export function documentPreviews<Sender>() {
       if (signal.aborted) return cancelled;
       if (bytes.length > WORKSPACE_ASSET_MAX_BYTES)
         throw new Error(`Preview allows 64 MiB. This file has ${bytes.length} bytes.`);
+      if (pictureType !== null)
+        return { kind: "picture", mediaType: pictureType, bytes: new Uint8Array(bytes) };
       if (format === "pdf") {
         if (!bytes.subarray(0, 1024).includes("%PDF-"))
           return { kind: "error", message: "This file does not contain a readable PDF." };
