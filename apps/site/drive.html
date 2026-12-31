@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>dohc Drive | Sync and share your canvases</title>
+<meta name="description" content="Use your canvas across devices, invite friends and publish apps without running your own server. Request an invite to dohc Drive." />
+<link rel="canonical" href="https://dohc.computer/drive" />
+<meta property="og:title" content="dohc Drive | Sync and share your canvases" />
+<meta property="og:description" content="Use your canvas across devices, invite friends and publish apps without running your own server. Request an invite to dohc Drive." />
+<meta property="og:type" content="website" />
+<meta property="og:url" content="https://dohc.computer/drive" />
+<meta property="og:site_name" content="dohc" />
+<meta property="og:image" content="https://dohc.computer/og-image.png" />
+<meta property="og:image:width" content="2400" />
+<meta property="og:image:height" content="1260" />
+<meta property="og:image:alt" content="dohc. A canvas for you and your AI agents. A red coupe outside a mountain garage at dusk." />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="dohc Drive | Sync and share your canvases" />
+<meta name="twitter:description" content="Use your canvas across devices, invite friends and publish apps without running your own server. Request an invite to dohc Drive." />
+<meta name="twitter:image" content="https://dohc.computer/og-image.png" />
+<meta name="twitter:image:alt" content="dohc. A canvas for you and your AI agents. A red coupe outside a mountain garage at dusk." />
+<link rel="icon" type="image/png" href="/favicon.png" />
+<link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="/styles.css" />
+<link rel="stylesheet" href="/drive.css" />
+<script>
+  // Set theme before first paint to avoid a flash.
+  (function () {
+    var saved = null;
+    try {
+      saved = localStorage.getItem('dohc-theme');
+    } catch (_) {
+      // Storage is optional in privacy-restricted browsers and embeds.
+    }
+    var dark = saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  })();
+</script>
+</head>
+<body class="home">
+
+<svg class="os-symbols" aria-hidden="true">
+  <!-- scenery-symbols -->
+</svg>
+
+<!-- site-header -->
+<main id="top">
+
+  <section class="overnight two-computers opening" aria-labelledby="headline">
+    <!-- sky -->
+    <h1 id="headline">Use your canvas<br>across devices</h1>
+    <p class="section-lede">dohc Drive keeps your work in sync and lets you share a canvas with friends without running your own server.</p>
+    <!-- waitlist -->
+    <!-- live-computers -->
+    <div class="road" aria-hidden="true"><i class="trees"></i><i class="verge"></i><i class="tar"></i><i class="shoulder"></i></div>
+  </section>
+
+  <section class="overnight afternoon" id="sharing" data-phase="afternoon" aria-labelledby="sharing-title" data-level="edit" data-done data-demo>
+    <!-- sky -->
+    <h2 id="sharing-title">Invite a friend.<br>Choose what they can do.</h2>
+    <p class="section-lede">Friends can join Drive with your invite and see only the canvas you share.</p>
+    <div class="launch">
+      <div class="launch-bar"><span><svg aria-hidden="true"><use href="#dohc-mark"/></svg>Print launch</span><span class="crew" role="img" aria-label="You and Maya"><i>Y</i><i>M</i></span></div>
+      <div class="party">
+        <div class="side">
+          <article class="card card-notes"><h3>Launch notes</h3><div class="card-body"><p>friday launch</p><p>new prints!</p><p>need page, post, email</p><p>doors open at 9</p></div></article>
+          <article class="card card-prints"><h3>Prints</h3><div class="card-body"><img src="/lemons-thumb.webp" width="216" height="270" alt="Three lemons on a blue and white plate" loading="lazy"><img src="/night-thumb.webp" width="216" height="270" alt="A black cat on a roof under the full moon" loading="lazy"></div></article>
+        </div>
+        <article class="card card-page"><h3>Launch page</h3><div class="card-body"><div class="cover"><img src="/lemons-print.webp" width="344" height="430" alt="" loading="lazy"><img src="/night-print.webp" width="344" height="430" alt="" loading="lazy"></div><p>Low Tide Prints</p><strong><span data-title data-before="New prints out Friday">Night Watch and friends, out Friday</span></strong><small>See the catalogue</small></div></article>
+      </div>
+      <div class="says"><b><i>M</i>Maya</b>Can we put Night Watch first? My cat insists.</div>
+      <span class="pointer" aria-hidden="true"><svg viewBox="0 0 20 22"><path d="m2 2 15 9-7 1.500-3.500 7z"/></svg>Maya</span>
+    </div>
+    <ol class="steps">
+      <li><button type="button" data-level-step="view" aria-pressed="false">Can view</button></li>
+      <li><button type="button" data-level-step="comment" aria-pressed="false">Can comment</button></li>
+      <li><button type="button" data-level-step="edit" aria-pressed="true">Can edit</button></li>
+    </ol>
+  </section>
+
+  <section class="overnight evening" id="apps" data-phase="evening" aria-labelledby="apps-title" data-demo>
+    <!-- sky -->
+    <h2 id="apps-title">Send someone a link<br>to an app you made.</h2>
+    <p class="section-lede">They can use it in their browser without installing dohc.</p>
+    <div class="link">
+      <div class="launch">
+        <div class="launch-bar"><span><svg aria-hidden="true"><use href="#dohc-mark"/></svg>Print shop</span></div>
+        <div class="link-grid">
+          <article class="card card-shop"><h3>Shop page</h3><div class="card-body"><img src="/ferry-print.webp" width="344" height="430" alt="A white ferry crossing in front of a red sun" loading="lazy"><p>Last Ferry</p><strong>$28</strong><small data-left>3 left</small></div></article>
+          <article class="card card-orders"><h3>Reservations</h3><div class="card-body"><table><thead><tr><th scope="col">Name</th><th scope="col">Print</th></tr></thead><tbody><tr><td>Ana</td><td>Last Ferry</td></tr><tr><td>Theo</td><td>Last Ferry</td></tr><tr data-new><td>Priya</td><td>Last Ferry</td></tr></tbody></table></div></article>
+        </div>
+      </div>
+      <form class="phone" autocomplete="off">
+        <p class="phone-bar">Shop page</p>
+        <img src="/ferry-print.webp" width="344" height="430" alt="" loading="lazy">
+        <p class="phone-title"><b>Last Ferry</b><span>$28</span></p>
+        <p class="phone-left" data-left>3 left</p>
+        <label class="visually-hidden" for="reserve-name">Your name</label>
+        <input id="reserve-name" maxlength="16" placeholder="Your name" autocomplete="off" spellcheck="false">
+        <button type="submit">Reserve this print</button>
+        <p class="phone-done" role="status" tabindex="-1" data-says="Your print is reserved"></p>
+      </form>
+    </div>
+  </section>
+
+  <section class="nightfall" data-theme="dark" aria-labelledby="server-title">
+    <div class="section">
+      <h2 id="server-title">Choose who runs the server</h2>
+      <div class="servers">
+        <div>
+          <h3>dohc Drive</h3>
+          <p>We run the server. You sign in.</p>
+          <a class="btn btn-primary" href="#invite">Request an invite</a>
+        </div>
+        <div>
+          <h3>Your own server</h3>
+          <p>Run the free, open-source server yourself. Get the same sync, sharing and app publishing.</p>
+          <a class="btn" href="/docs/self-host">Set up your server</a>
+        </div>
+      </div>
+      <div class="uploads">
+        <h2>What happens when you turn on sync?</h2>
+        <ul>
+          <li>Your whole dohc home goes to the server, including every canvas and Room, your lists and your files with their History. Your files stay on your computer too.</li>
+          <li>Lists move to the server and stay there even if you turn sync off. A copy stays on your computer so you can work offline.</li>
+        </ul>
+      </div>
+      <div class="invite" id="invite">
+        <img src="/mailbox.png" width="36" height="36" alt="" loading="lazy" decoding="async">
+        <h2>Get an invite to dohc Drive</h2>
+        <!-- waitlist -->
+        <p class="invite-note">We’ll email you when a spot opens up. <a href="/privacy#drive-updates">Privacy</a></p>
+      </div>
+    </div>
+    <div class="night-valley" aria-hidden="true">
+      <i class="stars"></i><i class="stars"></i>
+      <picture><source media="(max-width: 600px)" srcset="/night-small.webp"><img src="/night.png" width="640" height="400" alt="" loading="lazy" decoding="async"></picture>
+      <div class="smoke"><i></i></div>
+      <i class="headlight"></i>
+    </div>
+  </section>
+
+</main>
+<!-- site-footer -->
+
+<script type="module" src="/src/drive.ts"></script>
+<script type="module" src="/src/navigation.ts"></script>
+<script type="module" src="/src/analytics.ts"></script>
+</body>
+</html>

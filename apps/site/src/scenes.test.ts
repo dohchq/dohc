@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import page from "../index.html?raw";
-import { startDesk, startFriend, startGarage } from "./scenes.ts";
+import { startDesk, startGarage } from "./scenes.ts";
 
 const built = new DOMParser().parseFromString(page, "text/html");
 let section: HTMLElement;
@@ -128,47 +128,11 @@ it("finishes the change when you click into the note halfway", () => {
   expect(note.value).toBe("Mine");
 });
 
-it("lets Maya look, then comment, then edit", () => {
-  start(".afternoon", startFriend);
-  const title = () => text("[data-title]");
-  const pressed = () => text('.steps [aria-pressed="true"]');
-  expect(pressed()).toBe("Can view");
-  expect(title()).toBe("New prints out Friday");
-  arrive();
-  vi.advanceTimersByTime(3900);
-  expect(pressed()).toBe("Can comment");
-  expect(title()).toBe("New prints out Friday");
-  vi.runAllTimers();
-  expect(pressed()).toBe("Can edit");
-  expect(title()).toBe("Night Watch and friends, out Friday");
-  expect(section.dataset.done).toBe("");
-});
-
-it("drops Maya's edit when you pick another level halfway", () => {
-  start(".afternoon", startFriend);
-  click('[data-level-step="edit"]');
-  vi.advanceTimersByTime(1500);
-  expect(section.dataset.writing).toBe("");
-  click('[data-level-step="view"]');
-  arrive = () => {};
-  vi.runAllTimers();
-  expect(section.dataset.level).toBe("view");
-  expect(section.dataset.writing).toBeUndefined();
-  expect(text("[data-title]")).toBe("New prints out Friday");
-});
-
 it("shows each scene finished for someone who prefers less motion", () => {
   start(".folder", startDesk, { motion: false });
   expect(text(".router")).toBe("Wi-Fi is off");
   expect(get<HTMLTextAreaElement>("textarea").value).toContain("Doors open at 9\n");
   click(".router");
   expect(text(".router")).toBe("Wi-Fi is on");
-
-  start(".afternoon", startFriend, { motion: false });
-  expect(section.dataset.level).toBe("edit");
-  click('[data-level-step="comment"]');
-  expect(text("[data-title]")).toBe("New prints out Friday");
-  click('[data-level-step="edit"]');
-  expect(text("[data-title]")).toBe("Night Watch and friends, out Friday");
   expect(vi.getTimerCount()).toBe(0);
 });

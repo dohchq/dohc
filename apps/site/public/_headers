@@ -24,6 +24,9 @@
 /privacy
   Cache-Control: private, max-age=10, must-revalidate
 
+/drive
+  Cache-Control: private, max-age=10, must-revalidate
+
 /docs
   Cache-Control: private, max-age=10, must-revalidate
 

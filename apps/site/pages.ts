@@ -491,8 +491,8 @@ function buildJsonLd(page: GeneratedPageDef): string {
   }).replaceAll("<", "\\u003c");
 }
 
-export function siteHeader(section?: PageSection) {
-  const current = (name: PageSection) => (section === name ? ' aria-current="page"' : "");
+export function siteHeader(section?: PageSection | "drive") {
+  const current = (name: PageSection | "drive") => (section === name ? ' aria-current="page"' : "");
   return `<header class="nav">
   <div class="nav-start">
     <a class="nav-brand" href="/" aria-label="dohc home">${BRAND_MARK}<span class="wordmark">dohc</span></a>
@@ -504,7 +504,7 @@ export function siteHeader(section?: PageSection) {
   <nav class="nav-links" aria-label="Site" id="site-links">
     <a href="/examples"${current("examples")}>Examples</a>
     <a href="/docs"${current("docs")}>Docs</a>
-    <a href="/#drive">Drive</a>
+    <a href="/drive"${current("drive")}>Drive</a>
   </nav>
   <div class="nav-end">
     <a class="nav-github" href="${GITHUB_REPO}" aria-label="dohc on GitHub" title="dohc on GitHub">${GITHUB_ICON}<span>GitHub</span></a>
@@ -540,7 +540,7 @@ export const siteFooter = `<footer class="footer"><div class="footer-inner">
   <div class="footer-brand">${BRAND_MARK}<span class="wordmark">dohc</span></div>
   <p class="footer-tagline">Free and open source.</p>
   <nav class="footer-links" aria-label="Footer">
-    <a href="/#demo">Demo</a><a href="/docs">Docs</a><a href="/examples">Examples</a><a href="/#drive">Drive</a><a href="/#downloads">Downloads</a><a href="${GITHUB_REPO}">GitHub</a><a href="/discord">Discord</a><a href="${GITHUB_REPO}/discussions">Discussions</a><a href="/privacy">Privacy</a>
+    <a href="/#demo">Demo</a><a href="/docs">Docs</a><a href="/examples">Examples</a><a href="/drive">Drive</a><a href="/#downloads">Downloads</a><a href="${GITHUB_REPO}">GitHub</a><a href="/discord">Discord</a><a href="${GITHUB_REPO}/discussions">Discussions</a><a href="/privacy">Privacy</a>
   </nav>
   <p class="footer-line">© 2026 dohc</p>
 </div></footer>
@@ -984,7 +984,7 @@ export function renderAllGeneratedPages(repoRoot: string, assets: PageAssets): R
 }
 
 export function buildSitemapXml(): string {
-  const entries = ["/", "/privacy", ...GENERATED_PAGES.map((page) => page.route)]
+  const entries = ["/", "/drive", "/privacy", ...GENERATED_PAGES.map((page) => page.route)]
     .map((route) => `  <url>\n    <loc>${SITE_ORIGIN}${route}</loc>\n  </url>`)
     .join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries}\n</urlset>\n`;

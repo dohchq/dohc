@@ -1,0 +1,103 @@
+/* The same canvas on a desktop computer and a laptop, on a desk by the window. */
+
+.two-computers {
+  /* One pixel of the computers. */
+  --px: 3px;
+  --desk: clamp(126px, 11vw, 210px);
+  --floor: calc(var(--desk) + 2.5vw);
+  margin-top: 0;
+  padding: clamp(66px, 6.4vw, 108px) 0 0;
+  scroll-margin-top: 0;
+}
+.two-computers .section-lede { margin-inline: auto; padding-inline: 20px; color: inherit; }
+.two-computers .section-head > a { color: inherit; }
+.two-computers h2 { margin-bottom: 0; }
+.two-computers .sky-light { left: 80%; top: 7%; }
+.two-computers .sky .cloud { left: 6%; top: 12%; }
+.two-computers .sky .cloud + .cloud { left: 82%; top: 27%; }
+
+.computers {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: min(92%, 1160px);
+  margin: clamp(34px, 3.4vw, 56px) auto 0;
+  padding-bottom: 20px;
+  font-size: 16px;
+  line-height: 1.4;
+  letter-spacing: -.015em;
+  text-align: left;
+}
+.computers::before { content: ''; position: absolute; left: 50%; bottom: 0; width: 100vw; height: var(--desk); translate: -50%; background: url('/desk.png') center top / 1440px auto repeat-x; image-rendering: pixelated; box-shadow: inset 0 -12px #2b151d, inset 0 -15px #a65a3a; }
+.desktop, .laptop { position: relative; }
+.desktop { width: 57%; margin-bottom: 38px; }
+.laptop { width: 42%; margin-left: -1.5%; }
+.case { border: solid transparent; image-rendering: pixelated; }
+.desktop .case { border-width: calc(var(--px) * 8) calc(var(--px) * 8) calc(var(--px) * 13); border-image: url('/monitor.png') 8 8 13 / calc(var(--px) * 8) calc(var(--px) * 8) calc(var(--px) * 13) stretch; }
+.laptop .case { margin-inline: calc(var(--px) * 8); border-width: calc(var(--px) * 5) calc(var(--px) * 5) calc(var(--px) * 6); border-image: url('/laptop.png') 5 5 6 / calc(var(--px) * 5) calc(var(--px) * 5) calc(var(--px) * 6) stretch; }
+.foot { display: block; width: calc(var(--px) * 64); height: calc(var(--px) * 17); margin: calc(var(--px) * -1) auto 0; background: url('/monitor-foot.png') 0 0 / 100% 100%; image-rendering: pixelated; }
+.deck { display: block; height: calc(var(--px) * 9); margin-top: calc(var(--px) * -1); border: solid transparent; border-width: 0 calc(var(--px) * 6); background: url('/laptop-deck.png') 50% 0 / calc(var(--px) * 64) 100% no-repeat; border-image: url('/laptop-deck.png') 0 6 fill / 0 calc(var(--px) * 6) stretch; image-rendering: pixelated; }
+
+.screen { display: flex; flex-direction: column; aspect-ratio: 1.62; padding: 9px 16px 18px; overflow: hidden; color: var(--cx-ink); background: var(--cx-dots) 0 0 / 19px 19px var(--cx-paper); }
+.screen-bar { display: flex; align-items: center; gap: 9px; min-height: 38px; font-size: 15px; font-weight: 610; letter-spacing: -.025em; }
+.screen-bar svg { width: 18px; height: 20px; fill: currentColor; }
+.screen-grid { flex: 1; min-height: 0; display: grid; grid-template: 100% / 1.5fr 1fr 1fr; gap: 14px; }
+.screen-grid > div { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.screen b { padding: 0 0 6px 5px; font-size: 14.5px; font-weight: 610; letter-spacing: -.025em; white-space: nowrap; }
+.screen-note > div, .screen img { flex: 1; min-height: 0; border-radius: 14px; box-shadow: 0 0 0 1px var(--cx-line), 0 10px 22px -15px var(--cx-depth); }
+.screen-note > div { position: relative; overflow: hidden; background: var(--cx-card); }
+.screen-note > div:focus-within { outline: 2.5px solid var(--cx-accent); outline-offset: 1px; }
+.screen-note :is(textarea, p) { display: block; width: 100%; height: 100%; padding: 13px 15px; border: 0; font: 480 16px/1.75 var(--font-sans); letter-spacing: -.02em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.screen-note textarea { color: inherit; background: none; outline: 0; resize: none; caret-color: var(--cx-accent); }
+.screen-note .screen-caret { position: absolute; inset: 0; color: transparent; pointer-events: none; }
+.screen-caret::after { content: ''; display: inline-block; width: 2px; height: 1.15em; margin-left: 1px; vertical-align: -.2em; background: var(--cx-accent); animation: caret 1s steps(1) infinite; }
+.computers:not([data-typing]) .screen-caret, .desktop .screen-caret { display: none; }
+.screen-note [data-received] { animation: received 1.6s; }
+@keyframes received { 0%, 60% { box-shadow: 0 0 0 3px var(--cx-accent); } }
+.screen img { display: block; width: 100%; object-fit: cover; object-position: 50% 35%; image-rendering: auto; }
+.laptop .screen { padding-inline: 13px; padding-bottom: 14px; }
+.laptop .screen-grid { grid-template-columns: 1.55fr 1fr; gap: 12px; }
+.laptop .screen-print + .screen-print { display: none; }
+
+@media (min-width: 1700px) {
+  .computers { width: 1320px; }
+  .two-computers { --px: 4px; }
+  .screen-note :is(textarea, p) { font-size: 18px; }
+}
+@media (max-width: 1300px) {
+  .laptop .screen-grid { grid-template-columns: 1.9fr 1fr; }
+  .laptop .screen-note :is(textarea, p) { padding: 9px 12px; font-size: 15px; }
+}
+@media (max-width: 1100px) {
+  .two-computers { --px: 2px; }
+  .two-computers .sky .cloud { left: 2%; }
+  .desktop .screen-print + .screen-print { display: none; }
+  .desktop .screen-grid { grid-template-columns: 1.55fr 1fr; }
+  .desktop { width: 55%; }
+  .laptop { width: 46%; }
+  .laptop .screen-grid { grid-template-columns: 2.2fr 1fr; gap: 10px; }
+  .laptop .screen-note :is(textarea, p) { padding: 8px 10px; font-size: clamp(12.5px, 1.52vw, 15px); }
+}
+/* One behind the other when they don't fit side by side. */
+@media (max-width: 800px) {
+  .two-computers { --desk: 268px; padding-top: 96px; }
+  .two-computers .sky-light { left: 78%; top: 26px; }
+  .two-computers .sky .cloud { left: 10%; top: 44px; }
+  .computers { flex-direction: column; align-items: center; width: min(94%, 520px); padding-bottom: 16px; }
+  .desktop { width: 100%; margin: 0; }
+  .laptop { width: 92%; margin: -26px 0 0; }
+  .desktop .screen { aspect-ratio: 1.65; }
+  .laptop .screen { aspect-ratio: 1.65; }
+  .screen { padding: 4px 12px 14px; }
+  .screen-bar { min-height: 32px; font-size: 14px; }
+  .screen b { padding-bottom: 4px; font-size: 13px; }
+  .screen-note :is(textarea, p), .laptop .screen-note :is(textarea, p) { padding: 8px 11px; font-size: 14px; }
+  .screen-grid, .laptop .screen-grid { grid-template-columns: 1.9fr 1fr; gap: 10px; }
+}
+@media (max-width: 389px) {
+  .screen-grid, .laptop .screen-grid { grid-template-columns: 2.3fr 1fr; gap: 8px; }
+  .laptop { width: 98%; }
+  .laptop .screen { padding-inline: 10px; }
+  .screen-note :is(textarea, p), .laptop .screen-note :is(textarea, p) { padding: 5px 8px; font-size: 12.5px; }
+}

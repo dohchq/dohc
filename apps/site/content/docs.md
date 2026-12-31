@@ -31,7 +31,7 @@ You can [answer an agent's question](/docs/canvas#needs-you) while you work on a
 
 ## Share your work
 
-[Invite someone to a canvas](/docs/canvas#invite-someone) to work together. If guests only need a form, [publish the app](/docs/share-an-app) and give them its browser link. Both need [your own server](/docs/self-host) while [dohc Drive](/#drive) is paused.
+[Invite someone to a canvas](/docs/canvas#invite-someone) to work together. If guests only need a form, [publish the app](/docs/share-an-app) and give them its browser link. Both need [dohc Drive](/drive), which is invite only for now, or [your own server](/docs/self-host).
 
 ## Find or recover your work
 
