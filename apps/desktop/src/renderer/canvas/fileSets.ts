@@ -161,6 +161,22 @@ export function pickedSets(sets: FileSets, paths: readonly string[]): FileSets |
   return { ...sets, columns, rows, sets: rows.length, gaps };
 }
 
+// Compare only gaps on whole selected rows. A new search can fill an earlier
+// gap and show a different one on a row the person never picked.
+export function gapSelection(
+  paths: readonly string[],
+  saved?: FileSets,
+  visible?: FileSets | null,
+) {
+  const previous = saved && pickedSets(saved, paths);
+  if (visible?.gaps && visible !== saved) {
+    const current = pickedSets(visible, paths);
+    if (!previous?.gaps || (current && current.gaps > previous.gaps))
+      return { evidence: visible, selection: current };
+  }
+  return { evidence: saved, selection: previous };
+}
+
 export function toggleFiles(picked: string[], group: string[]) {
   const chosen = new Set(picked);
   if (group.every((path) => chosen.has(path))) {
@@ -179,6 +195,18 @@ export type LineUp = FileSets & {
   byPath: Map<string, Bounds>;
   holes: Map<number, Map<string, Bounds>>;
 };
+
+// Keep the last eight arrangements in this canvas session, newest first.
+export function rememberLineUp(plan: LineUp, history: readonly LineUp[] = []) {
+  return [plan, ...history.slice(0, 7)];
+}
+
+export function aligned(files: readonly Pick<SetWidget, "id" | "bounds">[], plan: LineUp) {
+  return files.every(({ id, bounds }) => {
+    const next = plan.places.get(id)!;
+    return bounds.x === next.x && bounds.y === next.y;
+  });
+}
 
 // Neither the first version nor the row number is stable across a removal.
 export function rowKey(plan: FileSets, index: number) {
@@ -263,13 +291,23 @@ function resumeLineUp(widgets: Map<string, SetWidget>, plan: LineUp): LineUp | u
 // Stable world coordinates let a canvas recognise the arrangement after a restart.
 // Leave a column open when a counterpart isn't here. Wrap long runs and keep
 // unrelated files below the sets. Never resize or change the stacking order.
-export function lineUp(files: readonly SetWidget[], picked?: FileSets, arranged?: LineUp) {
+export function lineUp(
+  files: readonly SetWidget[],
+  picked?: FileSets,
+  history: readonly LineUp[] = [],
+) {
   const widgets = new Map(files.map((file) => [file.path, file]));
   if (widgets.size !== files.length) return null;
-  if (arranged) {
-    const resumed = resumeLineUp(widgets, arranged);
-    if (resumed) return resumed;
+  // Undo restores positions, including those of a prior arrangement. Only
+  // the newest plan may suggest moving cards back into its slots.
+  let offer: LineUp | undefined;
+  for (const [index, plan] of history.entries()) {
+    const resumed = resumeLineUp(widgets, plan);
+    if (!resumed) continue;
+    if (aligned(files, resumed)) return resumed;
+    if (index === 0) offer = resumed;
   }
+  if (offer) return offer;
   const paths = files.map((file) => file.path);
   const sets = (picked && pickedSets(picked, paths)) ?? fileSets(paths);
   if (!sets) return null;

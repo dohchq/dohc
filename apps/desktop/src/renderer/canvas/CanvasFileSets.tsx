@@ -5,9 +5,11 @@ import type { Layout, Source } from "../../canvasLayout";
 import type { CanvasStageHandle } from "./CanvasStage";
 import { gapCount, setCount } from "./FileSetPicker";
 import {
+  aligned,
   column,
   gapCandidate,
   lineUp,
+  rememberLineUp,
   rowFrame,
   rowKey,
   type FileSets,
@@ -29,7 +31,7 @@ type Cursor = { key: string; type: string };
 
 export type FileSetView = {
   picked?: FileSets;
-  arranged?: LineUp;
+  arranged?: readonly LineUp[];
   hidden?: boolean;
   cursor?: Cursor;
 };
@@ -77,10 +79,6 @@ export function CanvasFileSets({
       </button>,
       slot,
     );
-  const aligned = layout.cards.every(({ id, bounds }) => {
-    const next = plan.places.get(id)!;
-    return bounds.x === next.x && bounds.y === next.y;
-  });
   function close() {
     remember({ ...view, hidden: true });
     desk.stage.current?.focusStage();
@@ -97,11 +95,11 @@ export function CanvasFileSets({
         }
       }}
     >
-      {aligned ? (
+      {aligned(layout.cards, plan) ? (
         <BrowseSets
           plan={plan}
           cursor={cursor}
-          setCursor={(cursor) => remember({ ...view, cursor, arranged: arranged ?? plan })}
+          setCursor={(cursor) => remember({ ...view, cursor, arranged: arranged ?? [plan] })}
           {...desk}
         />
       ) : (
@@ -110,7 +108,7 @@ export function CanvasFileSets({
           className="cv-btn cv-set-arrange"
           title="Move all widgets into rows. Undo restores the previous layout and view."
           onClick={() => {
-            if (arrange(plan)) remember({ ...view, arranged: plan });
+            if (arrange(plan)) remember({ ...view, arranged: rememberLineUp(plan, arranged) });
           }}
         >
           <Columns3 size={16} />

@@ -6,8 +6,10 @@ import {
   applyLineUp,
   fileSets,
   gapCandidate,
+  gapSelection,
   lineUp,
   pickedSets,
+  rememberLineUp,
   rowFrame,
   rowKey,
   toggleFiles,
@@ -93,33 +95,69 @@ it("keeps the arranged rows when a fill would favour folders or recruit a loose 
     const bounds = { ...at, ...widgetSize({ kind: "file", path }) };
     const added = { id: path, path, bounds };
     const placed = files.map((file) => ({ ...file, bounds: plan.places.get(file.id)! }));
-    const full = lineUp([...placed, added], undefined, plan)!;
+    const full = lineUp([...placed, added], undefined, [plan])!;
     assert.equal(full.by, "name");
     assert.equal(full.sets, plan.sets);
     assert.equal(full.gaps, 0);
     assert.deepEqual(full.rows.slice(full.sets), plan.rows.slice(plan.sets));
     assert.deepEqual(full.places, new Map([...plan.places, [path, bounds]]));
     assert.deepEqual(full.frames, plan.frames);
-    assert.deepEqual(lineUp(placed, undefined, plan)!.holes, plan.holes);
+    assert.deepEqual(lineUp(placed, undefined, [plan])!.holes, plan.holes);
 
     // A PDF shortened at Start can come back at full size after Remove and Place.
     const pdf = placed.find((file) => file.path.endsWith("A.pdf"))!;
     const remaining = [...placed.filter((file) => file !== pdf), added];
-    const partial = lineUp(remaining, undefined, plan)!;
+    const partial = lineUp(remaining, undefined, [plan])!;
     const replace = gapCandidate(partial, 0, paths)!;
     const restored = {
       ...pdf,
       id: "replacement",
       bounds: { ...replace.at, ...widgetSize({ kind: "file", path: pdf.path }) },
     };
-    const back = lineUp([...remaining, restored], undefined, plan)!;
+    const back = lineUp([...remaining, restored], undefined, [plan])!;
     assert.equal(back.by, plan.by);
     assert.deepEqual(back.frames, plan.frames);
 
     // A new, unrelated file must still participate in a fresh offer.
     const more = [...placed, added, widget("New.md", 99)];
-    assert.deepEqual(lineUp(more, undefined, plan), lineUp(more));
+    assert.deepEqual(lineUp(more, undefined, [plan]), lineUp(more));
   }
+});
+
+it("restores the named gap when Undo returns from a second line-up by folder", () => {
+  const files = [
+    "Cases/Trip/Beach.md",
+    "Cases/Trip/Beach.svg",
+    "Cases/Trip/Jetty.md",
+    "Cases/Trip/Market.md",
+    "Cases/Trip/Market.svg",
+    "Cases/Trip/map.txt",
+    "Cases/Trip/budget.csv",
+    "Cases/Exports/cover.txt",
+  ].map(widget);
+  const named = lineUp(files)!;
+  const first = rememberLineUp(named);
+  const aligned = files.map((file) => ({ ...file, bounds: named.places.get(file.id)! }));
+  const { path, at } = gapCandidate(named, 1, ["Cases/Exports/Jetty.svg"])!;
+  const bounds = { ...at, ...widgetSize({ kind: "file", path }) };
+  const filled = [...aligned, { id: path, path, bounds }];
+  const more = [...filled, widget("Cases/New.md", 99)];
+  const folders = lineUp(more, undefined, first)!;
+  assert.equal(folders.by, "folder");
+  const history = rememberLineUp(folders, first);
+
+  // Undo Line up, Add, Place. The filled state also needs its original slots.
+  assert.equal(lineUp(more, undefined, history)!.by, "folder");
+  assert.deepEqual(lineUp(filled, undefined, history)!.frames, named.frames);
+  const restored = lineUp(aligned.toReversed(), undefined, history)!;
+  assert.equal(restored.by, "name");
+  assert.deepEqual(restored.places, named.places);
+  assert.deepEqual(restored.rows, named.rows);
+  assert.deepEqual(gapCandidate(restored, 1, [path]), { path, at });
+
+  // Removing two cards at the newer positions should keep the folder layout.
+  const remaining = aligned.map((file) => ({ ...file, bounds: folders.places.get(file.id)! }));
+  assert.equal(lineUp(remaining, undefined, history)!.by, "folder");
 });
 
 it("keeps the current row and its slot when the first file goes, until the whole row goes", () => {
@@ -130,7 +168,7 @@ it("keeps the current row and its slot when the first file goes, until the whole
     .map(widget)
     .filter((file) => file.path !== "N/D.md")
     .map((file) => ({ ...file, bounds: plan.places.get(file.id)! }));
-  const partial = lineUp(kept, undefined, plan)!;
+  const partial = lineUp(kept, undefined, [plan])!;
   assert.equal(rowKey(partial, 3), key);
   assert.deepEqual(partial.rows[3]!.missing, ["Note"]);
   assert.equal(gapCandidate(partial, 3, files)?.path, "N/D.md");
@@ -138,9 +176,37 @@ it("keeps the current row and its slot when the first file goes, until the whole
   const gone = lineUp(
     kept.filter((file) => file.path !== "D.pdf"),
     undefined,
-    plan,
+    [plan],
   )!;
   assert.ok(!gone.rows.some((_, index) => rowKey(gone, index) === key));
+});
+
+it("keeps a visible gap for a single file and across picks in another search", () => {
+  const jetty = "Trip/Notes/Jetty.md";
+  const poster = "Posters/Jetty.svg";
+  const trip = [
+    jetty,
+    "Trip/Notes/Beach.md",
+    "Trip/Beach.svg",
+    "Trip/Notes/Market.md",
+    "Trip/Market.svg",
+  ];
+  const filtered = fileSets(trip)!;
+  const single = gapSelection([jetty], undefined, filtered);
+  const alone = lineUp([widget(jetty, 0)], single.selection)!;
+  assert.equal(gapCandidate(alone, 0, [poster])?.path, poster);
+
+  const cliff = "Trip/Notes/Cliff.md";
+  const cleared = fileSets([...trip, cliff, poster])!;
+  assert.equal(cleared.gaps, 1);
+  const beach = cleared.rows.find((row) => row.label === "Beach")!;
+  const paths = toggleFiles([jetty], beach.paths);
+  const both = gapSelection(paths, single.evidence, cleared);
+  const plan = lineUp(paths.map(widget), gapSelection(paths, both.evidence, cleared).selection)!;
+  assert.equal(plan.sets, 2);
+  assert.equal(plan.gaps, 1);
+  assert.equal(gapCandidate(plan, 1, [poster])?.path, poster);
+  assert.equal(gapSelection([cliff], both.evidence, cleared).selection?.rows[0]!.label, "Cliff");
 });
 
 it("keeps a gap picked alone even when the other sets stay in the folder", () => {
@@ -228,9 +294,9 @@ it("offers a single counterpart in the vacant column but never picks between two
   assert.equal(gapCandidate(two, 1, [candidate, "Jetty.csv"], "PDF")?.path, candidate);
   assert.equal(gapCandidate(two, 1, [candidate, "Jetty.csv", "old/Jetty.pdf"])?.path, "Jetty.csv");
   const filled = [...more, candidate, "Jetty.csv"].map(widget);
-  const resumed = lineUp(filled, undefined, two)!;
+  const resumed = lineUp(filled, undefined, [two])!;
   assert.equal(resumed.gaps, 0);
-  assert.deepEqual(resumed.rows, lineUp(filled.toReversed(), undefined, two)!.rows);
+  assert.deepEqual(resumed.rows, lineUp(filled.toReversed(), undefined, [two])!.rows);
   assert.deepEqual(resumed.rows[1]!.paths, [
     "Notes/Jetty.md",
     "Jetty.csv",

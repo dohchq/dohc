@@ -7,7 +7,7 @@ import { dirnameOf } from "../path";
 import { foldCase } from "../workbench/quick-open-rank";
 import { CanvasFileIcon } from "./CanvasArtwork";
 import { FileSetPicker, setCount } from "./FileSetPicker";
-import { fileSets, pickedSets, toggleFiles, type FileSets } from "./fileSets";
+import { fileSets, gapSelection, toggleFiles, type FileSets } from "./fileSets";
 import type { CanvasContext } from "./types";
 import "./startWithFiles.css";
 
@@ -84,7 +84,9 @@ export function StartWithFiles({
     const paths = toggleFiles(picked, group);
     // The result that explained the gap belongs to the pick. A different query
     // (or switching to Files) can show a complete set or no sets at all.
-    const evidence = offered?.gaps ? offered : pick.evidence;
+    const evidence = offered?.gaps
+      ? gapSelection(paths, pick.evidence, offered).evidence
+      : pick.evidence;
     setPick({ paths, evidence: paths.length ? evidence : undefined });
   };
   return (
@@ -183,8 +185,9 @@ export function StartWithFiles({
         className="cv-primary"
         disabled={!picked.length || missing}
         onClick={() => {
-          const selection =
-            offerSets && pick.evidence ? pickedSets(pick.evidence, picked) : undefined;
+          const selection = offerSets
+            ? gapSelection(picked, pick.evidence, grouped ? sets : null).selection
+            : undefined;
           start(picked, selection?.gaps ? selection : undefined);
         }}
       >
