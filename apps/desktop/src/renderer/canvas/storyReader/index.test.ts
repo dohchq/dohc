@@ -28,7 +28,11 @@ afterEach(() => reader.close());
 
 it("keeps author text inert and leaves workspace metadata out of the file", () => {
   const title = '"></title></script><img src="https://example.invalid/" onerror="alert()">';
-  const first = note(title, `# ${title}\n\n**Hello** [you](https://example.invalid/)\n\n${title}`);
+  const first = note(
+    title,
+    `# ${title}\n\n**Hello** [you](https://example.invalid/)\n\n${title}\n\n` +
+      "![Map & key](floor(1).png) and ![](https://example.invalid/empty.png)",
+  );
   first.exits.push({ to: 1, label: title });
   const story = { title, start: 0, stops: [first, note("Last")], workspaceId: "private-id" };
   const find = open(story);
@@ -41,6 +45,11 @@ it("keeps author text inert and leaves workspace metadata out of the file", () =
   expect(find("article a bdi").textContent).toBe(title);
   expect(find(".prose strong").textContent).toBe("Hello");
   expect(find(".prose").dataset.source).toContain(title);
+  const text = find(".prose").textContent;
+  expect(text).toContain("Map & key");
+  expect(text).toMatch(/Image not included.*Image not included/);
+  expect(text).not.toContain("floor(1).png");
+  expect(text).not.toContain("empty.png");
   const external = picture("Bad", "https://example.invalid/");
   expect(() => renderStory({ ...story, stops: [external] })).toThrow();
 });
@@ -136,6 +145,19 @@ it("copies a note only on request and downloads just the edited Markdown", async
   expect(click).toHaveBeenCalledOnce();
   expect(filename).toBe("Reply.md");
   expect(await downloaded!.text()).toBe(answer);
+  // A click can open a Save As sheet that the reader then cancels.
+  expect(canLeave()).toBe(false);
+  const confirm = find("#confirm");
+  expect(confirm.hidden).toBe(false);
+  draft.value += "One more thing.";
+  draft.dispatchEvent(new reader.Event("input"));
+  expect(confirm.hidden).toBe(true);
+  confirm.click();
+  expect(canLeave()).toBe(false);
+  find("#save").click();
+  expect(canLeave()).toBe(false);
+  confirm.click();
+  expect(draft.value).toBe(answer + "One more thing.");
   expect(canLeave()).toBe(true);
   draft.value += "P.S. Bring everyone.";
   draft.dispatchEvent(new reader.Event("input"));
