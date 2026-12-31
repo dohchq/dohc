@@ -33,7 +33,7 @@ export type Piece = {
 
 export type Side = {
   pieces: Piece[];
-  unreadable: RoundItem[];
+  placed: Set<string>;
   skipped: number;
   problems: string[];
 };
@@ -55,7 +55,6 @@ export function sideKey({ ctx, layout, visibility, deletedFolders }: RoundSource
 export async function readSide(input: RoundSource, signal: AbortSignal, wanted?: Set<string>) {
   const { ctx, layout } = input;
   const pieces: Piece[] = [];
-  const unreadable: RoundItem[] = [];
   const problems: string[] = [];
   const items = await readRoundSources(input, signal);
   let skipped = layout.cards.filter((card) => card.reference !== "room").length;
@@ -92,7 +91,6 @@ export async function readSide(input: RoundSource, signal: AbortSignal, wanted?:
       skipped -= cards.length;
     } catch (error) {
       signal.throwIfAborted();
-      unreadable.push(item);
       problems.push(
         error instanceof NoteUnavailable || error instanceof SheetUnavailable
           ? error.message
@@ -115,7 +113,7 @@ export async function readSide(input: RoundSource, signal: AbortSignal, wanted?:
     )
       throw new NoteUnavailable("A source moved or became unavailable. Refresh to check again.");
   }
-  return { pieces, unreadable, skipped, problems };
+  return { pieces, placed: new Set(workReferences(layout.cards)), skipped, problems };
 }
 
 export function stillReviewed(chosen: Piece[], latest: Side) {

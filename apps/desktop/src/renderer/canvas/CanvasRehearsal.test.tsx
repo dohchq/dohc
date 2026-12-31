@@ -23,6 +23,7 @@ const ref = (letter: string) => letter.repeat(43);
 function setup() {
   vi.stubGlobal("crypto", webcrypto);
   const notes = new Map<string, string>();
+  const absent = new Set<string>();
   const visibility = { status: "ready" as const, rules: [], ignoresCase: false };
   const channels = ["Original", "Draft"].map((id) => ({ id, fileLinks: { kind: "any" } }));
   const readWorkspaceText = vi.fn(async ({ relativePath }: { relativePath: string }) => ({
@@ -39,7 +40,7 @@ function setup() {
     describeWorkReferences: async ({ references }: { references: string[] }) => ({
       links: references.map((reference) => ({
         reference,
-        open: { to: "file", path: reference[0] + ".md" },
+        open: absent.has(reference) ? null : { to: "file", path: reference[0] + ".md" },
       })),
     }),
   });
@@ -55,7 +56,7 @@ function setup() {
     }));
     return { ctx, layout, visibility, deletedFolders: new Set() };
   }
-  return { notes, readWorkspaceText, source };
+  return { notes, readWorkspaceText, source, absent };
 }
 
 it("reports a comparison storage refusal before any draft folder is created", async () => {
@@ -118,6 +119,37 @@ it("retains an unreadable choice across Refresh without quietly creating a small
   refresh();
   await screen.findByRole("checkbox", { name: "B", checked: true });
   expect(submit.matches(":disabled")).toBe(false);
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("keeps a checked widget when its file temporarily stops resolving", async () => {
+  const { notes, source, absent } = setup();
+  notes.set("A.md", "Keep").set("B.md", "Bring along");
+  const create = vi.fn(async () => {});
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasRehearsal {...source("Original", "AB")} create={create} close={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  await screen.findByRole("checkbox", { name: "B", checked: true });
+  const refresh = () => fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  absent.add(ref("B"));
+  refresh();
+  await screen.findByText(/1 other or unavailable widget/);
+  const submit = screen.getByRole("button", { name: "Create draft" });
+  expect(submit.matches(":disabled")).toBe(true);
+  absent.clear();
+  refresh();
+  await screen.findByRole("checkbox", { name: "B", checked: true });
+  absent.add(ref("B"));
+  refresh();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Leave unavailable selections behind" }),
+  );
+  expect(submit.matches(":disabled")).toBe(false);
+  absent.clear();
+  refresh();
+  await screen.findByRole("checkbox", { name: "B", checked: false });
   expect(create).not.toHaveBeenCalled();
 });
 

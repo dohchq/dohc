@@ -6,11 +6,23 @@ import type { RoundItem } from "./nextRound";
 
 // Only the first preview opts notes in. A refresh can change the content
 // under review, but never carry a choice to a different source.
-export function rehearsalSelection(items: readonly RoundItem[], previous?: ReadonlySet<RoundItem>) {
+export function rehearsalSelection(
+  items: readonly RoundItem[],
+  previous?: ReadonlySet<RoundItem>,
+  placed?: ReadonlySet<string>,
+) {
   if (!previous) return new Set(items.filter((item) => item.source.kind === "file"));
-  const selected = new Map<string, string>();
-  for (const { key, source } of previous) selected.set(key, JSON.stringify(source));
-  return new Set(items.filter(({ key, source }) => selected.get(key) === JSON.stringify(source)));
+  const selected = new Map([...previous].map((item) => [item.key, item]));
+  const kept = new Set<RoundItem>();
+  for (const item of items) {
+    const prior = selected.get(item.key);
+    if (prior && JSON.stringify(prior.source) === JSON.stringify(item.source)) kept.add(item);
+    selected.delete(item.key);
+  }
+  // A widget can still be placed while its address or contents are temporarily
+  // unreadable. Keep the choice, never use that old source to perform a copy.
+  for (const item of selected.values()) if (placed?.has(item.key)) kept.add(item);
+  return kept;
 }
 
 const ownerName = (id: string) => `owner_${id.replaceAll("-", "")}`;
@@ -131,9 +143,18 @@ export function savedIds(
   outcomes: readonly { kind: string; result?: AppBackendJson }[],
   expected: number,
 ) {
+  if (outcomes.length !== expected) throw Error("Incomplete batch.");
   const ids = new Set<string>();
+  // A slow local transaction can yield after a saved prefix. The ordered
+  // writer resubmits only the unrun suffix with the same idempotency keys.
+  let yielded = false;
   for (const { kind, result } of outcomes) {
+    if (kind === "not_run") {
+      yielded = true;
+      continue;
+    }
     if (
+      yielded ||
       kind !== "saved" ||
       !result ||
       typeof result !== "object" ||
@@ -145,7 +166,6 @@ export function savedIds(
       throw Error("Couldn’t confirm each new record.");
     ids.add(result.id);
   }
-  if (ids.size !== expected) throw Error("Incomplete batch.");
   return [...ids];
 }
 

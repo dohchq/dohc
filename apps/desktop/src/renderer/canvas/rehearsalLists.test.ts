@@ -53,7 +53,16 @@ function seatHolds() {
   }).definition;
 }
 
-type Mode = "normal" | "stale" | "partial" | "leave" | "moved" | "custom" | "widened";
+type Mode =
+  | "normal"
+  | "stale"
+  | "partial"
+  | "leave"
+  | "moved"
+  | "custom"
+  | "widened"
+  | "slow"
+  | "stopped";
 function supper(mode: Mode, edited = false) {
   vi.stubGlobal("crypto", webcrypto);
   const original = edited
@@ -86,6 +95,7 @@ function supper(mode: Mode, edited = false) {
   const abort = new AbortController();
   let created: DatasetDefinition | undefined;
   const writes: string[] = [];
+  const batches: string[][] = [];
   const calls: string[] = [];
   const place = { kind: "here" };
   stubDesktopBridge({
@@ -98,7 +108,7 @@ function supper(mode: Mode, edited = false) {
       operationId: string;
       onlyHere: boolean;
       input: { after?: { value: number } };
-      rows: { input: { values: (typeof rows)[number]["values"] } }[];
+      rows: { input: { values: (typeof rows)[number]["values"] }; idempotencyKey: string }[];
     }) => {
       calls.push(call.action);
       if (call.action === "create") {
@@ -132,6 +142,7 @@ function supper(mode: Mode, edited = false) {
       assert.equal(call.onlyHere, true);
       if (call.action === "invokeMany") {
         writes.push(data.datasetId);
+        batches.push(call.rows.map((row) => row.idempotencyKey));
         assert.equal(data, created);
         const create = data.operations.find((op) => op.kind === "create")!;
         assert.equal(call.operationId, create.operationId);
@@ -139,6 +150,7 @@ function supper(mode: Mode, edited = false) {
           kind: "invoked-many",
           place,
           rows: call.rows.map(({ input }, i) => {
+            if (mode === "stopped" || (mode === "slow" && i >= 60)) return { kind: "not_run" };
             if (mode === "partial" && i === 1) return { kind: "uncertain" };
             const id = "draft-" + copied.length;
             copied.unshift({ id, version: 1, values: input.values });
@@ -171,8 +183,26 @@ function supper(mode: Mode, edited = false) {
     const after = await readSheet("home", result.source, abort.signal);
     return { sheet, after, created: created!, ...result };
   }
-  return { copy, writes, original, copied, fields, source, calls };
+  return { copy, writes, original, copied, fields, source, calls, batches };
 }
+
+it("continues a slow write from the first unrun row with the same keys, but stops on no progress", async () => {
+  const { copy, batches, copied } = supper("slow");
+  const { sheet, after, pairs } = await copy();
+  assert.equal(copied.length, 205);
+  assert.deepEqual(
+    batches.map((batch) => batch.length),
+    [100, 100, 85, 25],
+  );
+  for (let i = 1; i < batches.length; i++) {
+    const waiting = batches[i - 1]!.slice(60);
+    assert.deepEqual(batches[i]!.slice(0, waiting.length), waiting);
+  }
+  assert.equal(await sheetDigest(after, pairs), await sheetDigest(sheet));
+  const stopped = supper("stopped");
+  await assert.rejects(stopped.copy(), /incomplete rows/);
+  assert.equal(stopped.writes.length, 1);
+});
 
 it("plans 40,000 eight-column rows without requiring a CSV retry report", () => {
   supper("normal");
