@@ -79,7 +79,9 @@ it("keeps keyboard focus and the exact split through A/B, zoom and layout switch
   expect(divider().getAttribute("aria-valuetext")).toBe("60% B, 40% A");
   const split = screen.getByRole("radio", { name: "Split" });
   fireEvent.keyDown(split, { key: "ArrowRight" });
-  expect(screen.getByRole("radio", { name: "Side by side" }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("radio", { name: "Side by side" }).getAttribute("aria-checked")).toBe(
+    "true",
+  );
   expect(screen.getByAltText(first)).toBe(original);
   fireEvent.click(split);
   expect(divider().getAttribute("aria-valuenow")).toBe("60");
@@ -126,7 +128,9 @@ it("can recover the handle from an edge and stops sweeping on lost capture", () 
 it("isolates a failed read, retries only it, and drops stale images and listeners on a home switch", () => {
   const { save, listeners, switchHome } = comparison();
   const original = load(first);
-  expect(original.getAttribute("src")).toMatch(/^dohc-file:\/\/home\/Day\/Light%20%231.png\?objectId=id%26a&read=/);
+  expect(original.getAttribute("src")).toMatch(
+    /^dohc-file:\/\/home\/Day\/Light%20%231.png\?objectId=id%26a&read=/,
+  );
   const failed = screen.getByAltText(second);
   fireEvent.error(failed);
   expect(screen.getByRole("alert").textContent).toContain(second);

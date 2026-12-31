@@ -104,7 +104,15 @@ type Drag = {
   panned?: boolean;
 };
 
-function Compare({ workspaceId, pair, close }: { workspaceId: string; pair: Pair; close: () => void }) {
+function Compare({
+  workspaceId,
+  pair,
+  close,
+}: {
+  workspaceId: string;
+  pair: Pair;
+  close: () => void;
+}) {
   const a = usePicture(workspaceId, pair[0], "A");
   const b = usePicture(workspaceId, pair[1], "B");
   const [flipped, setFlipped] = useState(false);
@@ -161,7 +169,8 @@ function Compare({ workspaceId, pair, close }: { workspaceId: string; pair: Pair
     event.stopPropagation();
     if (!ready || drag.current || !event.deltaY) return;
     const { local, index } = locate(point(event));
-    const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? pane.height : 1);
+    const delta =
+      event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? pane.height : 1);
     const factor = Math.exp(-clamp(delta * (event.ctrlKey ? 0.01 : 0.003), -0.7, 0.7));
     setView((before) =>
       zoomAt(before, factor, pane, imageBounds(pictures[index].size!, pane, before), local),
@@ -196,7 +205,7 @@ function Compare({ workspaceId, pair, close }: { workspaceId: string; pair: Pair
     if (sweep) {
       const offset = handle ? start.x - handleX : 0;
       drag.current.dividerOffset = offset;
-      if (!handle) setCut(clamp(start.x / size.width * 100, 0, 100));
+      if (!handle) setCut(clamp((start.x / size.width) * 100, 0, 100));
     }
   }
 
@@ -207,7 +216,7 @@ function Compare({ workspaceId, pair, close }: { workspaceId: string; pair: Pair
     if (active) {
       if (active.id !== event.pointerId) return;
       if (active.dividerOffset !== undefined) {
-        setCut(clamp((at.x - active.dividerOffset) / size.width * 100, 0, 100));
+        setCut(clamp(((at.x - active.dividerOffset) / size.width) * 100, 0, 100));
       } else {
         const delta = { x: at.x - active.start.x, y: at.y - active.start.y };
         if (!active.panned && Math.hypot(delta.x, delta.y) < 3) return;
@@ -231,7 +240,7 @@ function Compare({ workspaceId, pair, close }: { workspaceId: string; pair: Pair
     if (active?.id !== event.pointerId) return;
     // A single tap can move the divider even when dragging the picture pans it.
     if (split && !active.panned && active.dividerOffset === undefined) {
-      setCut(clamp(active.start.x / size.width * 100, 0, 100));
+      setCut(clamp((active.start.x / size.width) * 100, 0, 100));
     }
     drag.current = null;
   }
@@ -247,7 +256,15 @@ function Compare({ workspaceId, pair, close }: { workspaceId: string; pair: Pair
     setSolo(solo === letter ? null : letter);
   }
   function key(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.defaultPrevented || isComposingKey(event) || !ready || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (
+      event.defaultPrevented ||
+      isComposingKey(event) ||
+      !ready ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey
+    )
+      return;
     const k = event.key.toLowerCase();
     if (k === "a" || k === "b") {
       if (!event.repeat) isolate(k === "a" ? "A" : "B");
@@ -264,10 +281,12 @@ function Compare({ workspaceId, pair, close }: { workspaceId: string; pair: Pair
       else return;
     } else if (view.zoom > 1 && k.startsWith("arrow")) {
       const frame = frames[solo === pictures[1].letter ? 1 : 0];
-      setView(panBy(view, pane, frame, {
-        x: k === "arrowleft" ? 48 : k === "arrowright" ? -48 : 0,
-        y: k === "arrowup" ? 48 : k === "arrowdown" ? -48 : 0,
-      }));
+      setView(
+        panBy(view, pane, frame, {
+          x: k === "arrowleft" ? 48 : k === "arrowright" ? -48 : 0,
+          y: k === "arrowup" ? 48 : k === "arrowdown" ? -48 : 0,
+        }),
+      );
     } else return;
     event.preventDefault();
     event.stopPropagation();
@@ -289,7 +308,11 @@ function Compare({ workspaceId, pair, close }: { workspaceId: string; pair: Pair
         <kbd>{p.letter}</kbd>
         <span className="min-w-0">
           <MiddleCutName name={name} />
-          {p.size && <small>{p.size.width} × {p.size.height}</small>}
+          {p.size && (
+            <small>
+              {p.size.width} × {p.size.height}
+            </small>
+          )}
         </span>
       </button>
     );
@@ -310,8 +333,16 @@ function Compare({ workspaceId, pair, close }: { workspaceId: string; pair: Pair
     >
       <header>
         {label(pictures[0])}
-        <IconButton className="size-8" aria-label="Swap sides" title="Swap sides" disabled={!ready}
-          onClick={() => { setSolo(null); setFlipped(!flipped); }}>
+        <IconButton
+          className="size-8"
+          aria-label="Swap sides"
+          title="Swap sides"
+          disabled={!ready}
+          onClick={() => {
+            setSolo(null);
+            setFlipped(!flipped);
+          }}
+        >
           <ArrowLeftRight size={16} aria-hidden />
         </IconButton>
         {label(pictures[1])}
@@ -320,7 +351,11 @@ function Compare({ workspaceId, pair, close }: { workspaceId: string; pair: Pair
         </IconButton>
       </header>
       <span className="sr-only" aria-live="polite">
-        {solo ? `Showing only ${solo}` : mode === "difference" ? "Showing differences" : `${pictures[0].letter} on the left, ${pictures[1].letter} on the right`}
+        {solo
+          ? `Showing only ${solo}`
+          : mode === "difference"
+            ? "Showing differences"
+            : `${pictures[0].letter} on the left, ${pictures[1].letter} on the right`}
       </span>
       <div
         className="ic-stage focus-visible:-outline-offset-2"
@@ -346,7 +381,10 @@ function Compare({ workspaceId, pair, close }: { workspaceId: string; pair: Pair
             <div
               key={p.letter}
               className="ic-layer"
-              style={{ clipPath, visibility: ready && (!solo || solo === p.letter) ? "visible" : "hidden" }}
+              style={{
+                clipPath,
+                visibility: ready && (!solo || solo === p.letter) ? "visible" : "hidden",
+              }}
             >
               <img
                 key={p.src}
@@ -356,7 +394,11 @@ function Compare({ workspaceId, pair, close }: { workspaceId: string; pair: Pair
                 src={p.src}
                 style={{ width, height, transform: `translate(${x}px, ${y}px)` }}
                 onLoad={({ currentTarget: img }) =>
-                  p.finish(img.naturalWidth && img.naturalHeight ? { width: img.naturalWidth, height: img.naturalHeight } : undefined)
+                  p.finish(
+                    img.naturalWidth && img.naturalHeight
+                      ? { width: img.naturalWidth, height: img.naturalHeight }
+                      : undefined,
+                  )
                 }
                 onError={() => p.finish()}
               />
@@ -368,12 +410,18 @@ function Compare({ workspaceId, pair, close }: { workspaceId: string; pair: Pair
             {failed.length ? (
               <>
                 <p role="alert">Couldn’t load {failed.map((p) => p.path).join(" and ")}.</p>
-                <SecondaryButton onClick={() => {
-                  stage.current?.focus();
-                  failed.forEach((p) => p.retry());
-                }}>Try again</SecondaryButton>
+                <SecondaryButton
+                  onClick={() => {
+                    stage.current?.focus();
+                    failed.forEach((p) => p.retry());
+                  }}
+                >
+                  Try again
+                </SecondaryButton>
               </>
-            ) : <p role="status">Opening images…</p>}
+            ) : (
+              <p role="status">Opening images…</p>
+            )}
           </div>
         ) : split ? (
           <div
@@ -389,7 +437,9 @@ function Compare({ workspaceId, pair, close }: { workspaceId: string; pair: Pair
             aria-valuetext={`${percent}% ${pictures[0].letter}, ${100 - percent}% ${pictures[1].letter}`}
             style={{ left: cut + "%" }}
           >
-            <span style={{ left: nudge }}><ChevronsLeftRight size={20} aria-hidden /></span>
+            <span style={{ left: nudge }}>
+              <ChevronsLeftRight size={20} aria-hidden />
+            </span>
           </div>
         ) : beside ? (
           <div ref={marker} className="ic-match" aria-hidden hidden />
@@ -401,24 +451,57 @@ function Compare({ workspaceId, pair, close }: { workspaceId: string; pair: Pair
           options={views}
           value={mode}
           disabled={!ready}
-          onChange={(value) => { setSolo(null); setMode(value); }}
+          onChange={(value) => {
+            setSolo(null);
+            setMode(value);
+          }}
         />
         <p id={help}>
-          {solo ? `Press ${solo} again to return` : split ? (
-            view.zoom > 1 ? "Drag the line to compare · Drag either image to pan" : "Drag to compare · Scroll to zoom · A or B to see one"
-          ) : beside ? (
-            view.zoom > 1 ? "Drag to pan both · Press 0 to fit" : "Point to match details · Scroll to zoom"
-          ) : "Matching colors appear black at this zoom"}
-          <span className="sr-only">Use A or B to toggle a single image. Plus and minus zoom both. Zero fits both. Arrows move the split. Shift and arrows pan when zoomed.</span>
+          {solo
+            ? `Press ${solo} again to return`
+            : split
+              ? view.zoom > 1
+                ? "Drag the line to compare · Drag either image to pan"
+                : "Drag to compare · Scroll to zoom · A or B to see one"
+              : beside
+                ? view.zoom > 1
+                  ? "Drag to pan both · Press 0 to fit"
+                  : "Point to match details · Scroll to zoom"
+                : "Matching colors appear black at this zoom"}
+          <span className="sr-only">
+            Use A or B to toggle a single image. Plus and minus zoom both. Zero fits both. Arrows
+            move the split. Shift and arrows pan when zoomed.
+          </span>
         </p>
         <div role="group" aria-label="Image zoom" className="flex items-center">
-          <IconButton className="size-8" aria-label="Zoom out" title="Zoom out (−)" aria-disabled={!ready || view.zoom === 1} onClick={() => ready && zoom(0.5)}>
+          <IconButton
+            className="size-8"
+            aria-label="Zoom out"
+            title="Zoom out (−)"
+            aria-disabled={!ready || view.zoom === 1}
+            onClick={() => ready && zoom(0.5)}
+          >
             <Minus size={15} aria-hidden />
           </IconButton>
-          <GhostButton className="justify-center tabular-nums" size="toolbar" aria-label="Fit both images" title="Fit both images (0)" aria-disabled={!ready || view.zoom === 1} onClick={() => ready && setView(fit)}>
-            <span aria-live="polite">{view.zoom === 1 ? "Fit" : `${Number(view.zoom.toFixed(2))}×`}</span>
+          <GhostButton
+            className="justify-center tabular-nums"
+            size="toolbar"
+            aria-label="Fit both images"
+            title="Fit both images (0)"
+            aria-disabled={!ready || view.zoom === 1}
+            onClick={() => ready && setView(fit)}
+          >
+            <span aria-live="polite">
+              {view.zoom === 1 ? "Fit" : `${Number(view.zoom.toFixed(2))}×`}
+            </span>
           </GhostButton>
-          <IconButton className="size-8" aria-label="Zoom in" title="Zoom in (+)" aria-disabled={!ready || view.zoom === maxZoom} onClick={() => ready && zoom(2)}>
+          <IconButton
+            className="size-8"
+            aria-label="Zoom in"
+            title="Zoom in (+)"
+            aria-disabled={!ready || view.zoom === maxZoom}
+            onClick={() => ready && zoom(2)}
+          >
             <Plus size={15} aria-hidden />
           </IconButton>
         </div>

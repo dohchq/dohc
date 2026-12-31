@@ -72,7 +72,8 @@ test("Compare images on a canvas keeps the same detail in both exports and leave
     await expect(compare).toBeVisible();
     await expect(page.locator(".cv-saving")).toBeEmpty();
     const id = (await page.locator("[data-current-canvas]").getAttribute("data-current-canvas"))!;
-    const cards = async () => Layout.parse(JSON.parse(await readFile(join(workspace.rootPath, marker(id)), "utf8"))).cards;
+    const cards = async () =>
+      Layout.parse(JSON.parse(await readFile(join(workspace.rootPath, marker(id)), "utf8"))).cards;
     const before = await cards();
     await compare.click();
     const dialog = page.getByRole("dialog", { name: "Compare images" });
@@ -103,10 +104,13 @@ test("Compare images on a canvas keeps the same detail in both exports and leave
     expect(Math.max(...difference.left)).toBeGreaterThan(80);
 
     await dialog.getByRole("radio", { name: "Side by side" }).click();
-    const bounds = () => dialog.getByRole("img").evaluateAll((images) => images.map((img) => {
-      const { x, width } = img.getBoundingClientRect();
-      return { x, width };
-    }));
+    const bounds = () =>
+      dialog.getByRole("img").evaluateAll((images) =>
+        images.map((img) => {
+          const { x, width } = img.getBoundingClientRect();
+          return { x, width };
+        }),
+      );
     const fitted = await bounds();
     expect(fitted[0].width).toBeCloseTo(fitted[1].width, 1);
     await page.mouse.move(box.x + box.width / 4, middle);
@@ -130,7 +134,8 @@ test("Compare images on a canvas keeps the same detail in both exports and leave
     await expect(compare).toBeFocused();
     await expect(page.locator("[data-current-canvas] [data-cv-selected]")).toHaveCount(2);
     expect(await cards()).toEqual(before);
-    for (const file of files) expect(await readFile(join(workspace.rootPath, file.path), "utf8")).toBe(file.contents);
+    for (const file of files)
+      expect(await readFile(join(workspace.rootPath, file.path), "utf8")).toBe(file.contents);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
