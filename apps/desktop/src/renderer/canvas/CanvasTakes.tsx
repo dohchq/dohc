@@ -1,5 +1,16 @@
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import { ArrowDown, ArrowUp, Check, Columns2, CopyPlus, Eye, Link2, Plus, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  CodeXml,
+  Columns2,
+  CopyPlus,
+  Eye,
+  Link2,
+  Plus,
+  X,
+} from "lucide-react";
 import {
   useEffect,
   useLayoutEffect,
@@ -19,7 +30,8 @@ import { dialogPanel, Overlay } from "../Overlay";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { canTakeNotes, type TakeNote } from "./canvasTakesModel";
-import { compareNotes, composeNote, type Passage, type PickSide } from "./canvasTakeDiff";
+import { compareNotes, composeNote, type PickSide } from "./canvasTakeDiff";
+import { compareProse, Marked, readProse } from "./CanvasTakeProse";
 import { checkTakeLinks } from "./canvasTakeLinks";
 import {
   NoteUnavailable,
@@ -246,24 +258,6 @@ function LinkNotice({ snapshots }: { snapshots: Snapshot[] }) {
   );
 }
 
-function Marked({ text, marks }: Passage) {
-  if (!text) return <em>Nothing here</em>;
-  if (!text.trim()) return <em>Blank space</em>;
-  if (!marks?.length) return text;
-  let start = 0;
-  const pieces: ReactNode[] = [];
-  for (const [from, to] of marks) {
-    pieces.push(text.slice(start, from), <mark key={from}>{text.slice(from, to)}</mark>);
-    start = to;
-  }
-  return (
-    <>
-      {pieces}
-      {text.slice(start)}
-    </>
-  );
-}
-
 function endings(text: string) {
   const kind = text.includes("\r\n") ? "CRLF" : text.includes("\r") ? "CR" : "LF";
   return /[\r\n]$/.test(text) ? kind + " · Final line break" : kind + " · No final line break";
@@ -297,10 +291,14 @@ function Compare({
   const [choices, setChoices] = useState<PickSide[]>(() => Array(changes).fill("A"));
   const [at, setAt] = useState(0);
   const [preview, setPreview] = useState(false);
+  const [source, setSource] = useState(false);
+  const prose = useMemo(() => compareProse(parts), [parts]);
   const revisit = useRef<"A" | "B" | undefined>(undefined);
   const list = useRef<HTMLDivElement>(null);
   const mix = useMemo(() => composeNote(parts, choices), [parts, choices]);
   const { text, pieces } = mix;
+  const previewProse = useMemo(() => (preview ? readProse(pieces) : null), [preview, pieces]);
+  const hasProse = (previewProse ?? prose).size > 0;
   const checkLinks = useMemo(
     () => changes > 0 && checkTakeLinks(snapshots, mix),
     [changes, snapshots, mix],
@@ -328,7 +326,7 @@ function Compare({
     if (preview) return;
     jump(at, revisit.current);
     revisit.current = undefined;
-  }, [preview]);
+  }, [preview, source]);
 
   function choose(index: number, side: PickSide) {
     setAt(index);
@@ -355,6 +353,17 @@ function Compare({
       <header>
         <Columns2 size={18} aria-hidden />
         <h2>Compare notes</h2>
+        {hasProse && (
+          <button
+            className="cv-btn cv-take-source"
+            aria-label="Show Markdown source"
+            title="Show Markdown source"
+            aria-pressed={source}
+            onClick={() => setSource(!source)}
+          >
+            <CodeXml size={15} /> <span>Source</span>
+          </button>
+        )}
         {changes > 0 && !preview && (
           <div className="cv-take-nav" role="group" aria-label="Changes">
             <span aria-live="polite">
@@ -383,13 +392,15 @@ function Compare({
         )}
         {closeButton}
       </header>
-      <div className="cv-take-stage">
+      <div className="cv-take-stage" data-prose={hasProse && !source}>
         {preview ? (
           <div className="cv-take-preview" role="region" aria-label="New note preview" tabIndex={0}>
             <h3>{name}</h3>
             <div>
-              {pieces.map(({ text, origin }, index) =>
-                origin ? (
+              {pieces.map((piece, index) => {
+                const { text, origin } = piece;
+                const content = source ? text : (previewProse?.get(piece)?.content ?? text);
+                return origin ? (
                   <span className="cv-take-origin" key={index} data-side={origin.side}>
                     <button
                       data-side={origin.side}
@@ -405,13 +416,13 @@ function Compare({
                         setPreview(false);
                       }}
                     />
-                    {text}
+                    {content}
                   </span>
                 ) : (
-                  text
-                ),
-              )}
-              {!text && <em>Empty note</em>}
+                  <span key={index}>{content}</span>
+                );
+              })}
+              {!text && <em className="cv-take-empty">Empty note</em>}
             </div>
           </div>
         ) : (
@@ -459,9 +470,11 @@ function Compare({
                 if (n === null)
                   return (
                     <div className="cv-take-common" key={index}>
-                      <div dir="auto">{part.A.text}</div>
+                      <div dir="auto">
+                        {source ? part.A.text : (prose.get(part.A)?.content ?? part.A.text)}
+                      </div>
                       <div aria-hidden dir="auto">
-                        {part.B.text}
+                        {source ? part.B.text : (prose.get(part.B)?.content ?? part.B.text)}
                       </div>
                     </div>
                   );
@@ -495,7 +508,9 @@ function Compare({
                         <span id={"cv-take-" + side + n} dir="auto">
                           {part.kind === "endings" && <small>{endings(part[side].text)}</small>}
                           {part.kind === "properties" && <small>Properties</small>}
-                          <Marked {...part[side]} />
+                          {(!source && prose.get(part[side])?.content) || (
+                            <Marked {...part[side]} />
+                          )}
                         </span>
                       </button>
                     ))}

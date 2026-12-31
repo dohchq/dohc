@@ -289,6 +289,35 @@ it("keeps the chosen properties together, previews mixed passages and writes exa
   });
 });
 
+it("reads a letter as prose, exposes formatting-only changes and saves the original spelling", async () => {
+  const first = "# Jun\r\n\r\nMeet me **at noon**.\r\n\r\n*Come soon*\r\n";
+  const second = first.replace("noon", "dawn").replace("*Come soon*", "_Come soon_");
+  const inert = '\r\n<img src="https://example.org/remote">\r\n\r\n~~~\r\n# Sample\r\n~~~\r\n';
+  const { show, ctx, createWorkspaceFile } = setup([a, b], [first + inert, second + inert]);
+  const { container } = show();
+  await screen.findByRole("button", { name: "Use B for change 1" });
+  const pages = screen.getByRole("region", { name: "Note passages" });
+  expect(pages.textContent).not.toContain("# Jun");
+  expect(pages.textContent).toContain("# Sample");
+  expect(button("Use B for change 1").querySelector("strong")?.textContent).toBe("at dawn");
+  expect(button("Use B for change 2").textContent).toContain("_Come soon_");
+  fireEvent.click(button("Use B for change 1"));
+  fireEvent.click(button("Show Markdown source"));
+  expect(pages.textContent).toContain("# Jun");
+  expect(button("Use B for change 1").textContent).toContain("**at dawn**");
+  fireEvent.click(button("Show Markdown source"));
+  fireEvent.click(button("Preview"));
+  expect(container.querySelector("img, a, iframe")).toBeNull();
+  const preview = screen.getByRole("region", { name: "New note preview" });
+  expect(preview.querySelector("strong")?.textContent).toBe("at dawn");
+  expect(preview.querySelector("em")?.textContent).toBe("Come soon");
+  fireEvent.click(button("Create new note"));
+  await waitFor(() => expect(ctx.open).toHaveBeenCalledOnce());
+  expect(createWorkspaceFile).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ initialText: first.replace("noon", "dawn") + inert }),
+  );
+});
+
 it("retains every line of long notes beyond the diff display and the source's exact line endings", () => {
   const prefix = "Same line\n".repeat(900);
   const left = prefix + "A\n".repeat(1500) + "Same tail";

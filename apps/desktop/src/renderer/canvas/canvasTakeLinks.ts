@@ -4,14 +4,17 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { workspaceLinkTarget } from "../linkActivation";
 import type { composeNote } from "./canvasTakeDiff";
-import type { Snapshot } from "./canvasTakeNotes";
 
-const markdown = unified().use(remarkParse).freeze();
+export const takeMarkdown = unified().use(remarkParse).freeze();
+export const maxTakeParseLength = 50_000;
 const possibleLink = /\]\(|\]:|\[\[|<(?:a|img)\s/i;
 
 // Keep destinations exactly as written. Parse the assembled note, since a
 // definition or a code fence can come from a different choice than its use.
-export function checkTakeLinks(snapshots: Snapshot[], mix?: ReturnType<typeof composeNote>) {
+export function checkTakeLinks(
+  snapshots: readonly { moved: boolean; text: string }[],
+  mix?: ReturnType<typeof composeNote>,
+) {
   const text = mix?.text ?? snapshots[0]!.text;
   if (!snapshots.some((note) => note.moved) || !possibleLink.test(text)) return false;
 
@@ -29,7 +32,7 @@ export function checkTakeLinks(snapshots: Snapshot[], mix?: ReturnType<typeof co
 
   // Avoid building a large syntax tree on the UI thread. If uncertain,
   // show the caution and leave the Markdown alone.
-  if (text.length > 50_000) return true;
+  if (text.length > maxTakeParseLength) return true;
   try {
     const header = leadingFrontmatter(text)?.text.length ?? 0;
     let range = 0;
@@ -47,7 +50,7 @@ export function checkTakeLinks(snapshots: Snapshot[], mix?: ReturnType<typeof co
       if (node.type === "html" && possibleLink.test(node.value)) return true;
       return "children" in node && node.children.some(visit);
     }
-    return visit(markdown.parse(text.slice(header)));
+    return visit(takeMarkdown.parse(text.slice(header)));
   } catch {
     return true;
   }

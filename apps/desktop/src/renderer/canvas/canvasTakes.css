@@ -34,6 +34,8 @@
   box-shadow:0 22px 80px -12px light-dark(#342a1842,#000a);
   & > header, & > footer {flex:none;margin:0;padding:12px 18px;gap:10px}
   & > header h2 {margin-right:auto}
+  & .cv-take-source {min-height:30px;font-size:12px}
+  & .cv-take-source[aria-pressed=true] {background:var(--cv-ink);color:var(--cv-card)}
   & > footer {
     border-top:1px solid var(--cv-line);padding-block:14px;flex-wrap:wrap;
     & > div {flex:1 1 210px;min-width:0}
@@ -92,7 +94,19 @@
   font-size:15px;line-height:1.62;tab-size:3;
   white-space:pre-wrap;overflow-wrap:anywhere;
   &:focus-visible {outline:2px solid var(--cv-accent)}
-  & em {font-size:13px;color:var(--cv-muted)}
+  & .cv-take-empty {font-size:13px;color:var(--cv-muted)}
+}
+.cv-take-stage[data-prose=true] {
+  & .cv-take-common, & .cv-take-change > button:not(.cv-take-both), & .cv-take-preview > div {
+    font:clamp(16px,1.55vw,18px)/1.55 var(--font-serif,Georgia,serif);
+    text-rendering:optimizeLegibility;
+  }
+  & .cv-take-heading {
+    font-size:1.18em;line-height:1.2;letter-spacing:-.025em;font-weight:650;
+    &[data-depth="1"] {font-size:1.8em;letter-spacing:-.04em}
+    &[data-depth="2"] {font-size:1.42em}
+  }
+  & .cv-take-change small, & .cv-take-origin button {font-family:var(--font-sans)}
 }
 .cv-take-pages {
   --edge:calc(50% - var(--gutter)/2);
@@ -172,6 +186,8 @@
     --gutter:22px;--margin:8px;
     & > header, & > footer {padding:9px 12px;gap:5px}
     & > header > svg {display:none}
+    & .cv-take-source {padding:0 7px}
+    & .cv-take-source span {display:none}
     & > footer > div {flex-basis:100%}
     & > footer .cv-primary {flex:auto}
     & .cv-take-columns > div {flex-wrap:wrap;gap:6px;padding:8px}
