@@ -1,0 +1,108 @@
+import { markdownVerdict } from "@dohc/ydoc-projection/lossy-markdown";
+import { expect, it } from "vitest";
+import { nextNote } from "./nextNote";
+
+it("keeps the outline and only the branches needed to find unfinished work", () => {
+  const next = nextNote(`Market
+======
+
+Sold out by noon.
+
+## Bake
+- Bread
+  - [x] Mix dough
+  - [ ] Shape rolls
+    - [ ] Dust trays
+    - [X] Oil pans
+  - [x] Pack bread
+    - [ ] Bring bags
+  - [X]
+    - [ ] Bring labels
+- Cakes
+  - [x] Slice
+- [ ] Feed starter
+Last week's decision.
+
+## Pack
+* [X] Count coins
+- Old decision
+  ### Receipts
+
+## Stall
++ [ ] Bring change`);
+  expect(next).toBe(`# Market
+
+## Bake
+
+- Bread
+  - [ ] Shape rolls
+    - [ ] Dust trays
+  - [ ] Bring bags
+  - [ ] Bring labels
+- [ ] Feed starter
+
+## Pack
+
+### Receipts
+
+## Stall
+
+- [ ] Bring change
+`);
+  expect(markdownVerdict(next)).toBe("clear");
+  expect(nextNote(next)).toBe(next);
+  expect(nextNote("- [x]  \n  - [ ] Keep\n- [ ] Bake\n  ## Tray")).toBe(
+    "- [ ] Keep\n- [ ] Bake\n  ## Tray\n",
+  );
+});
+
+it("skips properties, hidden comments and examples even when nested in the checklist", () => {
+  const note = [
+    "---",
+    "notes: |",
+    "  # Private",
+    "  - [ ] Property",
+    "---",
+    "# Prep <!-- old date -->",
+    "<!--",
+    "- [ ] Hidden",
+    "# Hidden",
+    "-->",
+    "",
+    "    - [ ] Indented code",
+    "~~~~md",
+    "~~~",
+    "# Example",
+    "- [ ] Example",
+    "~~~~",
+    "- [ ] Wash <!-- sink --> trays",
+    "  ```md",
+    "  - [ ] In a fence",
+    "  ```",
+    "- [ ] Weigh flour <!-- last week",
+    "  - [ ] Don't repeat",
+    "  -->",
+    "- [ ] Restock",
+  ];
+  expect(nextNote(note.join("\r\n"))).toBe(
+    "# Prep\n\n- [ ] Wash trays\n- [ ] Weigh flour\n- [ ] Restock\n",
+  );
+  expect(nextNote("Plain notes\n\n- [x] Done\n- [ ] <!-- hidden -->")).toBe("");
+});
+
+it("writes readable labels and inert literal examples that survive another round", () => {
+  const next = nextNote(
+    "# [Bake](../recipe.md)\n" +
+      "- [ ] Compare ![round loaf](photos/loaf.png) with **[diagram][plan]**\n" +
+      "- [ ] Check ~~rice~~ [[Stock.md|flour]] and `[x] *two*` &amp; \\#3\n" +
+      "- [ ] Compare ![[photos/loaf.png]] and \\[\\[sample\\]\\]\n\n" +
+      "[plan]: ../drawing.pdf\n",
+  );
+  expect(next).toBe(
+    "# Bake\n\n- [ ] Compare round loaf with diagram\n" +
+      "- [ ] Check flour and \\[x\\] \\*two\\* \\& \\#3\n" +
+      "- [ ] Compare loaf and \\[\\[sample\\]\\]\n",
+  );
+  expect(markdownVerdict(next)).toBe("clear");
+  expect(nextNote(next)).toBe(next);
+});
