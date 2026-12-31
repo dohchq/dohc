@@ -11,6 +11,8 @@ import { fileSets, pickedSets, toggleFiles, type FileSets } from "./fileSets";
 import type { CanvasContext } from "./types";
 import "./startWithFiles.css";
 
+type FilePick = { paths: string[]; evidence?: FileSets };
+
 // A shortcut to the work a person can read on a canvas. Browse files still
 // covers app sources, settings, received mounts and everything else.
 export function ordinaryFile(path: string) {
@@ -50,8 +52,9 @@ export function StartWithFiles({
   start(paths: string[], sets?: FileSets): void;
 }) {
   const [filter, setFilter] = useState("");
-  const [picked, setPicked] = useState<string[]>([]);
-  const [before, setBefore] = useState<string[]>();
+  const [pick, setPick] = useState<FilePick>({ paths: [] });
+  const [before, setBefore] = useState<FilePick>();
+  const picked = pick.paths;
   const [grouped, setGrouped] = useState(false);
   const [shown, setShown] = useState(50);
   const paths = useMemo(
@@ -76,9 +79,13 @@ export function StartWithFiles({
   );
   const chosen = new Set(picked);
   const missing = picked.some((path) => !paths.has(path));
-  const toggle = (path: string) => {
-    setBefore(undefined);
-    setPicked(toggleFiles(picked, [path]));
+  const toggle = (group: string[], offered?: FileSets) => {
+    setBefore(offered ? pick : undefined);
+    const paths = toggleFiles(picked, group);
+    // The result that explained the gap belongs to the pick. A different query
+    // (or switching to Files) can show a complete set or no sets at all.
+    const evidence = offered?.gaps ? offered : pick.evidence;
+    setPick({ paths, evidence: paths.length ? evidence : undefined });
   };
   return (
     <section className="cv-start-files">
@@ -112,14 +119,11 @@ export function StartWithFiles({
           key={needle}
           sets={sets}
           chosen={chosen}
-          toggle={(paths) => {
-            setBefore(picked);
-            setPicked(toggleFiles(picked, paths));
-          }}
+          toggle={(paths) => toggle(paths, sets)}
           undo={
             before
               ? () => {
-                  setPicked(before);
+                  setPick(before);
                   setBefore(undefined);
                 }
               : undefined
@@ -135,7 +139,7 @@ export function StartWithFiles({
               aria-pressed={chosen.has(path)}
               aria-label={path}
               title={path}
-              onClick={() => toggle(path)}
+              onClick={() => toggle([path])}
             >
               <CanvasFileIcon path={path} />
               <span>
@@ -161,7 +165,7 @@ export function StartWithFiles({
               className="cv-btn"
               aria-label={"Remove " + path}
               title={path}
-              onClick={() => toggle(path)}
+              onClick={() => toggle([path])}
             >
               <span>
                 {paths.get(path)?.parent && paths.get(path)?.parent + " / "}
@@ -179,7 +183,8 @@ export function StartWithFiles({
         className="cv-primary"
         disabled={!picked.length || missing}
         onClick={() => {
-          const selection = grouped && sets?.gaps ? pickedSets(sets, picked) : undefined;
+          const selection =
+            offerSets && pick.evidence ? pickedSets(pick.evidence, picked) : undefined;
           start(picked, selection?.gaps ? selection : undefined);
         }}
       >

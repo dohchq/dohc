@@ -168,7 +168,7 @@ import { useSparks } from "./widgetSpark";
 import type { AgentLights } from "./agentLights";
 import { createAgentWatch } from "./agentWatch";
 import { CanvasFileIcon } from "./CanvasArtwork";
-import { CanvasFileSets } from "./CanvasFileSets";
+import { CanvasFileSets, type FileSetView } from "./CanvasFileSets";
 import { applyLineUp, type FileSets } from "./fileSets";
 import { StartWithFiles, startingFile } from "./StartWithFiles";
 import { fileDetails, insideFolders } from "./fileScope";
@@ -940,12 +940,17 @@ function Desk({
     records.find((r) => r.layout.id === prefs.current) ??
     records.find((r) => !settledSet.has(r.layout.id));
   const id = current?.layout.id;
-  // A filtered pick can carry the only evidence for a gap. Keep it out of the
-  // layout, the pending creation record and other canvases or versions.
-  const [filePick, setFilePick] = useState<{ canvas: string; epoch: number; sets: FileSets }>();
-  function rememberPick(canvas: string, sets?: FileSets) {
-    setFilePick(sets && { canvas, epoch: runtime.versionEpoch, sets });
-  }
+  // Older tabs unmount. Keep their picks, arrangements and reading position in
+  // this desk session only, outside the layout and pending creation record.
+  const [fileViews, setFileViews] = useState(
+    () => new Map<string, { epoch: number; view: FileSetView }>(),
+  );
+  const rememberFileView = useCallback(
+    (canvas: string, view: FileSetView) => {
+      setFileViews((all) => new Map(all).set(canvas, { epoch: runtime.versionEpoch, view }));
+    },
+    [runtime.versionEpoch],
+  );
   const lookingAtSettled = !!id && settledSet.has(id);
   const t3 = useWorkspaceQuery(session, {
     key: "t3-code-available",
@@ -2474,7 +2479,7 @@ function Desk({
       creatingPlan.current = null;
       setPending(undefined);
       insert(result);
-      if (paths) rememberPick(plan.id, sets);
+      if (paths) rememberFileView(plan.id, { picked: sets });
       copyAppearance(creation);
       if (creation.remaining) {
         const count = creation.remaining;
@@ -3903,6 +3908,7 @@ function Desk({
       <PendingSendNotices />
       {visited.map((record) => {
         const canvas = record.layout.id;
+        const fileView = fileViews.get(canvas);
         const visible = canvas === id;
         const warmHere = visible || warmCanvases.includes(canvas) || unsavedInk.includes(canvas);
         const inkHere = filePaths.has(inkPath(canvasFolder(canvas)));
@@ -3943,11 +3949,8 @@ function Desk({
             pendingPlanMatches={pendingPlan?.id === canvas}
             canCreate={visible && !creating && !pendingPlan}
             offerFiles={visible && starterFiles.length > 0}
-            pickedSets={
-              filePick?.canvas === canvas && filePick.epoch === runtime.versionEpoch
-                ? filePick.sets
-                : undefined
-            }
+            fileView={fileView?.epoch === runtime.versionEpoch ? fileView.view : undefined}
+            rememberFileView={rememberFileView}
             deletedFolders={deletedFolders}
             focusRoomHere={visible && focusRoom === canvas}
             roomFocusHere={visible && roomFocus?.canvasId === canvas ? roomFocus : null}
@@ -4231,7 +4234,7 @@ function Desk({
                 start={(paths, sets) => {
                   close();
                   if (ctx && id) {
-                    rememberPick(id, sets);
+                    rememberFileView(id, { picked: sets });
                     ctx.open(paths.map((path) => ({ kind: "file", path })));
                   } else void create({ paths, sets });
                 }}
@@ -4889,7 +4892,8 @@ type CanvasLayerProps = {
   pendingPlanMatches: boolean;
   canCreate: boolean;
   offerFiles: boolean;
-  pickedSets?: FileSets;
+  fileView?: FileSetView;
+  rememberFileView: (canvas: string, view: FileSetView) => void;
   deletedFolders: ReadonlySet<string>;
   focusRoomHere: boolean;
   roomFocusHere: { canvasId: string; threadId?: string; messageId?: string } | null;
@@ -4950,7 +4954,8 @@ const CanvasLayer = memo(function CanvasLayer({
   pendingPlanMatches,
   canCreate,
   offerFiles,
-  pickedSets,
+  fileView,
+  rememberFileView,
   deletedFolders,
   focusRoomHere,
   roomFocusHere,
@@ -5938,7 +5943,8 @@ const CanvasLayer = memo(function CanvasLayer({
               lookupError ||
               cards.some((card) => lookupUnread?.has(card.reference))
             }
-            picked={pickedSets}
+            view={fileView}
+            remember={(view) => rememberFileView(canvas, view)}
             layout={record.layout}
             root={root}
             sources={resolved}
@@ -5948,17 +5954,18 @@ const CanvasLayer = memo(function CanvasLayer({
             deletedFolders={deletedFolders}
             arrange={(plan) => {
               const stage = stageRef.current;
-              if (!stage || stage.moving()) return;
+              if (!stage || stage.moving()) return false;
               const d = deskRef.current;
               const { changed, step } = flushSync(() =>
                 d.change(canvas, (now) => applyLineUp(now, record.layout, plan), {
                   view: d.position.current,
                 }),
               );
-              if (!changed) return;
+              if (!changed) return false;
               stageRef.current?.fit();
               stageRef.current?.focusStage();
               d.announce("Lined up the widgets. Files stayed in their folders.", canvas, step);
+              return true;
             }}
           />
         )}

@@ -173,15 +173,106 @@ export function toggleFiles(picked: string[], group: string[]) {
 
 type SetWidget = { id: string; path: string; bounds: Bounds };
 
+export type LineUp = FileSets & {
+  places: Map<string, Bounds>;
+  frames: Bounds[];
+  byPath: Map<string, Bounds>;
+  holes: Map<number, Map<string, Bounds>>;
+};
+
+// Neither the first version nor the row number is stable across a removal.
+export function rowKey(plan: FileSets, index: number) {
+  const row = plan.rows[index]!;
+  if (index >= plan.sets) return "loose/" + row.label;
+  return plan.by === "folder"
+    ? "folder/" + dirnameOf(row.paths[0]!)
+    : "name/" + row.label.toLowerCase();
+}
+
+// Keep the original slots, loose files and panel breaks across fills, removals
+// and Undo. A file that doesn't fit any of these slots needs a fresh offer.
+function resumeLineUp(widgets: Map<string, SetWidget>, plan: LineUp): LineUp | undefined {
+  const additions = Map.groupBy(
+    [...widgets.keys()].filter((path) => !plan.byPath.has(path)),
+    (path) => subject(path).toLowerCase(),
+  );
+  const rows: Row[] = [];
+  const frames: Bounds[] = [];
+  const holes = new Map<number, Map<string, Bounds>>();
+  const places = new Map<string, Bounds>();
+  const byPath = new Map<string, Bounds>();
+  function place(widget: SetWidget, slot: Bounds, minimum?: Pick<Bounds, "width" | "height">) {
+    const { id, path, bounds } = widget;
+    if (
+      bounds.width > Math.max(slot.width, minimum?.width ?? 0) ||
+      bounds.height > Math.max(slot.height, minimum?.height ?? 0)
+    )
+      return false;
+    const target = { ...bounds, x: slot.x, y: slot.y };
+    byPath.set(path, target);
+    places.set(id, target);
+    return true;
+  }
+  let sets = 0;
+  let gaps = 0;
+  for (const [index, row] of plan.rows.entries()) {
+    const matched = index < plan.sets;
+    const paths: string[] = [];
+    const slots = new Map<string, Bounds>();
+    const cells = matched ? Map.groupBy(row.paths, column) : new Map([["", row.paths]]);
+    const extra =
+      matched && plan.by === "name" ? additions.get(row.label.toLowerCase()) : undefined;
+    const fills = extra && new Map(extra.map((path) => [column(path), path]));
+    for (const type of matched ? plan.columns : [""]) {
+      const members = cells.get(type) ?? [];
+      const size = plan.sizes.get(type);
+      const cellStart = paths.length;
+      for (const path of members) {
+        const widget = widgets.get(path);
+        if (!widget) continue;
+        // A compact single file can return at its full size. Stacked versions
+        // must each fit their own rectangle.
+        if (!place(widget, plan.byPath.get(path)!, members.length === 1 ? size : undefined)) return;
+        paths.push(path);
+      }
+      if (!size || paths.length !== cellStart) continue;
+      let slot = plan.holes.get(index)?.get(type);
+      if (members.length) {
+        const { x, y } = plan.byPath.get(members[0]!)!;
+        slot = { x, y, ...size };
+      }
+      if (!slot) continue;
+      const path = fills?.get(type);
+      if (path) {
+        if (!place(widgets.get(path)!, slot)) return;
+        paths.push(path);
+      } else slots.set(type, slot);
+    }
+    if (!paths.length) continue;
+    if (matched) sets++;
+    if (slots.size) holes.set(rows.length, slots);
+    gaps += slots.size;
+    rows.push({ label: row.label, paths, missing: [...slots.keys()] });
+    frames.push(plan.frames[index]!);
+  }
+  // Includes duplicate versions competing for a slot and unrelated additions.
+  if (!sets || places.size !== widgets.size) return;
+  return { ...plan, rows, sets, gaps, frames, holes, places, byPath };
+}
+
 // Stable world coordinates let a canvas recognise the arrangement after a restart.
 // Leave a column open when a counterpart isn't here. Wrap long runs and keep
 // unrelated files below the sets. Never resize or change the stacking order.
-export function lineUp(files: readonly SetWidget[], picked?: FileSets) {
+export function lineUp(files: readonly SetWidget[], picked?: FileSets, arranged?: LineUp) {
+  const widgets = new Map(files.map((file) => [file.path, file]));
+  if (widgets.size !== files.length) return null;
+  if (arranged) {
+    const resumed = resumeLineUp(widgets, arranged);
+    if (resumed) return resumed;
+  }
   const paths = files.map((file) => file.path);
   const sets = (picked && pickedSets(picked, paths)) ?? fileSets(paths);
   if (!sets) return null;
-  const widgets = new Map(files.map((file) => [file.path, file]));
-  if (widgets.size !== files.length) return null;
   const gutter = 24;
   // A single widget can be clipped to the viewport or shortened in a batch.
   // Use the same minimum footprint for a cell and its gap, including at panel breaks.
@@ -268,8 +359,6 @@ export function lineUp(files: readonly SetWidget[], picked?: FileSets) {
   }
   return { ...sets, places, frames, byPath, holes };
 }
-
-export type LineUp = NonNullable<ReturnType<typeof lineUp>>;
 
 // Check the exact layout behind the offer. A newer move, relink, addition or removal wins.
 export function applyLineUp(now: Layout, offered: Layout, plan: LineUp): Layout {

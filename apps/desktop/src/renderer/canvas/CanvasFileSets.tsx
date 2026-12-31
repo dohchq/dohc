@@ -4,7 +4,15 @@ import { createPortal } from "react-dom";
 import type { Layout, Source } from "../../canvasLayout";
 import type { CanvasStageHandle } from "./CanvasStage";
 import { gapCount, setCount } from "./FileSetPicker";
-import { column, gapCandidate, lineUp, rowFrame, type FileSets, type LineUp } from "./fileSets";
+import {
+  column,
+  gapCandidate,
+  lineUp,
+  rowFrame,
+  rowKey,
+  type FileSets,
+  type LineUp,
+} from "./fileSets";
 import { insideFolders } from "./fileScope";
 import { viewport } from "./stageGeometry";
 import { ordinaryFile, startingFile } from "./StartWithFiles";
@@ -17,11 +25,19 @@ type Desk = {
   deletedFolders: ReadonlySet<string>;
 };
 
-type Cursor = { path: string; type: string };
+type Cursor = { key: string; type: string };
+
+export type FileSetView = {
+  picked?: FileSets;
+  arranged?: LineUp;
+  hidden?: boolean;
+  cursor?: Cursor;
+};
 
 export function CanvasFileSets({
   suppressed,
-  picked,
+  view = {},
+  remember,
   layout,
   sources,
   slot,
@@ -29,25 +45,24 @@ export function CanvasFileSets({
   ...desk
 }: Desk & {
   suppressed: boolean;
-  picked?: FileSets;
+  view?: FileSetView;
+  remember: (view: FileSetView) => void;
   layout: Layout;
   sources: ReadonlyMap<string, Source> | undefined;
   slot: HTMLSpanElement;
-  arrange: (plan: LineUp) => void;
+  arrange: (plan: LineUp) => boolean;
 }) {
-  const [hidden, setHidden] = useState(false);
-  // Keep the place while an overlay is open or an Add/Undo refreshes the source lookup.
-  const [cursor, setCursor] = useState<Cursor>({ path: "", type: "" });
+  const { hidden, picked, arranged, cursor = { key: "", type: "" } } = view;
   const plan = useMemo(() => {
-    if (!sources || (!picked && layout.cards.length < 2)) return null;
+    if (!sources || (!picked && !arranged && layout.cards.length < 2)) return null;
     const files = [];
     for (const { id, reference, bounds } of layout.cards) {
       const source = sources.get(reference);
       if (source?.kind !== "file" || !ordinaryFile(source.path)) return null;
       files.push({ id, path: source.path, bounds });
     }
-    return lineUp(files, picked);
-  }, [layout.cards, sources, picked]);
+    return lineUp(files, picked, arranged);
+  }, [layout.cards, sources, picked, arranged]);
   if (suppressed || !plan) return null;
   if (hidden)
     return createPortal(
@@ -56,7 +71,7 @@ export function CanvasFileSets({
         className="cv-icon"
         aria-label="Show file sets"
         title="Show file sets"
-        onClick={() => setHidden(false)}
+        onClick={() => remember({ ...view, hidden: false })}
       >
         <Columns3 size={17} />
       </button>,
@@ -67,7 +82,7 @@ export function CanvasFileSets({
     return bounds.x === next.x && bounds.y === next.y;
   });
   function close() {
-    setHidden(true);
+    remember({ ...view, hidden: true });
     desk.stage.current?.focusStage();
   }
   return (
@@ -83,13 +98,20 @@ export function CanvasFileSets({
       }}
     >
       {aligned ? (
-        <BrowseSets plan={plan} cursor={cursor} setCursor={setCursor} {...desk} />
+        <BrowseSets
+          plan={plan}
+          cursor={cursor}
+          setCursor={(cursor) => remember({ ...view, cursor, arranged: arranged ?? plan })}
+          {...desk}
+        />
       ) : (
         <button
           type="button"
           className="cv-btn cv-set-arrange"
           title="Move all widgets into rows. Undo restores the previous layout and view."
-          onClick={() => arrange(plan)}
+          onClick={() => {
+            if (arrange(plan)) remember({ ...view, arranged: plan });
+          }}
         >
           <Columns3 size={16} />
           Line up {setCount(plan)}
@@ -113,8 +135,8 @@ function BrowseSets({
 }: Desk & { plan: LineUp; cursor: Cursor; setCursor: (cursor: Cursor) => void }) {
   const { rows, gaps } = plan;
   const index = useMemo(
-    () => (cursor.path ? rows.findIndex((row) => row.paths.includes(cursor.path)) : -1),
-    [rows, cursor.path],
+    () => (cursor.key ? rows.findIndex((_, i) => rowKey(plan, i) === cursor.key) : -1),
+    [plan, rows, cursor.key],
   );
   const type = plan.columns.includes(cursor.type) ? cursor.type : "";
   const row = rows[index];
@@ -150,7 +172,7 @@ function BrowseSets({
       },
       "glide",
     );
-    setCursor({ path: rows[next]!.paths[0]!, type: follow });
+    setCursor({ key: rowKey(plan, next), type: follow });
   }
   function step(direction: number, gap = false) {
     let next = index < 0 && direction < 0 ? 0 : index;
@@ -240,7 +262,7 @@ function BrowseSets({
         aria-label="Show all rows"
         title="Show all rows"
         onClick={() => {
-          setCursor({ path: "", type });
+          setCursor({ key: "", type });
           stage.current?.fit();
         }}
       >
