@@ -20,7 +20,7 @@ test("@canvas-lend gather a move and one offline reply, reject a late one and un
   try {
     const path = "PrivateDrafts/WeddingToast.md";
     const opening = "To my sister Rosa and her new husband.";
-    const paragraph = "We knew he was family after that first Sunday dinner.";
+    const paragraph = "He stayed to wash the plates that Sunday.";
     const ending = "Rosa, there is a letter from Mum under your chair.";
     const first = "He stayed to wash the plates. He still does, every Sunday.";
     const late = "By the second Sunday he had brought his own apron.";
@@ -122,6 +122,8 @@ test("@canvas-lend gather a move and one offline reply, reject a late one and un
     await bringBack(fromSam, first);
     await expect(review.getByText("As sent", { exact: true })).toBeVisible();
     await expect(review.getByText("Their version", { exact: true })).toBeVisible();
+    await expect(review.locator("del")).toContainText(["that"]);
+    await expect(review.locator("ins")).toContainText(["He still does"]);
     const preview = review.getByRole("region", { name: "Live preview" });
     await expect(preview.locator("[data-active]")).toHaveText(first);
     await expect(editor.locator("p")).toHaveText([opening, paragraph, ending]);
