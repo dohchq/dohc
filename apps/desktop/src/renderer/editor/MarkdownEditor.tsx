@@ -1506,7 +1506,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
             open={pullApart}
             editor={editor}
             history={collaborationHistory}
-            path={path}
           />
         ) : null}
         {/* .dohc-editor-surface — not.dohc-tiptap-editor — is the CSS

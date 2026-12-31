@@ -1,5 +1,3 @@
-import { serializeRichdocBody } from "@dohc/ydoc-projection";
-import { escapeHighlightMarkdown } from "@dohc/ydoc-projection/markdown-extensions";
 import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Selection } from "@tiptap/pm/state";
@@ -19,13 +17,14 @@ import { serializeBlockToMarkdown } from "./blockControls";
 import { leafText } from "./clipboardText";
 import { useSlipDrag } from "./slipDrag";
 import { canType, editSlip, gather, matchesNote, moveSlip, pullApart } from "./slipDraft";
-import type { OpenSlips } from "./useSlipHost";
+import type { OpenSlips, SlipDesk } from "./useSlipHost";
+import { slipMarkdown, useSlipRecovery } from "./useSlipRecovery";
 import "./noteSlips.css";
 
-type Note = { editor: Editor; history: Y.UndoManager; path: string };
+type Note = { editor: Editor; history: Y.UndoManager };
 type Session = Note & { original: ProseMirrorNode; first: number };
 
-export function NoteSlips({ editor, history, path, open }: Note & { open: OpenSlips }) {
+export function NoteSlips({ editor, history, open }: Note & { open: OpenSlips }) {
   const pause = useRef<(() => void) | null>(null);
   useLayoutEffect(
     () => () => {
@@ -58,10 +57,8 @@ export function NoteSlips({ editor, history, path, open }: Note & { open: OpenSl
             if (editor.isDestroyed || !editor.isEditable || editor.view.composing) return;
             const { doc, selection } = editor.state;
             const first = Math.min(selection.$from.index(0), doc.childCount - 1);
-            const session = { editor, history, path, original: doc, first };
-            pause.current = open((paused, close) => (
-              <Desk {...session} paused={paused} close={close} />
-            ));
+            const session = { editor, history, original: doc, first };
+            pause.current = open((desk) => <Desk {...session} {...desk} />);
           },
         },
       ]}
@@ -102,8 +99,9 @@ function current({ editor, history, original }: Session) {
   );
 }
 
-function Desk(session: Session & { paused: boolean; close: () => void }) {
-  const { editor, history, original, first, path, paused, close } = session;
+function Desk(session: Session & SlipDesk) {
+  const { editor, history, original, first, origin, paused, close } = session;
+  const { path } = origin;
   const visible = useContext(CanvasVisible);
   const [slips, setSlips] = useState(() => pullApart(original));
   const [active, setActive] = useState(first);
@@ -121,7 +119,9 @@ function Desk(session: Session & { paused: boolean; close: () => void }) {
   const drag = useSlipDrag(slips, move, visible);
   const { shown, lifted, list } = drag;
   const selected = shown.findIndex((slip) => slip.id === active);
-  const dirty = !matchesNote(original, shown);
+  // A drag previews an order. Only dropping the slip changes the draft.
+  const dirty = !matchesNote(original, slips);
+  const clearDraft = useSlipRecovery(origin, history.doc, dirty ? slips : null);
   const canGather = dirty && !stale && !leaving && lifted === undefined;
 
   // Reparenting a focused piece can send focus to the document body. Keep
@@ -204,6 +204,11 @@ function Desk(session: Session & { paused: boolean; close: () => void }) {
     announce(`Joined slips ${index} and ${index + 1}.`);
   }
 
+  function finish() {
+    clearDraft();
+    close();
+  }
+
   function apply() {
     if (!canGather || !current(session) || editor.view.composing) return;
     const { view } = editor;
@@ -222,7 +227,7 @@ function Desk(session: Session & { paused: boolean; close: () => void }) {
       setRefused(true);
       return;
     }
-    close();
+    finish();
     view.focus();
     const landed = view.nodeDOM(pos);
     if (landed instanceof HTMLElement)
@@ -240,18 +245,7 @@ function Desk(session: Session & { paused: boolean; close: () => void }) {
   if (!visible) return null;
 
   const copyDraft = (
-    <CopyButton
-      label="Copy draft"
-      size="button"
-      getText={() =>
-        serializeRichdocBody(
-          escapeHighlightMarkdown({
-            type: "doc",
-            content: slips.map(({ node }) => node.toJSON()),
-          }),
-        )
-      }
-    />
+    <CopyButton label="Copy draft" size="button" getText={() => slipMarkdown(slips)} />
   );
   return (
     <Overlay
@@ -394,7 +388,7 @@ function Desk(session: Session & { paused: boolean; close: () => void }) {
             <span role="alert" className="mr-auto">
               Discard your draft? Your edits haven’t changed the note.
             </span>
-            <GhostButton size="toolbar" className="text-danger" onClick={close}>
+            <GhostButton size="toolbar" className="text-danger" onClick={finish}>
               Discard
             </GhostButton>
             {copyDraft}

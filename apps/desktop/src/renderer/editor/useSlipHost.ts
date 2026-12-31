@@ -1,16 +1,23 @@
 import { useCallback, useState, type ReactNode } from "react";
+import { openVersionOf } from "../documentVersionKey";
+import type { EditedFile } from "../pendingYDocDeliveries";
+
+export type SlipDesk = {
+  origin: EditedFile & { versionId: string | undefined };
+  paused: boolean;
+  close: () => void;
+};
 
 // Keep the draft in this one note view. The live editor can disappear while
 // the engine reopens the same path. Its replacement must never inherit the
 // right to write the old draft. The editor supplies the surface lazily so
 // this hook doesn't pull Tiptap into the Markdown reader.
-type Surface = (paused: boolean, close: () => void) => ReactNode;
+type Surface = (props: SlipDesk) => ReactNode;
 export type OpenSlips = (surface: Surface) => () => void;
 
-export function useSlipHost(workspaceId: string, path: string) {
+export function useSlipHost(workspaceId: string, path: string, versionId?: string | null) {
   const [draft, setDraft] = useState<{
-    workspaceId: string;
-    path: string;
+    origin: SlipDesk["origin"];
     id: symbol;
     surface: Surface;
     paused: boolean;
@@ -18,16 +25,20 @@ export function useSlipHost(workspaceId: string, path: string) {
   const open = useCallback<OpenSlips>(
     (surface) => {
       const id = Symbol();
-      setDraft({ workspaceId, path, id, surface, paused: false });
+      const origin = { workspaceId, path, versionId: versionId ?? openVersionOf(workspaceId) };
+      setDraft({ origin, id, surface, paused: false });
       // Retain just the id in the editor after a draft closes, never its text.
       return () => setDraft((live) => (live?.id === id ? { ...live, paused: true } : live));
     },
-    [workspaceId, path],
+    [workspaceId, path, versionId],
   );
-  const here = draft !== null && draft.workspaceId === workspaceId && draft.path === path;
+  const here =
+    draft !== null && draft.origin.workspaceId === workspaceId && draft.origin.path === path;
   if (draft && !here) setDraft(null);
   return {
     open,
-    desk: here ? draft.surface(draft.paused, () => setDraft(null)) : null,
+    desk: here
+      ? draft.surface({ origin: draft.origin, paused: draft.paused, close: () => setDraft(null) })
+      : null,
   };
 }

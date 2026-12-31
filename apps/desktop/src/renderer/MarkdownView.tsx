@@ -1072,7 +1072,7 @@ export function MarkdownView(props: {
     if (displayDoc) return prepareArtifactSource(displayDoc);
   }, [displayDoc]);
   const [showSource, setShowSource] = useState(false);
-  const slips = useSlipHost(props.workspaceId, props.path);
+  const slips = useSlipHost(props.workspaceId, props.path, engine.versionId);
   const [sourceProjection, setSourceProjection] = useState<{
     documentKey: string;
     doc: Y.Doc;
