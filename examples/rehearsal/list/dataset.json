@@ -1,0 +1,22 @@
+{
+  "formatVersion": 2,
+  "datasetId": "9cb5539a-d819-4571-b8b8-5ee64794765d",
+  "name": "Rehearsal takes",
+  "tables": [
+    {
+      "name": "Takes",
+      "sqlName": "takes",
+      "primaryKey": "id",
+      "fields": [
+        { "name": "Take", "sqlColumn": "id", "type": "number", "required": true, "unique": true },
+        { "name": "Show", "sqlColumn": "name", "type": "text", "required": true },
+        { "name": "Note", "sqlColumn": "note", "type": "text", "required": true },
+        { "name": "Plan and choice", "sqlColumn": "score", "type": "text", "required": true }
+      ]
+    }
+  ],
+  "operations": [
+    { "name": "takes", "label": "Read kept rehearsals", "kind": "action", "table": "takes", "access": "owner", "readOnly": true },
+    { "name": "keep", "label": "Keep a new rehearsal", "kind": "action", "table": "takes", "access": "owner" }
+  ]
+}
