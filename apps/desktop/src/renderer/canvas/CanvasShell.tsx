@@ -21,6 +21,7 @@ import {
   Archive,
   ArchiveRestore,
   ArrowLeft,
+  ArrowRightFromLine,
   Images,
   ArrowUpRight,
   BookOpen,
@@ -215,6 +216,7 @@ import { CanvasFile, FileWidget } from "./CanvasFile";
 import { IntakeDeliveryMonitor } from "./intakeDeliveryMonitor";
 import {
   LazyCanvasAdd,
+  LazyCanvasNextRound,
   LazyCanvasTablePaste,
   LazyCanvasAgents,
   LazyCanvasData,
@@ -232,6 +234,7 @@ import {
   LazyWorkspaceSecretsSettings,
   LazyWorkspaceWebhooksSettings,
 } from "./lazyModals";
+import type { Round } from "./nextRound";
 import {
   canvasFolder,
   createCanvas,
@@ -350,6 +353,7 @@ const SETTINGS_ROWS = [
 
 type Sheet =
   | "start-with-files"
+  | "next-round"
   | "link-thread"
   | "new-thread"
   | {
@@ -1206,6 +1210,13 @@ function Desk({
     setDrawing(undefined);
   }, [id]);
   const [sheet, setSheet] = useState<Sheet | null>(null);
+  const canStartRound =
+    current &&
+    !versionMoves &&
+    opensDirectly(current) &&
+    canLinkInRoom(current.channel) &&
+    current.layout.cards.some((card) => isWorkCard(card) && card.reference !== "room");
+  if (sheet === "next-round" && !canStartRound) setSheet(null);
   // A remounted overlay takes focus. Wait for sign-in or review to close before restoring Sync.
   if (!sheet && runtime.syncSettings && !runtime.syncSettings.covered) setSheet("settings");
   const [settingsPage, setSettingsPage] = useState<
@@ -2370,16 +2381,26 @@ function Desk({
       }
     }
     if (cards.length !== ids.length || !cards.some((card) => card.reference !== "room")) return;
-    void create(undefined, cards);
+    void create({ cards });
   }
-  async function create(source?: Layout, cards?: Card[], paths?: readonly string[]) {
+  async function create({
+    source,
+    cards,
+    paths,
+    round,
+  }: { source?: Layout; cards?: Card[]; paths?: readonly string[]; round?: Round } = {}) {
+    if (round && (!canStartRound || selected.current !== id || creatingPlan.current)) return;
     if (inFlight.current || !live.current || (paths && (selected.current || creatingPlan.current)))
       return;
     inFlight.current = true;
     setCreating(true);
     navigateOnCreate.current = true;
     const creation = creatingPlan.current ?? {
-      plan: cards ? { ...starterLayout(allRecords), cards } : starterLayout(allRecords, source),
+      plan: round
+        ? newCanvas(round.title)
+        : cards
+          ? { ...starterLayout(allRecords), cards }
+          : starterLayout(allRecords, source),
       ...(source ? { sourceId: source.id } : {}),
     };
     const { plan, sourceId } = creation;
@@ -2400,10 +2421,23 @@ function Desk({
         plan.cards = placeCards(plan, items, center, size).layout.cards;
         if (plan.cards.length > 1) plan.cards = tidyCards(plan.cards, size);
       }
-      creatingPlan.current = creation;
-      pauseSelectedApps(creation);
-      localStorage.setItem(pendingKey, JSON.stringify(sourceId ? creation : plan));
-      const result = await createCanvas(workspaceId, plan, versionId);
+      function remember() {
+        creatingPlan.current = creation;
+        pauseSelectedApps(creation);
+        localStorage.setItem(pendingKey, JSON.stringify(sourceId ? creation : plan));
+      }
+      // A round becomes resumable once every new note has its own reference.
+      // Never put the preview or a link to last week's note in a pending copy.
+      if (!round) remember();
+      const result = await createCanvas(
+        workspaceId,
+        plan,
+        versionId,
+        round && (async (folder) => {
+          plan.cards = await round.prepare(folder);
+          remember();
+        }),
+      );
       if (!live.current) return;
       const room = result.layout.cards.find((card) => card.reference === "room");
       localStorage.removeItem(pendingKey);
@@ -2423,6 +2457,7 @@ function Desk({
     } catch (cause) {
       if (!live.current) return;
       if (creatingPlan.current !== creation) {
+        if (round) throw cause;
         report(
           paths && paths.length > 1
             ? "Couldn’t start a canvas with these files."
@@ -2635,8 +2670,20 @@ function Desk({
         description: "Keep widgets linked to their sources and start a new Room.",
         icon: <Copy size={15} />,
         disabled: creating || !!pendingPlan,
-        onSelect: () => void create(record.layout),
+        onSelect: () => void create({ source: record.layout }),
       },
+      ...(canvas === id && canStartRound
+        ? [
+            {
+              id: "next-round",
+              label: "Next round…",
+              description: "Start fresh notes and keep the widgets you still need.",
+              icon: <ArrowRightFromLine size={15} />,
+              disabled: creating || !!pendingPlan,
+              onSelect: () => show("next-round"),
+            },
+          ]
+        : []),
       ...(canvas === id &&
       !expanded &&
       record.layout.cards.length + (localThreads?.length ?? 0) > 1 &&
@@ -3732,7 +3779,7 @@ function Desk({
         if (current) desk.ctx?.open({ kind: "file", path });
         else {
           desk.close();
-          void desk.create(undefined, undefined, [path]);
+          void desk.create({ paths: [path] });
         }
       },
       importFiles: () => {
@@ -4121,10 +4168,22 @@ function Desk({
                 start={(paths) => {
                   close();
                   if (ctx) ctx.open(paths.map((path) => ({ kind: "file", path })));
-                  else void create(undefined, undefined, paths);
+                  else void create({ paths });
                 }}
               />
             </Panel>
+          )}
+          {sheet === "next-round" && sheetOwner === id && canStartRound && current && ctx && (
+            <LazyCanvasNextRound
+              key={ctx.versionEpoch}
+              ctx={ctx}
+              layout={current.layout}
+              names={namesForCanvas(current.layout.id)}
+              visibility={listed.visibility}
+              deletedFolders={deletedFolders}
+              create={(round) => create({ round })}
+              close={close}
+            />
           )}
           {targeted?.action === "paste" &&
             targeted.canvas === id &&

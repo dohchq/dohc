@@ -129,11 +129,17 @@ it.each(["0", 0])(
 );
 it("gives identically titled canvases distinct rooms and resumes only the marked creation", async () => {
   const plan = newCanvas("Print fair");
-  const first = await createCanvas(home, plan);
+  const prepare = vi.fn(async (folder: string) => {
+    expect(desk.folders.has(folder)).toBe(true);
+    expect(desk.files.has(folder + "/canvas.dohc.json")).toBe(false);
+  });
+  const first = await createCanvas(home, plan, "main", prepare);
   const second = await createCanvas(home, newCanvas("Print fair"));
   expect(first.channel.id).not.toEqual(second.channel.id);
   expect(first.channel.folderPath).not.toEqual(second.channel.folderPath);
+  await expect(createCanvas(home, plan, "main", prepare)).rejects.toThrow("occupied");
   expect((await createCanvas(home, plan)).channel.id).toEqual(first.channel.id);
+  expect(prepare).toHaveBeenCalledOnce();
   const orphan = newCanvas("Print fair");
   desk.folders.add("canvas-" + orphan.id);
   await expect(createCanvas(home, orphan)).rejects.toThrow(/new folder/);

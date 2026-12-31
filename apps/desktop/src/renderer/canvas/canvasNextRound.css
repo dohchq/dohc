@@ -1,0 +1,46 @@
+.cv-panel.cv-next-round {
+  display:flex;
+  flex-direction:column;
+  width:min(510px,100%);
+  & > form {display:flex;flex-direction:column;min-height:0;gap:14px}
+  & p, & small {font-size:12px;line-height:1.5;color:var(--cv-muted)}
+  & [role=alert] {color:var(--dohc-danger)}
+  & .cv-round-title {display:flex;align-items:end;gap:16px}
+  & .cv-form {flex:1;min-width:0;flex-direction:column;align-items:start;gap:5px;font-weight:500}
+  & .cv-form input {font-size:15px}
+  & footer {display:flex;align-items:center;flex-wrap:wrap;justify-content:end;gap:6px}
+  & footer > :first-child {margin-right:auto;color:var(--cv-muted)}
+  & [data-choice=omit] span {color:var(--cv-muted);text-decoration:line-through}
+}
+.cv-round-map {
+  width:86px;height:60px;padding:6px;
+  background:var(--cv-dots) 0 0 / 8px 8px;
+  & rect {fill:var(--cv-accent);stroke:var(--cv-glass);stroke-width:2px;vector-effect:non-scaling-stroke}
+  & [data-choice=linked] rect {fill:var(--cv-muted)}
+  & [data-choice=omit] rect {fill:var(--cv-line)}
+  @media (prefers-reduced-motion:no-preference) {
+    & rect {transition:fill 130ms ease-out}
+  }
+}
+.cv-round-items {
+  min-height:min(92px,23vh);overflow:auto;overscroll-behavior:contain;
+  margin:0 -6px;padding:0 6px;
+  & > section {border-block-start:1px solid var(--cv-line);padding-block:11px}
+  & label {display:flex;gap:8px;align-items:center;font-weight:500}
+  & label svg {color:var(--cv-muted);flex:none}
+  & [data-choice=carry] svg,& [data-choice=blank] svg {color:var(--cv-accent)}
+  & span {flex:auto;overflow-wrap:anywhere}
+  & select {
+    flex:none;max-width:64%;font:inherit;font-size:12px;padding:6px 8px;
+    border-radius:9px;border:1px solid var(--cv-line);background:var(--cv-card);
+    color:inherit;cursor:pointer;
+  }
+  & pre {
+    margin-top:9px;padding:11px 13px;max-height:clamp(88px,22vh,200px);overflow:auto;
+    border-radius:10px;border:1px solid var(--cv-line);background:var(--cv-card);
+    white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;
+    font-size:12px;line-height:1.6;
+  }
+  & section p {margin:5px 0 0 24px}
+  & :is(select,pre):focus-visible {outline:2px solid var(--cv-accent);outline-offset:1px}
+}
