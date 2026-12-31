@@ -96,6 +96,16 @@ it("joins links from the editor picker with relative Markdown links in either or
   });
 });
 
+it("preserves a minus sign when a route starts with a temperature", async () => {
+  const { first, second } = await compare(
+    [piano, market],
+    ["- [[Piano]] → [[Fish Market]] -18°C"],
+    ["- [[Fish Market]] → [[Piano]] - Return the van."],
+  );
+  expect(first.edges[0]?.label).toBe("Vans · -18°C");
+  expect(second.edges[0]?.label).toBe("Boats · Return the van.");
+});
+
 it("does not guess from captions, distant namesakes or repeated cards", async () => {
   const { first, linked } = await compare(
     [

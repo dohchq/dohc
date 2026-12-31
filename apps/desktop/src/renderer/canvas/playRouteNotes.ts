@@ -94,7 +94,7 @@ function routeLinks(note: Snapshot, byPath: Map<string, StoryFile[]>, resolver: 
       }
       const why = reason?.text
         ?.trim()
-        .replace(/^[-–—]\s*/, "")
+        .replace(/^[-–—]\s+/, "")
         .replace(/\s+/g, " ");
       edges.push({ from, to, label: why ? note.label + " · " + why : note.label });
     }
