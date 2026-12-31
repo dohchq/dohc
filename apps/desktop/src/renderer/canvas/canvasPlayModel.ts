@@ -57,9 +57,9 @@ export function playEdges(marks: readonly Mark[], snapshots: readonly ElementSna
 // A slightly higher neighbour still belongs on the same line. Close a row
 // before the midpoint of its shortest overlap, so a tall page can't swallow
 // the next row. Ties keep layout order, independent of which widget is on top.
-export function readingOrder(placements: readonly Placement[]) {
-  const sorted = placements.filter(isPlayable).sort((a, b) => a.bounds.y - b.bounds.y);
-  const order: Pick<Placement, "id" | "reference">[] = [];
+export function inCanvasOrder<T extends Placement>(placements: readonly T[]): T[] {
+  const sorted = placements.toSorted((a, b) => a.bounds.y - b.bounds.y);
+  const order: T[] = [];
   for (let i = 0; i < sorted.length;) {
     const first = sorted[i]!;
     let bottom = first.bounds.y + first.bounds.height / 2;
@@ -69,10 +69,14 @@ export function readingOrder(placements: readonly Placement[]) {
       bottom = Math.min(bottom, b.y + b.height / 2);
     }
     const row = sorted.slice(i, end).sort((a, b) => a.bounds.x - b.bounds.x);
-    for (const { id, reference } of row) order.push({ id, reference });
+    for (const item of row) order.push(item);
     i = end;
   }
   return order;
+}
+
+export function readingOrder(placements: readonly Placement[]) {
+  return inCanvasOrder(placements.filter(isPlayable)).map(({ id, reference }) => ({ id, reference }));
 }
 
 // Keep the reading order for one play, but use live bounds, titles and arrows.

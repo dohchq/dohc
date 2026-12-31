@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Placement } from "./types";
-import { canCompareImages } from "./canvasImageCompareModel";
+import { canCompareImages, imagePair } from "./canvasImageCompareModel";
 import { fit, imageBounds, matchingPoint, panBy, zoomAt } from "./imageCompareGeometry";
 
 it("offers Compare only for two different resolved image files in the owner’s home", () => {
@@ -13,6 +13,10 @@ it("offers Compare only for two different resolved image files in the owner’s 
   const a = file("Day/Light #1.SVG");
   const b = file("Night/Light #1.SVG");
   expect(canCompareImages([a, b])).toBe(true);
+  const right = { ...a, bounds: { ...a.bounds, x: 450 } };
+  expect(imagePair([right, b])).toEqual([b.source, a.source]);
+  const wrapped = { ...b, bounds: { ...b.bounds, y: 320 } };
+  expect(imagePair([wrapped, right])).toEqual([a.source, b.source]);
   expect(canCompareImages([file("scan.BMP"), file("edit.avif")])).toBe(true);
   expect(canCompareImages([a])).toBe(false);
   expect(canCompareImages([a, b, file("third.jpg")])).toBe(false);

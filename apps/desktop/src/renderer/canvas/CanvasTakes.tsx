@@ -30,6 +30,7 @@ import { dialogPanel, Overlay } from "../Overlay";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { canTakeNotes, type TakeNote } from "./canvasTakesModel";
+import { inCanvasOrder } from "./canvasPlayModel";
 import { compareNotes, composeNote, type PickSide } from "./canvasTakeDiff";
 import { compareProse, Marked, readProse } from "./CanvasTakeProse";
 import { checkTakeLinks } from "./canvasTakeLinks";
@@ -54,7 +55,7 @@ type Props = {
 export function CanvasTakes({ ctx, selected, close }: Props) {
   if (ctx.openVersion || !canTakeNotes(selected)) return null;
   // A and B are in canvas order, independent of the order of selection.
-  const notes = selected.toSorted((a, b) => a.bounds.x - b.bounds.x || a.bounds.y - b.bounds.y);
+  const notes = inCanvasOrder(selected);
   const key = JSON.stringify([
     ctx.workspaceId,
     ctx.folder,

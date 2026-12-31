@@ -1,6 +1,7 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { isReservedPath, isSafeRelativePath } from "@dohc/workspace-contracts/workspace-paths";
 import type { Placement, Source } from "./types";
+import { inCanvasOrder } from "./canvasPlayModel";
 
 type ImageFile = Extract<Source, { kind: "file" }>;
 
@@ -17,7 +18,7 @@ function isImage(source: Placement["source"]): source is ImageFile {
 
 export function imagePair(selected: readonly Placement[]): [ImageFile, ImageFile] | null {
   if (selected.length !== 2) return null;
-  const [a, b] = selected;
+  const [a, b] = inCanvasOrder(selected);
   if (a.id === b.id || !isImage(a.source) || !isImage(b.source)) return null;
   if (a.source.path === b.source.path) return null;
   if (a.source.expectedObjectId && a.source.expectedObjectId === b.source.expectedObjectId) {
