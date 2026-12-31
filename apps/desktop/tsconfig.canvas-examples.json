@@ -4,6 +4,8 @@
     "../../packages/app-kit/src/globals.d.ts",
     "../../examples/family-supper/**/*.ts",
     "../../examples/family-supper/**/*.tsx",
+    "../../examples/flip/**/*.ts",
+    "../../examples/flip/**/*.tsx",
     "../../examples/little-shop/**/*.ts",
     "../../examples/little-shop/**/*.tsx",
     "../../examples/my-corner/**/*.ts",

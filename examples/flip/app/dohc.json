@@ -1,1 +1,7 @@
-{ "version": 1, "type": "app", "title": "Flip" }
+{
+  "version": 1,
+  "type": "app",
+  "title": "Flip",
+  "icon": "🐈",
+  "summary": "Draw both sides of a card. Turn it over to remember what you did, or set it to start fresh each morning."
+}

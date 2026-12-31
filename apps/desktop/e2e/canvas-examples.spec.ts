@@ -289,3 +289,53 @@ test("@canvas-examples a third hand unlocks a screening and stepping back reopen
     await expect.poll(() => host.text(".notice")).toContain("All assignments are on hold");
   });
 });
+
+test("@canvas-examples a hand-drawn card turns over on another canvas and keeps its undo", async () => {
+  await tryExample("flip", "app", async (desktop) => {
+    const { app, page } = desktop;
+    const first = await openApp(desktop, "flip/app");
+    await expect.poll(() => first.text(".viewer h1")).toBe("Miso’s bowl");
+    await first.click('button[aria-label="New card"]');
+    await enterValue(desktop, first.view, "A tiny sail");
+    const draw = async (keys: string[]) => {
+      for (const key of keys) {
+        await runInApp(
+          app,
+          first.view,
+          `{
+            const pad = document.querySelector(".pad");
+            pad.focus();
+            pad.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(key)}, shiftKey: true, bubbles: true }));
+          }`,
+        );
+      }
+    };
+    await draw([" ", "ArrowUp", "ArrowUp", "ArrowRight", "ArrowDown", " "]);
+    await expect.poll(() => first.text('button[aria-label="Undo drawing"]:enabled')).toBe("");
+    await first.click(".sides button:nth-child(2)");
+    await expect.poll(() => first.text('button[aria-label="Copy front"]:enabled')).toBe("");
+    await first.click('button[aria-label="Copy front"]');
+    await draw([" ", "ArrowLeft", "ArrowLeft", "ArrowRight", "ArrowRight", "ArrowRight", " "]);
+    await first.click("header .primary");
+    await expect.poll(() => first.text(".viewer h1")).toBe("A tiny sail");
+    await first.click('button.leaf[data-side="front"]');
+    await expect.poll(() => first.text(".marked")).toContain("Marked");
+    await createCanvas(page);
+    const other = await placeCanvasApp(page, "flip/app");
+    const view = other.getByTestId("app-view-webview");
+    const second = appFrame(view, app);
+    await expect.poll(() => second.text(".viewer h1")).toBe("A tiny sail");
+    await expect
+      .poll(() =>
+        runInApp(
+          app,
+          view,
+          `document.querySelectorAll('[data-side="back"] .reverse .drawing path').length`,
+        ),
+      )
+      .toBe(2);
+    await second.click('button[aria-label="Undo mark"]');
+    await expect.poll(() => second.text('[data-side="front"] .caption')).toBe("Front");
+    await expect.poll(() => second.text(".turn")).toBe("Tap to flip");
+  });
+});
