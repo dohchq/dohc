@@ -134,7 +134,9 @@ export function UseWithList({
             {plan.operations.map(({ name, display }) =>
               display ? (
                 <div className="flex items-start gap-2" key={name}>
-                  {target && <Check aria-hidden size={15} className="mt-0.5 shrink-0 text-success" />}
+                  {target && (
+                    <Check aria-hidden size={15} className="mt-0.5 shrink-0 text-success" />
+                  )}
                   <span>
                     {action[display.kind]}
                     <span className="text-muted"> · {name}</span>
