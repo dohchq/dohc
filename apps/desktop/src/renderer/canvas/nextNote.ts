@@ -5,27 +5,36 @@ import { unified } from "unified";
 import { markdownEditorBody } from "../markdown/frontmatter";
 import { basenameOf } from "../path";
 
-const parser = unified().use(remarkParse).use(remarkGfm).freeze();
+const parser = unified()
+  .use(remarkParse)
+  .use(remarkGfm)
+  .use(function () {
+    // Keep GFM's token positions. Its second pass over bare URLs splits text
+    // into synthetic, unpositioned nodes, losing indentation and comment boundaries.
+    const extensions = this.data("fromMarkdownExtensions")?.flat() ?? [];
+    this.data(
+      "fromMarkdownExtensions",
+      extensions.map((extension) =>
+        extension.enter?.literalAutolink ? { ...extension, transforms: [] } : extension,
+      ),
+    );
+  })
+  .freeze();
 const wikilink = /!?\[\[([^[\]|\n]+)(?:\|([^[\]\n]*))?\]\]/g;
 
 /** The preview and the new file use the same Markdown, independent of either folder. */
 export function nextNote(markdown: string, mode: "carry" | "repeat" = "carry"): string {
   const body = markdownEditorBody(markdown.replace(/^\uFEFF/, ""));
   const writtenLines = body.split(/\r\n?|\n/);
-  // GFM can synthesize a link and adjacent text without source positions.
   const source = (node: Nodes) =>
-    node.position
-      ? body.slice(node.position.start.offset, node.position.end.offset)
-      : node.type === "text"
-        ? node.value
-        : "";
+    body.slice(node.position!.start.offset, node.position!.end.offset);
 
   // Use visible words, never destinations, definitions, HTML or formatting.
-  function words(node: PhrasingContent, indent: number, line: number): string {
+  function words(node: PhrasingContent, indent: number): string {
     if (node.type === "text") {
       // GFM consumes both indented wraps and unindented prose in a list
       // paragraph. The text node has already lost the original indentation.
-      let row = node.position?.start.line ?? line;
+      let row = node.position!.start.line;
       const value = node.value.replace(/\r\n?|\n/g, () => {
         const prefix = /^[ \t>]*/.exec(writtenLines[row++] ?? "")![0];
         return prefix.replaceAll("\t", "    ").length >= indent ? " " : "\n";
@@ -44,15 +53,11 @@ export function nextNote(markdown: string, mode: "carry" | "repeat" = "carry"): 
     if (node.type === "delete") return "";
     if (node.type === "image" || node.type === "imageReference")
       return node.alt?.replace(/<!--[\s\S]*?(?:-->|$)/g, "") ?? "";
-    return "children" in node
-      ? node.children.map((child) => words(child, indent, line)).join("")
-      : "";
+    return "children" in node ? node.children.map((child) => words(child, indent)).join("") : "";
   }
 
   function label(node: Heading | Paragraph, indent = 0) {
-    const text = node.children
-      .map((child) => words(child, indent, node.position!.start.line))
-      .join("");
+    const text = node.children.map((child) => words(child, indent)).join("");
     // A list paragraph can absorb unrelated prose on the following line.
     const title = node.type === "paragraph" ? text.split(/[\r\n]/, 1)[0]! : text;
     // This is a single line already inside a heading or checkbox. Keep
@@ -67,23 +72,22 @@ export function nextNote(markdown: string, mode: "carry" | "repeat" = "carry"): 
 
   const items = new Map<ListItem, string>();
   let hiddenUntil = 0;
-  function select(node: Nodes, parentStart = 0): boolean {
+  function select(node: Nodes): boolean {
     // A comment starting mid-line can cross block boundaries. GFM then
     // reads its opener as text and the hidden examples as real tasks.
-    const start = node.position?.start.offset ?? parentStart;
-    if ((node.position?.end.offset ?? start + 1) <= hiddenUntil) return false;
+    if (node.position!.end.offset! <= hiddenUntil) return false;
     if (node.type === "text") {
-      if (start < hiddenUntil) return false;
+      if (node.position!.start.offset! < hiddenUntil) return false;
       const at = source(node).search(/(?<!\\)<!--/);
       if (at >= 0) {
         node.value = node.value.split("<!--", 1)[0]!;
-        const end = body.indexOf("-->", start + at + 4);
+        const end = body.indexOf("-->", node.position!.start.offset! + at + 4);
         hiddenUntil = end < 0 ? body.length : end + 3;
       }
     }
     // Only retain a plain bullet if a selected descendant needs it.
     const before = items.size;
-    if ("children" in node) node.children = node.children.filter((child) => select(child, start));
+    if ("children" in node) node.children = node.children.filter(select);
     if (node.type === "listItem" && (node.checked !== true || mode === "repeat")) {
       const first = node.children[0];
       const open = typeof node.checked === "boolean";

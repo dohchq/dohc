@@ -8,6 +8,23 @@ it("handles supplier URLs whose auto-linked parts have no source positions", () 
   expect(nextNote("Supplier:www.flour.com\n\n- [ ] Bake")).toBe("- [ ] Bake\n");
 });
 
+it.each([
+  [
+    '- [ ] Order flour\n  from "www.flour.com" today\nLast week’s conversation.',
+    '- [ ] Order flour from "www\\.flour.com" today\n',
+  ],
+  [
+    '- [ ] Order <!-- a --> "www.flour.com" <!-- old\n  - [ ] Hidden\n  -->',
+    '- [ ] Order "www\\.flour.com"\n',
+  ],
+  [
+    '- [ ] Order "www.flour.com" \\<!-- literal\n- [ ] Bake',
+    '- [ ] Order "www\\.flour.com" \\<!-- literal\n- [ ] Bake\n',
+  ],
+])("respects original line breaks and comment boundaries near URLs in %s", (source, expected) => {
+  expect(nextNote(source)).toBe(expected);
+});
+
 it("keeps indented detail in wrapped tasks without absorbing a later conversation", () => {
   const note = [
     "- [ ] Pack the nut-free boxes, but",
