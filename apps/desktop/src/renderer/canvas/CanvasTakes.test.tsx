@@ -169,6 +169,52 @@ it("pauses a private cross-folder copy before relative images can point somewher
   );
 });
 
+it("keeps the chosen folder of a shared image line when changing an unrelated paragraph", async () => {
+  const shared = "![Plan](plan.png)\n\n";
+  const { show, ctx, createWorkspaceFile } = setup(
+    [note("canvas-1/Plan.md"), note("Archive/Plan.md", 340)],
+    [shared + "Morning\n\nGreen\n", shared + "Evening\n\nBlue\n"],
+  );
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "Use all B" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Save in" }), {
+    target: { value: "original" },
+  });
+  fireEvent.click(button("Use A for change 1"));
+  fireEvent.click(button("Preview"));
+  expect(screen.getByRole("option", { selected: true }).textContent).toContain("Archive");
+  fireEvent.click(button("Create new note"));
+  await waitFor(() => expect(ctx.open).toHaveBeenCalledOnce());
+  expect(createWorkspaceFile).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      relativePath: "Archive/Plan · Mix.md",
+      initialText: shared + "Morning\n\nBlue\n",
+    }),
+  );
+});
+
+it.each([
+  ["Archive", "#plan.png"],
+  ["canvas-1/Table for Two", "plan.png"],
+])("keeps an image in %s named %s beside the copied note", async (folder, image) => {
+  const text = "![Plan](" + image + ")\n";
+  const { show, ctx, createWorkspaceFile } = setup([note(folder + "/Plan.md")], [text]);
+  ctx.canvasTitles = new Map([[ctx.folder, ctx.title]]);
+  show();
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Create copy" }) ||
+        createWorkspaceFile.mock.calls.length,
+    ).toBeTruthy(),
+  );
+  expect(createWorkspaceFile).not.toHaveBeenCalled();
+  fireEvent.click(button("Create copy"));
+  await waitFor(() => expect(ctx.open).toHaveBeenCalledOnce());
+  expect(createWorkspaceFile).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ relativePath: folder + "/Plan · Take 2.md", initialText: text }),
+  );
+});
+
 it("keeps the chosen image's folder in a Mix and withdraws that choice for conflicting paths", async () => {
   const first = "![First](plan.png)\n\nMorning\n";
   const second = "![Second](plan.png)\n\nEvening\n";

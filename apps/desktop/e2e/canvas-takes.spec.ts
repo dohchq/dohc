@@ -2,11 +2,13 @@ import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
+import { readHistoryMoments } from "./helpers/history";
 import { LINE_END } from "./helpers/keys";
 import {
   cameraStill,
   canvasWidget,
   cleanupDesktopWorkspace,
+  createCanvas,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   placeCanvasFile,
@@ -123,6 +125,61 @@ test("@canvas-takes a private copy reopens with its own plan.png, even when the 
     await expect(image).toHaveJSProperty("naturalWidth", 2);
     await expect(image).toHaveAttribute("src", /\/Archive\/plan\.png$/);
     expect(await readFile(join(workspace.rootPath, "Archive", name + ".md"), "utf8")).toBe(source);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@canvas-takes Time lens recovers an image passage beside its page in a canvas subfolder", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const { workspaceId } = await openWorkspaceFromFirstRun(page, workspace);
+    const title = await createCanvas(page);
+    const current = await page.locator("[data-current-canvas]").getAttribute("data-current-canvas");
+    const folder = "canvas-" + current + "/Table for Two";
+    const path = folder + "/Last shift.md";
+    const image = "![Plan](plan.png)";
+    await writeWorkspaceFiles(workspace, [
+      { path, contents: "Before closing.\n\n" + image + "\n" },
+      {
+        path: folder + "/plan.png",
+        contents: Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGP4z8DAwAAi/gMJABvyA/1NQqYrAAAAAElFTkSuQmCC",
+          "base64",
+        ),
+      },
+    ]);
+    const saves = () => readHistoryMoments(page, workspaceId, path);
+    await expect.poll(async () => (await saves())?.[0]?.objectId).toBeTruthy();
+    await page.evaluate(
+      async ({ workspaceId, path }) => {
+        const api = window.dohcDesktop!;
+        const file = { workspaceId, relativePath: path };
+        const read = await api.readWorkspaceText(file);
+        const result = await api.writeWorkspaceText({
+          ...file,
+          expectedContentHash: read.contentHash,
+          text: "Before closing.\n\nLock the door.\n",
+        });
+        if (result.status !== "written") throw new Error(result.status);
+      },
+      { workspaceId, path },
+    );
+    await expect.poll(async () => (await saves())?.length).toBeGreaterThanOrEqual(2);
+    await placeCanvasFile(page, path, title + "/Table for Two");
+    await cameraStill(page);
+    await page.getByRole("button", { name: "Time lens", exact: true }).click();
+    const lens = page.getByRole("dialog", { name: "Time lens" });
+    await expect(lens.getByLabel("Earlier text", { exact: true })).toHaveValue(image);
+    await lens.getByRole("button", { name: "Recover passage as note" }).click();
+    const note = canvasWidget(page, "Recovered Last shift");
+    await expect(note.getByAltText("Plan")).toHaveJSProperty("naturalWidth", 2);
+    expect(
+      await readFile(join(workspace.rootPath, folder, "Recovered Last shift.md"), "utf8"),
+    ).toBe(image);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
