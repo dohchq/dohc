@@ -132,6 +132,7 @@ function Compare({
   const marker = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   const help = useId();
+  const note = useId();
   const pictures = flipped ? [b, a] : [a, b];
   const ready = !!a.size && !!b.size;
   const canCopy =
@@ -373,7 +374,7 @@ function Compare({
         role="region"
         tabIndex={0}
         aria-label="Image previews"
-        aria-describedby={help}
+        aria-describedby={`${note} ${help}`}
         data-view={solo ? "solo" : mode}
         data-zoomed={view.zoom > 1 || undefined}
         onPointerDown={begin}
@@ -466,7 +467,7 @@ function Compare({
             setMode(value);
           }}
         />
-        <p>{!solo && !split && !beside && "Matching colors appear black at this zoom"}</p>
+        <p id={note}>{!solo && !split && !beside && "Matching colors appear black at this zoom"}</p>
         <span className="sr-only" id={help}>
           Use A or B to toggle a single image. Plus and minus zoom both. Zero fits both. Arrows move
           the split. Shift and arrows pan when zoomed.
