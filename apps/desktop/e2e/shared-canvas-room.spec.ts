@@ -172,7 +172,7 @@ async function withSharedCanvasRoom(kickoff: string | null, run: (d: Desktops) =
     await sheet.getByTestId("share-access").click();
     await desk.getByTestId("share-access-comment").click();
     await sheet.getByTestId("share-create").click();
-    await expect(sheet.getByTestId("share-invited")).toContainText(`${RECIPIENT}@dohc.test`, {
+    await expect(sheet.getByTestId("share-people")).toContainText(`${RECIPIENT}@dohc.test`, {
       timeout: 30_000,
     });
     const level = sheet.locator('[data-testid^="share-person-access-"]').first();

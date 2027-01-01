@@ -1,6 +1,6 @@
 import { withErrorWords } from "../ipc/errorWords";
 import { ipcErrorMessage } from "./ipcError";
-import { ChevronRight, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Ellipsis, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   normalizeShareDiscussionBody,
@@ -33,26 +33,23 @@ import {
   IconButton,
   PrimaryButton,
   SecondaryButton,
-  SectionLabel,
 } from "./ui/controls";
-import { MENU_SEPARATOR, type MenuEntry } from "./ui/Menu";
+import { Menu, MENU_SEPARATOR, type MenuEntry } from "./ui/Menu";
 import { CopyButton, useCopy, type CopySecret } from "./ui/CopyButton";
 import { agentLinkSetups } from "./agentLinkApps";
 import {
   AGENT_ADDRESS_SECRET,
   LinkAgentsList,
-  shortTimestamp,
   agentAddressFor,
   useLinkAgentDisconnects,
 } from "./shareLinkAgents";
 import {
-  SHARE_ACCESS_DESCRIPTIONS,
   SHARE_ACCESS_WORDS,
   SHARE_ROW_INSET,
   ShareAccessLevel,
   ShareAccessMenu,
   ShareLinkRow,
-  ShareOptionsMenu,
+  ShareSettingRow,
 } from "./shareAccess";
 import {
   isShareAccess,
@@ -127,11 +124,13 @@ type LinkMutationBusy = {
   grantId: string;
 };
 
-type LinkRequestBusy =
-  | { kind: "create" }
-  | { kind: "add"; shareId: string }
-  // Asking which automations an Edit link would stop; no shareId for a new link.
-  | { kind: "check"; shareId: string | null };
+// "check" and "retune" ask which automations a new link, or a link raised to
+// Edit, would stop.
+type LinkRequestBusy = "create" | "check" | "retune";
+
+// A link made from another link's page: one with the same comments, or a
+// separate share with its own.
+type LinkDraft = "same" | "separate";
 
 type MintedLinkResult = {
   grantId: string;
@@ -213,10 +212,8 @@ type NamedRemoval = { shareId: string; grantId: string; name: string };
 
 function newLinkReach(target: RelayShareTarget): string {
   const reach =
-    target.kind === "version"
-      ? "The link shows this version as it is now."
-      : "The link includes files added later.";
-  return `${reach} The sync relay can read this content.`;
+    target.kind === "version" ? "Shares this version as it is now." : "Includes files added later.";
+  return `${reach} Your server can read what you share by link.`;
 }
 
 const LINKS_BUSY = "Wait for the current change to finish.";
@@ -419,27 +416,61 @@ const AGENT_COPY_WORDS = { copied: "Copied for an agent" };
 const LINK_ID_COPY_WORDS = { copied: "Copied link ID" };
 
 type CopyAnswer = Pick<ReturnType<typeof useCopy>, "feedback" | "words" | "announcement">;
+type VerifyLink = (() => Promise<boolean>) | undefined;
 
-function LinkRowActions(props: {
-  grantId: string;
-  url: string | null;
-  everyday: readonly MenuEntry[];
-  lifecycle: readonly MenuEntry[];
-  verify?: (() => Promise<boolean>) | undefined;
-  copied?: CopyAnswer | undefined;
-}) {
-  const { url } = props;
+// Copies a link's text only while the server still has that link.
+function useCurrentLink(verify: VerifyLink) {
   const [checking, setChecking] = useState(false);
-  const checkingShown = useShownAfter(checking, REVEAL_MS);
-  async function ifCurrent(text: string | null): Promise<string | null> {
-    if (!props.verify || text === null) return text;
-    setChecking(true);
-    try {
-      return (await props.verify()) ? text : null;
-    } finally {
-      setChecking(false);
-    }
-  }
+  return {
+    checking: useShownAfter(checking, REVEAL_MS),
+    async ifCurrent(text: string | null): Promise<string | null> {
+      if (!verify || text === null) return text;
+      setChecking(true);
+      try {
+        return (await verify()) ? text : null;
+      } finally {
+        setChecking(false);
+      }
+    },
+  };
+}
+
+function CopyStatus(props: { checking: boolean; answer: CopyAnswer | undefined }) {
+  const { checking, answer } = props;
+  return (
+    <span
+      className={`shrink-0 text-[12px] ${answer?.feedback === "failed" && !checking ? "text-danger" : "text-muted"}`}
+    >
+      {checking ? "Checking…" : answer?.feedback ? answer.words[answer.feedback] : null}
+      <span role="status" aria-live="polite" className="sr-only">
+        {answer?.announcement}
+      </span>
+    </span>
+  );
+}
+
+function LinkCopy(props: { url: string; verify?: VerifyLink; copied?: CopyAnswer | undefined }) {
+  const { url } = props;
+  const { checking, ifCurrent } = useCurrentLink(props.verify);
+  return (
+    <>
+      <CopyStatus checking={checking} answer={props.copied} />
+      <CopyButton
+        size="button"
+        label="Copy link"
+        getText={() => ifCurrent(url)}
+        sensitive={SHARE_LINK_SECRET}
+        testId="share-link-copy"
+      />
+    </>
+  );
+}
+
+// What an agent needs to use a link, and the link's ID.
+function LinkAgentMenu(props: { grantId: string; url: string | null; verify?: VerifyLink }) {
+  const { url } = props;
+  const [open, setOpen] = useState(false);
+  const { checking, ifCurrent } = useCurrentLink(props.verify);
   const address = url === null ? null : agentAddressFor(url);
   const setups = address === null ? [] : agentLinkSetups(address, "dohc-share");
   const agentCopy = useCopy<string | null>({
@@ -452,19 +483,17 @@ function LinkRowActions(props: {
   });
   const idCopy = useCopy({ getText: () => props.grantId, words: LINK_ID_COPY_WORDS });
   const [lastCopy, setLastCopy] = useState<"agent" | "id">("agent");
-  const own = lastCopy === "id" ? idCopy : agentCopy;
-  const shown = own.feedback === null && props.copied?.feedback ? props.copied : own;
   const copyAs = (kind: "agent" | "id", copied: Promise<void>) => {
     void copied.then(() => setLastCopy(kind));
   };
   const copyForAgent = (setupId: string | null) => copyAs("agent", agentCopy.copy(setupId));
-  const copies: MenuEntry[] = [
+  const items: MenuEntry[] = [
     ...(address === null
       ? []
       : [
           {
             id: "agent",
-            label: "Copy for an agent",
+            label: "Copy agent address",
             testId: "share-link-agent-copy",
             onSelect: () => copyForAgent(null),
           },
@@ -474,6 +503,7 @@ function LinkRowActions(props: {
             testId: `share-link-agent-apps-${setup.id}`,
             onSelect: () => copyForAgent(setup.id),
           })),
+          MENU_SEPARATOR,
         ]),
     {
       id: "link-id",
@@ -481,41 +511,39 @@ function LinkRowActions(props: {
       testId: "share-link-id-copy",
       onSelect: () => copyAs("id", idCopy.copy()),
     },
-  ];
-  const items: MenuEntry[] = [props.everyday, copies, props.lifecycle]
-    .filter((group) => group.length > 0)
-    .flatMap((group, index) => (index === 0 ? group : [MENU_SEPARATOR, ...group]));
+  ] as MenuEntry[];
   return (
     <>
-      <span
-        className={`min-w-0 flex-1 truncate text-right text-[12px] ${shown.feedback === "failed" && !checkingShown ? "text-danger" : "text-muted"}`}
-      >
-        {checkingShown ? "Checking…" : shown.feedback ? shown.words[shown.feedback] : null}
-        <span role="status" aria-live="polite" className="sr-only">
-          {shown.announcement}
-        </span>
-      </span>
-      {url !== null ? (
-        <CopyButton
-          size="button"
-          label="Copy link"
-          getText={() => ifCurrent(url)}
-          sensitive={SHARE_LINK_SECRET}
-          testId="share-link-copy"
-        />
-      ) : null}
-      <ShareOptionsMenu
-        label="Link options"
-        testId={`share-link-options-${props.grantId}`}
+      <CopyStatus checking={checking} answer={lastCopy === "id" ? idCopy : agentCopy} />
+      <Menu
+        label="Connect an agent"
+        open={open}
+        onOpenChange={setOpen}
         width={240}
+        topLayer
+        align="end"
         items={items}
+        trigger={(trigger) => (
+          <GhostButton {...trigger} className="-mr-2" data-testid="share-link-agents-menu">
+            Connect
+            <ChevronDown size={12} aria-hidden className="text-subtle" />
+          </GhostButton>
+        )}
       />
     </>
   );
 }
 
-const SEPARATE_DRAFT = "share-link-create-section";
-const addDraft = (shareId: string) => `share-link-add-${shareId}`;
+const settingsId = (grantId: string) => `share-link-settings-${grantId}`;
+
+function focusFirst(testIds: readonly string[]) {
+  for (const testId of testIds) {
+    const control = document.querySelector<HTMLElement>(`[data-testid=${JSON.stringify(testId)}]`);
+    if (!control) continue;
+    control.focus();
+    return;
+  }
+}
 
 function personOfGrant(grant: RelayShareLinkIndependentGrant): ListedPerson {
   return {
@@ -551,6 +579,8 @@ export function useRelayShareLinkPane(props: {
   };
 }): {
   content: ReactNode;
+  // One link's own page, which takes the dialog's place while it is open.
+  settings: { content: ReactNode; back: () => void } | null;
   // The people who joined through these links, for the dialog's People list.
   people: ReactNode;
   // The grants of the people `people` lists.
@@ -585,33 +615,29 @@ export function useRelayShareLinkPane(props: {
     props.target.kind === "version"
       ? supportedLinkAccess.filter((access) => access !== "edit")
       : supportedLinkAccess;
-  const [linkAccess, setLinkAccess] = useState<ShareAccess>("view");
   const automationCheck = useAutomationShareCheck(props.workspaceId, props.target);
-  const newLinkNote = automationCheck.noteFor({ recipientEmail: null, access: linkAccess });
-  const [addAccessByShareId, setAddAccessByShareId] = useState<Record<string, ShareAccess>>({});
-  const [linkError, setLinkError] = useState<{ message: string; shareId: string | null } | null>(
-    null,
-  );
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [linksReadOnce, setLinksReadOnce] = useState(false);
-  const [openDetails, setOpenDetails] = useState<ReadonlySet<string>>(() => new Set());
-  const [sharesAddingLink, setSharesAddingLink] = useState<ReadonlySet<string>>(() => new Set());
-  const [separateOpen, setSeparateOpen] = useState(false);
-  // The links past the first share, and a separate link, open from one line.
+  // The link whose page is open, and the link being made from it.
+  const [pageGrantId, setPageGrantId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<LinkDraft | null>(null);
+  const [draftAccess, setDraftAccess] = useState<ShareAccess>("view");
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
+  // Every link but the first opens from one line.
   const [moreOpen, setMoreOpen] = useState(false);
   // The share whose link shows, kept while it has a working link, and the
   // link of it that shows, kept while it works.
   const shownShareId = useRef<string | null>(null);
   const shownGrantId = useRef<string | null>(null);
-  const draftOpeners = useRef(new Map<string, string>());
   // Links whose last change may have landed without its answer: no URL
   // shows for them until the list reads again.
   const [unsureUrls, setUnsureUrls] = useState<ReadonlySet<string>>(() => new Set());
   // Where focus goes once a render has it: a new link's Copy link, or the
-  // access of the link just asked for. A new link shows first on its own and
-  // then in its row, so its focus follows it there.
+  // first control named. A new link shows first on its own and then in its
+  // row, so its focus follows it there.
   const focusAfterRender = useRef<
     | { kind: "copy"; grantId: string; shown: boolean }
-    | { kind: "draft"; testId: string }
+    | { kind: "control"; testIds: readonly string[] }
     | { kind: "undo"; grantId: string }
     | null
   >(null);
@@ -627,20 +653,12 @@ export function useRelayShareLinkPane(props: {
     if (target.kind === "undo") {
       focusAfterRender.current = null;
       if (!nowhere && !focused.closest("#share-links")) return;
-      (
-        document.querySelector<HTMLElement>(`[data-testid="share-link-undo-${target.grantId}"]`) ??
-        document.querySelector<HTMLElement>('[data-testid="share-links-more"]')
-      )?.focus();
+      focusFirst([`share-link-undo-${target.grantId}`, "share-link-create", "share-links-more"]);
       return;
     }
-    if (target.kind === "draft") {
-      const access = document.querySelector<HTMLElement>(
-        `[data-testid=${JSON.stringify(target.testId)}]`,
-      );
-      if (access) {
-        focusAfterRender.current = null;
-        access.focus();
-      }
+    if (target.kind === "control") {
+      focusAfterRender.current = null;
+      focusFirst(target.testIds);
       return;
     }
     const boxes = [...document.querySelectorAll<HTMLElement>("[data-link-url-for]")].filter(
@@ -674,7 +692,7 @@ export function useRelayShareLinkPane(props: {
       const focused = document.activeElement?.getAttribute("data-testid");
       const leaving = [...undos].filter(([, undo]) => undo.until <= now);
       if (leaving.some(([grantId]) => focused === `share-link-undo-${grantId}`))
-        document.querySelector<HTMLElement>('[data-testid="share-links-more"]')?.focus();
+        focusFirst(["share-link-create", "share-link-copy", "share-links-more"]);
       setUndos((current) => new Map([...current].filter(([, undo]) => undo.until > now)));
     }, next - Date.now());
     return () => clearTimeout(timer);
@@ -812,21 +830,18 @@ export function useRelayShareLinkPane(props: {
   useLayoutEffect(() => {
     setLinkRequestBusy(null);
     setPreservesUrlOnWiden(false);
-    setLinkAccess("view");
     setMoreOpen(false);
-    setSeparateOpen(false);
+    setPageGrantId(null);
+    setDraft(null);
+    setDraftAccess("view");
     setLinksReadOnce(false);
-    setOpenDetails(new Set());
-    setSharesAddingLink(new Set());
     setSupportedLinkAccess(["view", "comment"]);
-    setAddAccessByShareId({});
     setLinkError(null);
     setMinted(null);
     mintCopied.current = null;
     setUndos(new Map());
     setUnsureUrls(new Set());
     focusAfterRender.current = null;
-    draftOpeners.current.clear();
     setLinks([]);
     linksKey.current = null;
     setLinksLoading(false);
@@ -1545,15 +1560,7 @@ export function useRelayShareLinkPane(props: {
       }
       setSupportedLinkAccess(advertisedAccess!);
       setPreservesUrlOnWiden(advertisedPreserveUrl);
-      setLinkAccess((current) => (advertisedAccess!.includes(current) ? current : "view"));
-      setAddAccessByShareId((current) =>
-        Object.fromEntries(
-          Object.entries(current).map(([id, access]) => [
-            id,
-            advertisedAccess!.includes(access) ? access : "view",
-          ]),
-        ),
-      );
+      setDraftAccess((current) => (advertisedAccess!.includes(current) ? current : "view"));
       setLinks(inventory);
       setUnsureUrls(new Set());
       // Once the list holds a link's URL, or shows it ended, the list is current.
@@ -1595,8 +1602,7 @@ export function useRelayShareLinkPane(props: {
       }
       setSupportedLinkAccess(["view", "comment"]);
       setPreservesUrlOnWiden(false);
-      setLinkAccess("view");
-      setAddAccessByShareId({});
+      setDraftAccess("view");
       setLinksError(ipcErrorMessage(cause));
       return null;
     } finally {
@@ -1607,16 +1613,12 @@ export function useRelayShareLinkPane(props: {
     }
   }
 
-  async function mintLink(
-    action: LinkRequestBusy,
-    access: ShareAccess,
-    request: () => Promise<MintedLinkResult>,
-  ) {
+  async function mintLink(access: ShareAccess, request: () => Promise<MintedLinkResult>) {
     if (linkBusy || mutationBusy !== null || confirmation !== null) return;
     const scopeGeneration = linkScopeGeneration.current;
     const requestId = ++latestMintRequest.current;
 
-    setLinkRequestBusy(action);
+    setLinkRequestBusy("create");
     setLinkError(null);
     setLifecycleError(null);
     setMinted(null);
@@ -1632,26 +1634,17 @@ export function useRelayShareLinkPane(props: {
       void mintCopy.copy(result.grantId);
       setMinted({ grantId: result.grantId, url: result.url, access });
       focusAfterRender.current = { kind: "copy", grantId: result.grantId, shown: false };
-      if (action.kind === "create") {
-        setSeparateOpen(false);
-        // A separate link joins the links past the first share, so they show.
-        setMoreOpen(true);
-      } else if (action.kind === "add") {
-        closeAdd(action.shareId);
-        if (shownShareId.current === action.shareId) setMoreOpen(true);
-      }
+      // It joins the links past the first, so they show.
+      setMoreOpen(true);
+      setPageGrantId(null);
+      setDraft(null);
+      setDraftAccess("view");
       void refreshLinks(scopeGeneration);
     } catch (cause) {
       if (!isCurrentLinkScope(scopeGeneration) || latestMintRequest.current !== requestId) {
         return;
       }
-      setLinkError({
-        message: ipcErrorMessage(cause),
-        shareId: action.kind === "add" ? action.shareId : null,
-      });
-      // The error shows beside the separate link, which may sit in that list.
-      // A separate link made all the same shows there too.
-      if (action.kind === "create") setMoreOpen(true);
+      setLinkError(ipcErrorMessage(cause));
       void refreshLinks(scopeGeneration);
     } finally {
       if (isCurrentLinkScope(scopeGeneration) && latestMintRequest.current === requestId) {
@@ -1661,18 +1654,23 @@ export function useRelayShareLinkPane(props: {
   }
 
   // An Edit link makes an editor of whoever opens it, which can stop
-  // automation steps. Resolves true when the link may be made now.
-  async function checkAutomations(share: AutomationShare): Promise<boolean> {
+  // automation steps. Answers whether the share may be made now, or null when
+  // the dialog moved on.
+  async function checkAutomations(
+    share: AutomationShare,
+    busy: "check" | "retune",
+  ): Promise<boolean | null> {
     if (!automationCheck.asks(share)) return true;
-    if (linkBusy || mutationBusy !== null || confirmation !== null) return false;
+    if (linkBusy || mutationBusy !== null || confirmation !== null) return null;
     const scopeGeneration = linkScopeGeneration.current;
     const requestId = ++latestMintRequest.current;
     const current = () =>
       isCurrentLinkScope(scopeGeneration) && latestMintRequest.current === requestId;
-    setLinkRequestBusy({ kind: "check", shareId: share.shareId ?? null });
+    setLinkRequestBusy(busy);
     setLinkError(null);
     try {
-      return (await automationCheck.mayShare(share, current)) && current();
+      const may = await automationCheck.mayShare(share, current);
+      return current() ? may : null;
     } finally {
       if (current()) {
         setLinkRequestBusy(null);
@@ -1680,27 +1678,21 @@ export function useRelayShareLinkPane(props: {
     }
   }
 
-  async function createLink() {
+  async function createLink(access: ShareAccess) {
     let payload: CreateRelayShareLinkPayload;
     if (props.target.kind === "version") {
-      if (linkAccess === "edit") return;
-      payload = {
-        workspaceId: props.workspaceId,
-        versionId: props.target.versionId,
-        access: linkAccess,
-      };
+      if (access === "edit") return;
+      payload = { workspaceId: props.workspaceId, versionId: props.target.versionId, access };
     } else {
-      payload = { workspaceId: props.workspaceId, paths: props.target.paths, access: linkAccess };
+      payload = { workspaceId: props.workspaceId, paths: props.target.paths, access };
     }
-    if (!(await checkAutomations({ recipientEmail: null, access: linkAccess }))) return;
-    await mintLink({ kind: "create" }, payload.access, () =>
-      bridge().createRelayShareLink(payload),
-    );
+    if (!(await checkAutomations({ recipientEmail: null, access }, "check"))) return;
+    await mintLink(access, () => bridge().createRelayShareLink(payload));
   }
 
   async function addLink(shareId: string, access: ShareAccess) {
-    if (!(await checkAutomations({ recipientEmail: null, access, shareId }))) return;
-    await mintLink({ kind: "add", shareId }, access, () =>
+    if (!(await checkAutomations({ recipientEmail: null, access, shareId }, "check"))) return;
+    await mintLink(access, () =>
       bridge().addRelayShareLink({
         workspaceId: props.workspaceId,
         shareId,
@@ -1709,45 +1701,33 @@ export function useRelayShareLinkPane(props: {
     );
   }
 
-  function closeAdd(shareId: string) {
-    setSharesAddingLink((current) => {
-      if (!current.has(shareId)) return current;
-      const next = new Set(current);
-      next.delete(shareId);
-      return next;
-    });
+  function openPage(grantId: string) {
+    focusAfterRender.current = { kind: "control", testIds: ["share-link-back"] };
+    setPageGrantId(grantId);
+    setLinkError(null);
+    setLifecycleError(null);
   }
 
-  function openAdd(shareId: string, openerGrantId: string) {
-    draftOpeners.current.set(addDraft(shareId), openerGrantId);
-    focusAfterRender.current = { kind: "draft", testId: `share-link-add-access-${shareId}` };
-    setSharesAddingLink((current) => new Set(current).add(shareId));
+  function closePage() {
+    if (pageGrantId === null) return;
+    focusAfterRender.current = {
+      kind: "control",
+      testIds: [settingsId(pageGrantId), "share-links-more", "share-link-create"],
+    };
+    setPageGrantId(null);
+    closeDraft();
+    setLifecycleError(null);
   }
 
-  function openSeparate(openerGrantId: string) {
-    draftOpeners.current.set(SEPARATE_DRAFT, openerGrantId);
-    focusAfterRender.current = { kind: "draft", testId: "share-link-create-access" };
-    setSeparateOpen(true);
-    if (createInMore) setMoreOpen(true);
+  function openDraft(next: LinkDraft) {
+    focusAfterRender.current = { kind: "control", testIds: ["share-link-draft-access"] };
+    setDraft(next);
   }
 
-  function focusDraftOpener(draft: string, shareId?: string) {
-    const opener = draftOpeners.current.get(draft);
-    draftOpeners.current.delete(draft);
-    const named = (testId: string) => `[data-testid=${JSON.stringify(testId)}]`;
-    const options = '[aria-label="Link options"]';
-    const places = [
-      ...(opener === undefined ? [] : [named(`share-link-options-${opener}`)]),
-      ...(shareId === undefined ? [] : [`${named(`share-link-group-${shareId}`)} ${options}`]),
-      options,
-    ];
-    for (const place of places) {
-      const button = document.querySelector<HTMLElement>(place);
-      if (button) {
-        button.focus();
-        return;
-      }
-    }
+  function closeDraft() {
+    setDraft(null);
+    setDraftAccess("view");
+    setLinkError(null);
   }
 
   async function verifyLink(grantId: string, url: string): Promise<boolean> {
@@ -1869,6 +1849,9 @@ export function useRelayShareLinkPane(props: {
       const rotatedUrl =
         result.outcome === "rotated" || result.outcome === "widened" ? result.url : undefined;
       if (rotatedUrl !== undefined) {
+        // The new link is the one to send, and its Copy link is on the sheet.
+        setPageGrantId(null);
+        focusAfterRender.current = { kind: "copy", grantId: row.grantId, shown: true };
         setMinted({
           grantId: row.grantId,
           url: rotatedUrl,
@@ -1910,8 +1893,9 @@ export function useRelayShareLinkPane(props: {
             : { ...currentRow, url };
         }),
       );
-      if (undo) {
-        setUndos((current) => new Map(current).set(row.grantId, undo));
+      if (result.outcome === "ended") {
+        setPageGrantId(null);
+        if (undo) setUndos((current) => new Map(current).set(row.grantId, undo));
         focusAfterRender.current = { kind: "undo", grantId: row.grantId };
       }
       setConfirmation(null);
@@ -1954,10 +1938,17 @@ export function useRelayShareLinkPane(props: {
     props.onClose();
   }
 
-  function pickLinkAccess(row: RelayShareLinkRow, access: ShareAccess) {
+  async function pickLinkAccess(row: RelayShareLinkRow, access: ShareAccess) {
     if (linkBusy || mutationBusy !== null || row.status !== "active" || row.access === access)
       return;
     setLifecycleError(null);
+    // The confirmation says which automations Edit would stop.
+    if (
+      access === "edit" &&
+      (await checkAutomations({ recipientEmail: null, access, shareId: row.shareId }, "retune")) ===
+        null
+    )
+      return;
     setConfirmation({ kind: "retune", shareId: row.shareId, grantId: row.grantId, access });
   }
 
@@ -1975,7 +1966,7 @@ export function useRelayShareLinkPane(props: {
             if (mutationBusy === null) setConfirmation(null);
           }
         }}
-        className="flex flex-col gap-3 rounded-lg bg-panel-2 p-3"
+        className="flex flex-col gap-3"
       >
         <p className="m-0 text-[13px] leading-relaxed text-ink">
           {confirmation.kind === "retune" ? (
@@ -2028,8 +2019,7 @@ export function useRelayShareLinkPane(props: {
             )
           ) : confirmation.kind === "reset" ? (
             <>
-              Reset this link? The current link stops working right away, and you get a new link to
-              send. Published apps stop working until you review and publish them again.
+              Reset this link? The old one stops working, and published apps need publishing again.
               {row.dependents.length > 0 ? (
                 <>
                   {" "}
@@ -2052,6 +2042,15 @@ export function useRelayShareLinkPane(props: {
             </>
           )}
         </p>
+        {confirmation.kind === "retune" ? (
+          <AutomationShareNote
+            note={automationCheck.noteFor({
+              recipientEmail: null,
+              access: confirmation.access,
+              shareId: row.shareId,
+            })}
+          />
+        ) : null}
         <div className="flex justify-end gap-2">
           <SecondaryButton
             autoFocus
@@ -2073,203 +2072,194 @@ export function useRelayShareLinkPane(props: {
     );
   }
 
-  function renderDraftLink(draft: {
-    name: string;
-    detail?: string;
-    testId: string;
-    accessTestId: string;
-    submitTestId: string;
-    supported: readonly ShareAccess[];
-    access: ShareAccess;
-    onAccess: (access: ShareAccess) => void;
-    submit: string;
-    onSubmit: () => void;
-    onCancel?: () => void;
-    note: { warning: string | null; failed: boolean } | null;
-    error: string | null;
-  }) {
+  const createBusyWords =
+    linkRequestBusy === "check"
+      ? "Checking automations…"
+      : linkRequestBusy === "create"
+        ? "Creating link…"
+        : null;
+
+  const linkErrorLine = linkError ? (
+    <p data-testid="share-link-error" role="alert" className="m-0 text-[12px] text-danger">
+      {linkError}
+    </p>
+  ) : null;
+
+  function renderDraft(group: LinkGroup, kind: LinkDraft) {
+    const { shareId } = group;
+    const note = automationCheck.noteFor({
+      recipientEmail: null,
+      access: draftAccess,
+      ...(kind === "same" ? { shareId } : {}),
+    });
+    const supported =
+      kind === "same" && group.rows.some((row) => row.selector?.versionId !== null)
+        ? availableLinkAccess.filter((access) => access !== "edit")
+        : availableLinkAccess;
     return (
       <section
-        key={draft.testId}
-        aria-label={draft.name}
-        data-testid={draft.testId}
-        className="flex flex-col gap-1"
+        aria-label="New link"
+        data-testid="share-link-draft"
+        className="flex flex-col gap-1 border-t border-line pt-3"
       >
-        <ShareLinkRow>
-          <span className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate text-[13px] text-muted">{draft.name}</span>
-            {draft.detail ? (
-              <span className="truncate text-[12px] leading-4 text-muted">{draft.detail}</span>
-            ) : null}
-          </span>
+        <ShareSettingRow name="New link" title={newLinkReach(props.target)}>
           <ShareAccessMenu
             label="Link access"
-            access={draft.access}
-            options={draft.supported.map((value) => ({
-              value,
-              description: SHARE_ACCESS_DESCRIPTIONS[value],
-            }))}
-            note={newLinkReach(props.target)}
+            access={draftAccess}
+            options={supported.map((value) => ({ value }))}
             disabled={linkControlsBusy}
-            testId={draft.accessTestId}
-            width={288}
+            testId="share-link-draft-access"
             align="end"
-            onPick={draft.onAccess}
+            onPick={setDraftAccess}
           />
-          {/* The dialog's one filled button is Invite. */}
           <SecondaryButton
-            type="button"
-            data-testid={draft.submitTestId}
+            data-testid="share-link-draft-create"
             className="shrink-0"
             disabled={linkControlsBusy}
-            onClick={draft.onSubmit}
+            onClick={() =>
+              void (kind === "same" ? addLink(shareId, draftAccess) : createLink(draftAccess))
+            }
           >
-            {draft.submit}
+            {createBusyWords ?? (note?.warning ? "Create link anyway" : "Create link")}
           </SecondaryButton>
-          {draft.onCancel ? (
-            <IconButton
-              aria-label={`Cancel ${draft.name.toLowerCase()}`}
-              title="Cancel"
-              disabled={linkBusy}
-              onClick={draft.onCancel}
-            >
-              <X size={13} aria-hidden />
-            </IconButton>
-          ) : null}
-        </ShareLinkRow>
-        {draft.note?.warning || draft.note?.failed || draft.error ? (
-          <div className={`flex flex-col gap-1 ${SHARE_ROW_INSET}`}>
-            <AutomationShareNote note={draft.note} />
-            {draft.error ? (
-              <p
-                data-testid="share-link-error"
-                role="alert"
-                className="m-0 text-[12px] text-danger"
-              >
-                {draft.error}
-              </p>
-            ) : null}
-          </div>
-        ) : null}
+          <IconButton
+            aria-label="Cancel new link"
+            title="Cancel"
+            disabled={linkBusy}
+            onClick={() => {
+              focusAfterRender.current = { kind: "control", testIds: ["share-link-new-menu"] };
+              closeDraft();
+            }}
+          >
+            <X size={13} aria-hidden />
+          </IconButton>
+        </ShareSettingRow>
+        <AutomationShareNote note={note} />
+        {linkErrorLine}
       </section>
     );
   }
 
-  function renderLinkUrl(url: string) {
-    return (
-      <div className="flex h-8 min-w-0 items-center rounded-lg border border-line bg-bg px-3 text-[12px] text-muted">
-        <code
-          data-testid="share-link-url"
-          title={url}
-          className="min-w-0 select-text truncate font-sans"
-        >
-          {url}
-        </code>
-      </div>
-    );
+  const canResetLink = (row: RelayShareLinkRow) =>
+    row.selector !== null &&
+    (row.access !== "edit" ||
+      (availableLinkAccess.includes("edit") && row.selector.versionId === null));
+
+  // A link made or reset in this dialog is the one to send now; every other
+  // active link shows the copy the relay keeps for its owner.
+  const urlOf = (row: RelayShareLinkRow) =>
+    row.status !== "active" || row.selector === null || unsureUrls.has(row.grantId)
+      ? null
+      : minted?.grantId === row.grantId
+        ? minted.url
+        : row.url;
+  const verifyOf = (row: RelayShareLinkRow, url: string | null) =>
+    url === null ? undefined : () => verifyLink(row.grantId, url);
+
+  function linkName(row: RelayShareLinkRow) {
+    if (row.status !== "active") return "Ended link";
+    if (row.selector === null) return "Unreadable link";
+    const access = linkAccessOf(row.access);
+    return `${access === null ? row.access : SHARE_ACCESS_WORDS[access]} · ${shortDate.format(row.createdAtMs)}`;
   }
 
-  function renderLinkDetails(grantId: string, details: ReactNode) {
-    const detailsId = `share-link-details-list-${grantId}`;
-    const detailsOpen = openDetails.has(grantId);
+  // One link on the sheet: copy it, or open its page.
+  function renderLinkRow(row: RelayShareLinkRow, primary: boolean) {
+    const url = urlOf(row);
+    const access = linkAccessOf(row.access);
+    const noUrl =
+      row.status !== "active" || row.selector === null || url !== null
+        ? null
+        : unsureUrls.has(row.grantId)
+          ? { testId: "share-link-unsure", words: "dohc could not load the current link." }
+          : {
+              testId: "share-link-no-copy",
+              words: canResetLink(row)
+                ? "dohc has no copy of this link. Reset it to get a link you can copy."
+                : "dohc has no copy of this link.",
+            };
     return (
-      <div className={`flex flex-col gap-2 ${SHARE_ROW_INSET}`}>
-        <GhostButton
-          className="-ml-2 self-start"
-          data-testid={`share-link-details-${grantId}`}
-          aria-expanded={detailsOpen}
-          aria-controls={detailsId}
-          onClick={() =>
-            setOpenDetails((current) => {
-              const next = new Set(current);
-              if (!next.delete(grantId)) next.add(grantId);
-              return next;
-            })
-          }
-        >
-          <ChevronRight
-            size={13}
-            aria-hidden
-            className={`transition-transform duration-150 ${detailsOpen ? "rotate-90" : ""}`}
-          />
-          Link details
-        </GhostButton>
-        {detailsOpen ? (
-          <div id={detailsId} className="flex flex-col gap-2 pb-2">
-            {details}
-          </div>
+      <article
+        key={row.grantId}
+        data-testid={`share-link-row-${row.grantId}`}
+        data-status={row.status}
+        className="flex flex-col"
+      >
+        <ShareLinkRow linkUrlFor={row.grantId}>
+          <span
+            title={access === null ? undefined : SHARE_ACCESS_WORDS[access]}
+            className="min-w-0 flex-1 truncate text-[13px] text-ink"
+          >
+            {primary ? "Anyone with the link" : linkName(row)}
+          </span>
+          {url !== null ? (
+            // Keyed by the link, so a reset link is a new control.
+            <LinkCopy
+              key={url}
+              url={url}
+              verify={verifyOf(row, url)}
+              copied={mintCopied.current?.grantId === row.grantId ? mintCopy : undefined}
+            />
+          ) : null}
+          <IconButton
+            aria-label={primary ? "Link settings" : `Link settings, ${linkName(row)}`}
+            title="Link settings"
+            data-testid={settingsId(row.grantId)}
+            className="-mr-1"
+            onClick={() => openPage(row.grantId)}
+          >
+            <Ellipsis size={15} aria-hidden />
+          </IconButton>
+        </ShareLinkRow>
+        {noUrl ? (
+          <p
+            data-testid={noUrl.testId}
+            className={`m-0 text-[12px] leading-4 text-muted ${SHARE_ROW_INSET}`}
+          >
+            {noUrl.words}
+          </p>
         ) : null}
-      </div>
+      </article>
     );
   }
 
-  function renderLinkRow(group: LinkGroup, row: RelayShareLinkRow, carriesShareActions = false) {
+  const undoButton = (row: RelayShareLinkRow, undo: ShareUndo) => (
+    <GhostButton
+      data-testid={`share-link-undo-${row.grantId}`}
+      onClick={() => {
+        focusAfterRender.current = { kind: "copy", grantId: row.grantId, shown: true };
+        undo.run();
+      }}
+    >
+      Undo
+    </GhostButton>
+  );
+
+  // One link's page. A question about it takes the page until it is answered.
+  function renderPage(group: LinkGroup, row: RelayShareLinkRow) {
+    if (confirmation !== null && confirmationRow?.grantId === row.grantId)
+      return renderLinkConfirmation(row);
     const damaged = row.selector === null;
     const active = row.status === "active";
     const access = linkAccessOf(row.access);
     const retuneTo =
-      !damaged && access !== null
-        ? row.selector?.versionId === null
+      damaged || access === null
+        ? []
+        : row.selector?.versionId === null
           ? availableLinkAccess
-          : availableLinkAccess.filter((option) => option !== "edit")
-        : [];
-    const canReset =
-      !damaged &&
-      (row.access !== "edit" ||
-        (availableLinkAccess.includes("edit") && row.selector?.versionId === null));
-    // A link made or reset in this dialog is the one to send now; every
-    // other active link shows the copy the relay keeps for its owner.
-    const unsure = unsureUrls.has(row.grantId);
-    const url =
-      !active || damaged || unsure ? null : minted?.grantId === row.grantId ? minted.url : row.url;
-    const used =
-      row.lastUsedAtMs === null
-        ? "Not used yet"
-        : `Used ${shortTimestamp.format(row.lastUsedAtMs)}`;
-    const issued =
-      row.urlIssuedAtMs !== null && row.urlIssuedAtMs > row.createdAtMs
-        ? ` Reset ${shortDate.format(row.urlIssuedAtMs)}.`
-        : "";
-    const undo = undos.get(row.grantId);
-    const ending = mutationBusy?.kind === "end" && mutationBusy.grantId === row.grantId;
-    const confirming = confirmation !== null && confirmationRow?.grantId === row.grantId;
+          : availableLinkAccess.filter((option) => option !== "edit");
     const busy = linkBusy || mutationBusy !== null;
-    const lifecycle: MenuEntry[] = !active
-      ? []
-      : [
-          ...(canReset
-            ? [
-                {
-                  id: "reset",
-                  label: "Reset link",
-                  ...waits(busy),
-                  onSelect: () => confirmReset(row),
-                },
-              ]
-            : []),
-          {
-            id: "end",
-            label: "End link",
-            danger: true,
-            ...waits(busy),
-            onSelect: () => void endLink(row),
-          },
-        ];
-    const ofShare: MenuEntry[] = [
-      ...(carriesShareActions
+    const ending = mutationBusy?.kind === "end" && mutationBusy.grantId === row.grantId;
+    const url = urlOf(row);
+    const hasComments = eligibleShareIds.has(group.shareId);
+    const commentsOpen = ownerDiscussionByShareId[group.shareId]?.expanded === true;
+    const newLinks: MenuEntry[] = [
+      ...(hasComments
         ? [
             {
-              id: "comments",
-              label: ownerDiscussionByShareId[group.shareId]?.expanded
-                ? "Hide comments"
-                : "Comments",
-              onSelect: () => toggleOwnerDiscussion(group.shareId),
-            },
-            {
               id: "add",
-              label: "Add another link",
-              ...waits(linkControlsBusy),
-              onSelect: () => openAdd(group.shareId, row.grantId),
+              label: "With the same comments",
+              onSelect: () => openDraft("same"),
             },
           ]
         : []),
@@ -2277,137 +2267,134 @@ export function useRelayShareLinkPane(props: {
         ? [
             {
               id: "separate",
-              label: "New separate link",
-              ...waits(linkControlsBusy),
-              onSelect: () => openSeparate(row.grantId),
+              label: "With its own comments",
+              onSelect: () => openDraft("separate"),
             },
           ]
         : []),
     ];
-    const items: MenuEntry[] =
-      ofShare.length > 0 && lifecycle.length > 0
-        ? [...ofShare, MENU_SEPARATOR, ...lifecycle]
-        : [...ofShare, ...lifecycle];
-    const options =
-      items.length > 0 ? (
-        <ShareOptionsMenu
-          label="Link options"
-          testId={`share-link-options-${row.grantId}`}
-          items={items}
-        />
-      ) : null;
     return (
-      <article
-        key={row.grantId}
-        data-testid={`share-link-row-${row.grantId}`}
-        data-status={row.status}
-        className="flex flex-col gap-1"
-      >
-        <ShareLinkRow linkUrlFor={row.grantId}>
+      <>
+        <div className="flex flex-col">
           {damaged ? (
-            <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 text-muted">
-              Unreadable link. dohc cannot read what this link shares.
-            </p>
+            <p className="m-0 text-[13px] text-muted">dohc cannot read what this link shares.</p>
           ) : (
-            <div className="-ml-2 flex shrink-0">
+            <ShareSettingRow name="Access" title={newLinkReach(props.target)}>
               {active && access !== null && retuneTo.length > 1 ? (
-                // Picking a level opens the row's confirmation.
-                <ShareAccessMenu
-                  label="Access for this link"
-                  access={access}
-                  options={retuneTo.map((value) => ({ value }))}
-                  disabled={busy}
-                  testId={`share-link-access-${row.grantId}`}
-                  onPick={(next) => pickLinkAccess(row, next)}
-                />
+                // Picking a level asks first.
+                <span className="-mr-2 flex shrink-0">
+                  <ShareAccessMenu
+                    label="Access for this link"
+                    access={access}
+                    options={retuneTo.map((value) => ({ value }))}
+                    disabled={busy}
+                    testId={`share-link-access-${row.grantId}`}
+                    align="end"
+                    onPick={(next) => void pickLinkAccess(row, next)}
+                  />
+                </span>
               ) : (
-                <ShareAccessLevel>
-                  {access === null ? row.access : SHARE_ACCESS_WORDS[access]}
-                </ShareAccessLevel>
+                <span className="-mr-2 flex shrink-0">
+                  <ShareAccessLevel>
+                    {!active
+                      ? `Ended ${shortDate.format(row.revokedAtMs ?? row.createdAtMs)}`
+                      : access === null
+                        ? row.access
+                        : SHARE_ACCESS_WORDS[access]}
+                  </ShareAccessLevel>
+                </span>
               )}
-            </div>
+            </ShareSettingRow>
           )}
-          {!active ? (
-            <>
-              <span className="min-w-0 flex-1 truncate text-[12px] text-subtle">
-                Ended {shortDate.format(row.revokedAtMs ?? row.createdAtMs)}
+          {active && !damaged && props.target.kind === "paths" && props.target.canvas ? (
+            <ShareSettingRow name="Shares" title={newLinkReach(props.target)}>
+              <span
+                data-testid="canvas-share-link-terms"
+                title="Files and layout. The Room and lists stay out."
+                className="text-[12px] text-muted"
+              >
+                Files only
               </span>
-              {undo ? (
-                <GhostButton
-                  data-testid={`share-link-undo-${row.grantId}`}
-                  onClick={() => {
-                    focusAfterRender.current = { kind: "copy", grantId: row.grantId, shown: true };
-                    undo.run();
-                  }}
-                >
-                  Undo
-                </GhostButton>
-              ) : null}
-              {damaged ? null : options}
-            </>
-          ) : damaged ? (
-            options
-          ) : ending ? (
-            <span
-              role="status"
-              className="min-w-0 flex-1 truncate text-right text-[12px] text-muted"
-            >
-              {endingShown ? "Ending…" : null}
-            </span>
-          ) : (
-            // Keyed by the link, so a reset link is a new control.
-            <LinkRowActions
-              key={url ?? ""}
+            </ShareSettingRow>
+          ) : null}
+          {hasComments ? (
+            <ShareSettingRow name="Comments">
+              <GhostButton
+                className="-mr-2"
+                data-testid={`share-link-comments-${group.shareId}`}
+                aria-label={commentsOpen ? "Hide comments" : "Show comments"}
+                aria-expanded={commentsOpen}
+                onClick={() => toggleOwnerDiscussion(group.shareId)}
+              >
+                {commentsOpen ? "Hide" : "Show"}
+              </GhostButton>
+            </ShareSettingRow>
+          ) : null}
+          {hasComments && commentsOpen ? renderOwnerDiscussion(group) : null}
+          {active && !damaged ? (
+            <LinkAgentsList
+              key={`${props.workspaceId}:${group.shareId}:${row.grantId}`}
+              workspaceId={props.workspaceId}
+              shareId={group.shareId}
               grantId={row.grantId}
-              url={url}
-              everyday={ofShare}
-              lifecycle={lifecycle}
-              verify={url === null ? undefined : () => verifyLink(row.grantId, url)}
-              copied={mintCopied.current?.grantId === row.grantId ? mintCopy : undefined}
-            />
-          )}
-        </ShareLinkRow>
-
-        {!active || damaged || url !== null ? null : unsure ? (
-          <p
-            data-testid="share-link-unsure"
-            className={`m-0 text-[12px] leading-4 text-muted ${SHARE_ROW_INSET}`}
-          >
-            dohc could not load the current link.
-          </p>
-        ) : (
-          <p
-            data-testid="share-link-no-copy"
-            className={`m-0 text-[12px] leading-4 text-muted ${SHARE_ROW_INSET}`}
-          >
-            {canReset
-              ? "dohc has no copy of this link. Reset it to get a link you can copy."
-              : "dohc has no copy of this link."}
-          </p>
-        )}
-
-        {confirming ? <div className={SHARE_ROW_INSET}>{renderLinkConfirmation(row)}</div> : null}
-
-        {active && !damaged
-          ? renderLinkDetails(
-              row.grantId,
-              <>
-                {url !== null ? renderLinkUrl(url) : null}
-                <p className="m-0 text-[12px] leading-4 text-subtle">
-                  {used}. Created {shortDate.format(row.createdAtMs)}.{issued}
-                </p>
-                <LinkAgentsList
-                  key={`${props.workspaceId}:${group.shareId}:${row.grantId}`}
-                  workspaceId={props.workspaceId}
-                  shareId={group.shareId}
+              revision={linksRevision}
+              disconnects={agentDisconnects}
+              actions={
+                <LinkAgentMenu
+                  key={url ?? ""}
                   grantId={row.grantId}
-                  revision={linksRevision}
-                  disconnects={agentDisconnects}
+                  url={url}
+                  verify={verifyOf(row, url)}
                 />
-              </>,
-            )
-          : null}
-      </article>
+              }
+            />
+          ) : null}
+        </div>
+        {draft !== null ? (
+          renderDraft(group, draft)
+        ) : (
+          <div className="flex items-center justify-end gap-2">
+            {newLinks.length > 0 ? (
+              <span className="mr-auto flex">
+                <Menu
+                  label="New link"
+                  open={newMenuOpen}
+                  onOpenChange={setNewMenuOpen}
+                  width={208}
+                  topLayer
+                  items={newLinks}
+                  trigger={(trigger) => (
+                    <SecondaryButton
+                      {...trigger}
+                      size="compact"
+                      data-testid="share-link-new-menu"
+                      disabled={linkControlsBusy}
+                    >
+                      New link
+                    </SecondaryButton>
+                  )}
+                />
+              </span>
+            ) : null}
+            {active && canResetLink(row) ? (
+              <SecondaryButton size="compact" disabled={busy} onClick={() => confirmReset(row)}>
+                Reset
+              </SecondaryButton>
+            ) : null}
+            {active ? (
+              <SecondaryButton
+                size="compact"
+                className="text-danger"
+                disabled={busy}
+                aria-busy={ending || undefined}
+                onClick={() => void endLink(row)}
+              >
+                {ending && endingShown ? "Ending…" : "End link"}
+              </SecondaryButton>
+            ) : null}
+          </div>
+        )}
+      </>
     );
   }
 
@@ -2530,7 +2517,7 @@ export function useRelayShareLinkPane(props: {
               target={props.target}
               person={person!}
               maxAccess={isShareAccess(row.access) ? row.access : undefined}
-              detail="Joined through a link"
+              detail="Via link"
               busy={ownerMutationBusy !== null}
               actions={[
                 {
@@ -2637,16 +2624,11 @@ export function useRelayShareLinkPane(props: {
     const showOwnerAppendRetry = ownerDiscussion.appendError && !ownerDraftInvalid;
     const ownerDraftErrorId = `share-comment-body-error-${group.shareId}`;
     return (
-      <div
-        data-testid={`share-comments-${group.shareId}`}
-        className={`flex flex-col gap-3 pb-2 ${SHARE_ROW_INSET}`}
-      >
-        <div className="flex items-center gap-2">
-          <p className="m-0 min-w-0 flex-1 text-[12px] leading-relaxed text-muted">
-            {ownerDiscussion.linkCommentsPaused
-              ? "Link comments paused. People with links can still read everything."
-              : "Comments from everyone with a link."}
-          </p>
+      <div data-testid={`share-comments-${group.shareId}`} className="flex flex-col gap-3 pb-2">
+        <div className="flex items-center justify-end gap-2">
+          {ownerDiscussion.linkCommentsPaused ? (
+            <p className="m-0 min-w-0 flex-1 text-[12px] leading-relaxed text-muted">Paused</p>
+          ) : null}
           <SecondaryButton
             size="compact"
             disabled={ownerMutationBusy !== null}
@@ -2880,72 +2862,6 @@ export function useRelayShareLinkPane(props: {
     );
   }
 
-  function renderLinkGroup(group: LinkGroup, rows: readonly RelayShareLinkRow[] = group.rows) {
-    const { shareId } = group;
-    const canAdd = eligibleShareIds.has(shareId);
-    const addAccess = addAccessByShareId[shareId] ?? "view";
-    const addNote = automationCheck.noteFor({ recipientEmail: null, access: addAccess, shareId });
-    const adding =
-      linkRequestBusy !== null &&
-      linkRequestBusy.kind !== "create" &&
-      linkRequestBusy.shareId === shareId
-        ? linkRequestBusy.kind
-        : null;
-    const addSupported = group.rows.some((row) => row.selector?.versionId !== null)
-      ? availableLinkAccess.filter((access) => access !== "edit")
-      : availableLinkAccess;
-    return (
-      <div
-        key={shareId}
-        data-testid={`share-link-group-${shareId}`}
-        className="flex flex-col gap-1"
-      >
-        {rows.map((row) =>
-          renderLinkRow(
-            group,
-            row,
-            canAdd && (row.status === "active" || (row === rows[0] && !rows.some(isActive))),
-          ),
-        )}
-
-        {canAdd && (sharesAddingLink.has(shareId) || adding !== null)
-          ? renderDraftLink({
-              name: "Another link",
-              detail: "Same comments",
-              testId: addDraft(shareId),
-              accessTestId: `share-link-add-access-${shareId}`,
-              submitTestId: `share-link-add-submit-${shareId}`,
-              supported: addSupported,
-              access: addAccess,
-              onAccess: (access) =>
-                setAddAccessByShareId((current) => ({ ...current, [shareId]: access })),
-              submit:
-                adding === "check"
-                  ? "Checking automations…"
-                  : adding === "add"
-                    ? "Adding link…"
-                    : addNote?.warning
-                      ? "Add link anyway"
-                      : "Add link",
-              onSubmit: () => void addLink(shareId, addAccess),
-              onCancel: () => {
-                focusDraftOpener(addDraft(shareId), shareId);
-                closeAdd(shareId);
-                setAddAccessByShareId((current) => ({ ...current, [shareId]: "view" }));
-                setLinkError((current) => (current?.shareId === shareId ? null : current));
-              },
-              note: addNote,
-              error: linkError?.shareId === shareId ? linkError.message : null,
-            })
-          : null}
-
-        {canAdd && ownerDiscussionByShareId[shareId]?.expanded
-          ? renderOwnerDiscussion(group)
-          : null}
-      </div>
-    );
-  }
-
   // A new link shows at once, before the list that holds it reads again.
   const mintedElsewhere =
     minted !== null &&
@@ -2985,94 +2901,73 @@ export function useRelayShareLinkPane(props: {
       firstWorkingLink(primaryGroup)!)
     : null;
   shownGrantId.current = primaryRow?.grantId ?? null;
-  const primaryRows = primaryRow ? [primaryRow] : [];
-  const primaryRest = primaryGroup?.rows.filter((row) => row !== primaryRow) ?? [];
-  const moreGroups = visibleLinkGroups.filter((group) => group !== primaryGroup);
-  const moreLinkCount =
-    primaryRest.length + moreGroups.reduce((count, group) => count + group.rows.length, 0);
-  // A separate link is made beside the other separate links, once there are any.
-  const createInMore = primaryGroup !== null && moreLinkCount > 0;
+  // A share whose links all ended keeps its comments while people who joined
+  // through it have access, so its first link stays to open them from.
+  const openable = visibleLinkGroups.flatMap((group) => {
+    const active = group.rows.filter(isActive);
+    const rows =
+      active.length > 0
+        ? active
+        : eligibleShareIds.has(group.shareId)
+          ? group.rows.slice(0, 1)
+          : [];
+    return rows.map((row) => ({ group, row }));
+  });
+  const moreRows = openable.filter(({ row }) => row !== primaryRow && !undos.has(row.grantId));
+  const ended = visibleLinks.flatMap((row) => {
+    const undo = row.status === "active" ? undefined : undos.get(row.grantId);
+    return undo ? [{ row, undo }] : [];
+  });
+  const newLinkNote = automationCheck.noteFor({ recipientEmail: null, access: "view" });
+  const canCreate =
+    primaryRow === null &&
+    (linkBusy ||
+      linkError !== null ||
+      (linksReadOnce && !(mintedElsewhere && (linksLoading || linksError === null))));
+  // With no link to show, the one just ended shares the line that makes another.
+  const endedHere = canCreate ? ended.at(-1) : undefined;
 
-  const createError = linkError !== null && linkError.shareId === null ? linkError.message : null;
-  const creating =
-    linkRequestBusy?.kind === "create" ||
-    (linkRequestBusy?.kind === "check" && linkRequestBusy.shareId === null);
-  // While a link works, another link is added to its share from its menu. A
-  // separate share is the rarer choice, asked for from the same menu.
-  const separateHidden =
-    primaryGroup !== null &&
-    !separateOpen &&
-    !newLinkNote?.warning &&
-    !creating &&
-    createError === null;
-  const createHidden =
-    separateHidden ||
-    (primaryGroup === null &&
-      !creating &&
-      createError === null &&
-      !newLinkNote?.warning &&
-      (!linksReadOnce || (mintedElsewhere && linksLoading)));
-
-  const createSection = createHidden
-    ? null
-    : renderDraftLink({
-        name:
-          primaryGroup !== null
-            ? "Separate link"
-            : mintedElsewhere || linksError
-              ? "New link"
-              : "No link",
-        ...(primaryGroup !== null ? { detail: "Its own comments" } : {}),
-        testId: SEPARATE_DRAFT,
-        accessTestId: "share-link-create-access",
-        submitTestId: "share-link-create",
-        supported: availableLinkAccess,
-        access: linkAccess,
-        onAccess: setLinkAccess,
-        submit:
-          linkRequestBusy?.kind === "check" && linkRequestBusy.shareId === null
-            ? "Checking automations…"
-            : linkRequestBusy?.kind === "create"
-              ? "Creating link…"
-              : newLinkNote?.warning
-                ? "Create link anyway"
-                : "Create link",
-        onSubmit: () => void createLink(),
-        ...(primaryGroup !== null
-          ? {
-              onCancel: () => {
-                focusDraftOpener(SEPARATE_DRAFT);
-                setSeparateOpen(false);
-                setLinkAccess("view");
-                setLinkError((current) => (current?.shareId === null ? null : current));
-              },
-            }
-          : {}),
-        note: newLinkNote,
-        error: createError,
-      });
-
-  // What sits under the closed list stops with it: its comments stop reading,
-  // and a question open on one of its links no longer holds the links that
-  // show. A share can also move there when its last working link ends.
-  const hiddenComments = moreOpen
-    ? []
-    : moreGroups
-        .filter((group) => ownerDiscussionByShareId[group.shareId]?.expanded)
-        .map((group) => group.shareId);
+  const page =
+    pageGrantId === null ? undefined : openable.find(({ row }) => row.grantId === pageGrantId);
+  const pageShareId = page?.group.shareId ?? null;
+  // What a page holds stops with it: its comments stop reading, and a
+  // question open on its link no longer holds the links that show.
+  const hiddenComments = props.visible
+    ? Object.entries(ownerDiscussionByShareId)
+        .filter(([shareId, state]) => state.expanded && shareId !== pageShareId)
+        .map(([shareId]) => shareId)
+    : [];
   const hiddenQuestion =
-    !moreOpen &&
-    confirmation !== null &&
-    !primaryRows.some((row) => row.grantId === confirmation.grantId);
+    props.visible && confirmation !== null && confirmation.grantId !== page?.row.grantId;
+  const pageGone = props.visible && pageGrantId !== null && page === undefined;
   useLayoutEffect(() => {
     for (const shareId of hiddenComments) toggleOwnerDiscussion(shareId);
     if (hiddenQuestion) setConfirmation(null);
+    if (pageGone) {
+      setPageGrantId(null);
+      closeDraft();
+    }
   });
 
-  function toggleMore() {
-    if (moreOpen && createInMore) setSeparateOpen(false);
-    setMoreOpen(!moreOpen);
-  }
+  const problems = (
+    <>
+      {linksError ? (
+        <div className="flex items-center justify-between gap-3">
+          <p role="alert" className="m-0 min-w-0 text-[12px] text-danger">
+            {linksError}
+          </p>
+          <SecondaryButton size="compact" onClick={() => void refreshLinks()}>
+            Try again
+          </SecondaryButton>
+        </div>
+      ) : null}
+      {lifecycleError ? (
+        <p role="alert" className="m-0 text-[12px] leading-relaxed text-danger">
+          {lifecycleError}
+        </p>
+      ) : null}
+    </>
+  );
 
   const groupsWithPeople = props.visible
     ? visibleLinkGroups.filter((group) => eligibleShareIds.has(group.shareId))
@@ -3092,45 +2987,11 @@ export function useRelayShareLinkPane(props: {
 
   return {
     content: props.visible ? (
-      <section
-        id="share-links"
-        className="flex flex-col gap-1"
-        aria-labelledby="share-links-heading"
-      >
-        <SectionLabel as="h3" id="share-links-heading" className="m-0">
-          Anyone with the link
-        </SectionLabel>
-        {props.target.kind === "paths" && props.target.canvas ? (
-          <p data-testid="canvas-share-link-terms" className="m-0 text-[12px] leading-4 text-muted">
-            Shares files and layout, not the Room or lists.
-          </p>
-        ) : null}
-
-        {mintedElsewhere ? (
-          <div data-testid="share-link-new" className="flex flex-col gap-1">
-            <ShareLinkRow linkUrlFor={minted.grantId}>
-              {minted.access ? (
-                <div className="-ml-2 flex shrink-0">
-                  <ShareAccessLevel>{SHARE_ACCESS_WORDS[minted.access]}</ShareAccessLevel>
-                </div>
-              ) : null}
-              <LinkRowActions
-                key={minted.url}
-                grantId={minted.grantId}
-                url={minted.url}
-                everyday={[]}
-                lifecycle={[]}
-                copied={mintCopied.current?.grantId === minted.grantId ? mintCopy : undefined}
-              />
-            </ShareLinkRow>
-            {renderLinkDetails(minted.grantId, renderLinkUrl(minted.url))}
-          </div>
-        ) : null}
-
+      <section id="share-links" className="flex flex-col" aria-label="Anyone with the link">
         {/* Lines stand in only for links not yet shown; a refresh keeps the
             links on screen and says so. */}
         {linksLoading ? (
-          visibleLinkGroups.length ? (
+          visibleLinkGroups.length || linksReadOnce ? (
             <p role="status" className="sr-only">
               Loading links…
             </p>
@@ -3139,67 +3000,104 @@ export function useRelayShareLinkPane(props: {
           )
         ) : null}
 
-        {linksError ? (
-          <div className="flex items-center justify-between gap-3">
-            <p role="alert" className="m-0 min-w-0 text-[12px] text-danger">
-              {linksError}
-            </p>
-            <SecondaryButton size="compact" onClick={() => void refreshLinks()}>
-              Try again
-            </SecondaryButton>
+        {page ? null : problems}
+
+        {mintedElsewhere ? (
+          <div data-testid="share-link-new">
+            <ShareLinkRow linkUrlFor={minted.grantId}>
+              <span className="min-w-0 flex-1 truncate text-[13px] text-ink">
+                {primaryRow ? "New link" : "Anyone with the link"}
+              </span>
+              <LinkCopy
+                key={minted.url}
+                url={minted.url}
+                copied={mintCopied.current?.grantId === minted.grantId ? mintCopy : undefined}
+              />
+            </ShareLinkRow>
           </div>
         ) : null}
 
-        {lifecycleError ? (
-          <p role="alert" className="m-0 text-[12px] leading-relaxed text-danger">
-            {lifecycleError}
-          </p>
+        {primaryRow ? renderLinkRow(primaryRow, true) : null}
+
+        {ended.map(({ row, undo }) =>
+          row === endedHere?.row ? null : (
+            <ShareLinkRow key={row.grantId}>
+              <span className="min-w-0 flex-1 truncate text-[13px] text-ink">Link ended</span>
+              {undoButton(row, undo)}
+            </ShareLinkRow>
+          ),
+        )}
+
+        {canCreate ? (
+          <>
+            <ShareLinkRow>
+              <span className="min-w-0 flex-1 truncate text-[13px] text-ink">
+                {endedHere ? "Link ended" : "Anyone with the link"}
+              </span>
+              {endedHere ? undoButton(endedHere.row, endedHere.undo) : null}
+              {/* The dialog's one filled button is Share. */}
+              <SecondaryButton
+                data-testid="share-link-create"
+                className="shrink-0"
+                disabled={linkControlsBusy}
+                onClick={() => void createLink("view")}
+              >
+                {createBusyWords ?? (newLinkNote?.warning ? "Create link anyway" : "Create link")}
+              </SecondaryButton>
+            </ShareLinkRow>
+            <AutomationShareNote note={newLinkNote} />
+            {linkErrorLine}
+          </>
         ) : null}
 
-        {primaryGroup ? renderLinkGroup(primaryGroup, primaryRows) : null}
-
-        {createInMore ? null : createSection}
-
-        {moreLinkCount > 0 ? (
+        {moreRows.length > 0 ? (
           <>
             <GhostButton
               className="-ml-2 self-start"
               data-testid="share-links-more"
               aria-expanded={moreOpen}
               aria-controls="share-links-more-list"
-              onClick={toggleMore}
+              onClick={() => setMoreOpen(!moreOpen)}
             >
               <ChevronRight
                 size={13}
                 aria-hidden
                 className={`transition-transform duration-150 ${moreOpen ? "rotate-90" : ""}`}
               />
-              {moreLinkCount} more {moreLinkCount === 1 ? "link" : "links"}
+              {moreRows.length} more {moreRows.length === 1 ? "link" : "links"}
             </GhostButton>
             {moreOpen ? (
-              <div id="share-links-more-list" className="flex flex-col gap-3">
-                {primaryGroup && primaryRest.length > 0 ? (
-                  <div
-                    data-testid={`share-link-rest-${primaryGroup.shareId}`}
-                    className="flex flex-col gap-1"
-                  >
-                    {primaryRest.map((row) =>
-                      renderLinkRow(
-                        primaryGroup,
-                        row,
-                        isWorking(row) && eligibleShareIds.has(primaryGroup.shareId),
-                      ),
-                    )}
-                  </div>
-                ) : null}
-                {moreGroups.map((group) => renderLinkGroup(group))}
-                {createInMore ? createSection : null}
+              <div id="share-links-more-list" className="flex flex-col">
+                {moreRows.map(({ row }) => renderLinkRow(row, false))}
               </div>
             ) : null}
           </>
         ) : null}
       </section>
     ) : null,
+    settings:
+      props.visible && page
+        ? {
+            back: closePage,
+            content: (
+              <section
+                data-testid="share-link-page"
+                aria-label="Link settings"
+                className="flex flex-col gap-3"
+                onKeyDown={(event) => {
+                  // The first Escape goes back, and the next closes Share.
+                  if (event.key !== "Escape" || linkBusy || mutationBusy !== null) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  closePage();
+                }}
+              >
+                {problems}
+                {renderPage(page.group, page.row)}
+              </section>
+            ),
+          }
+        : null,
     people: peopleGroups.length > 0 ? <>{peopleGroups}</> : null,
     peopleGrantIds,
     // Changes when a link here is made or ends, or someone joins or leaves through one.

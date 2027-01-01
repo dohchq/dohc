@@ -47,7 +47,7 @@ const spend = {
 };
 
 describe("automation steps a share would stop", () => {
-  it("says so in one sentence before an Edit share, and makes the share on the second Invite", async () => {
+  it("says so in one sentence before an Edit share, and makes the share on the second Share", async () => {
     const user = userEvent.setup();
     bridgeMock.automationShareImpact.mockResolvedValue({ stops: [spend] });
     render(<EmailShareForm workspaceId="ws-1" target={{ kind: "paths", paths: ["Trip"] }} />);
@@ -65,7 +65,7 @@ describe("automation steps a share would stop", () => {
     expect(screen.getByTestId("share-automation-warning").textContent).toBe(
       'This share stops the automation "Spend" in Trip because ana@dohc.test cannot edit Budget.',
     );
-    expect(screen.getByTestId("share-create").textContent).toBe("Invite anyway");
+    expect(screen.getByTestId("share-create").textContent).toBe("Share anyway");
 
     await chooseAccess(user, "view");
     expect(screen.queryByTestId("share-automation-warning")).toBeNull();
@@ -102,20 +102,45 @@ describe("EmailShareForm", () => {
     expect(bridgeMock.automationShareImpact.mock.invocationCallOrder[0]!).toBeLessThan(
       bridgeMock.createRelayShare.mock.invocationCallOrder[0]!,
     );
-    const status = await screen.findByText(/^Invited/);
+    const status = await screen.findByText("Copy the invitation and send it to them.");
     expect(status.getAttribute("role")).toBe("status");
-    expect(status.textContent).toBe(
-      "Invited friend@dohc.test. Copy the invitation and send it to them.",
-    );
     expect(field.value).toBe("");
     expect(document.activeElement).toBe(field);
-    expect(screen.getByTestId("share-create").textContent).toBe("Invite");
 
     const copy = screen.getByRole("button", { name: "Copy invitation" });
     expect(copy).toBe(screen.getByTestId("share-invitation-copy"));
     await user.click(copy);
     await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(SHARE_CODE));
     expect(await screen.findByRole("button", { name: "Invitation copied" })).toBe(copy);
+  });
+
+  it("shows who has access until an address is typed, and again on Escape", async () => {
+    const user = userEvent.setup();
+    const closed = vi.fn();
+    render(
+      <div onKeyDown={(event) => event.key === "Escape" && closed()}>
+        <EmailShareForm workspaceId="ws-1" target={{ kind: "paths", paths: ["docs/plan.md"] }}>
+          <p>Ana</p>
+        </EmailShareForm>
+      </div>,
+    );
+    const resting = screen.getByTestId("share-resting");
+    const compose = screen.getByTestId("share-compose");
+    expect([resting.hidden, compose.hidden]).toEqual([false, true]);
+    expect(screen.queryByTestId("share-access")).toBeNull();
+
+    const field = screen.getByTestId<HTMLInputElement>("share-email");
+    await user.type(field, "ben");
+    expect([resting.hidden, compose.hidden]).toEqual([true, false]);
+    expect(screen.getByTestId("share-create").textContent).toBe("Share");
+
+    await user.keyboard("{Escape}");
+    expect(field.value).toBe("");
+    expect(document.activeElement).toBe(field);
+    expect([resting.hidden, compose.hidden]).toEqual([false, true]);
+    expect(closed).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(closed).toHaveBeenCalledOnce();
   });
 
   it.each([

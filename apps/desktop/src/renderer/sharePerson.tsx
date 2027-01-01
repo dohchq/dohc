@@ -432,9 +432,9 @@ export function personAccessOptions(
   grantId: string,
   maxAccess?: ShareAccess,
   testIdPrefix = "share-person-access",
-): Array<{ value: ShareAccess; description?: string; testId: string }> {
-  const offered: Array<{ value: ShareAccess; description?: string }> = target
-    ? accessOptions(target).map(({ value, description }) => ({ value, description }))
+): Array<{ value: ShareAccess; testId: string }> {
+  const offered: Array<{ value: ShareAccess }> = target
+    ? accessOptions(target).map(({ value }) => ({ value }))
     : [{ value: "view" }, { value: "edit" }];
   const maxRank = maxAccess !== undefined ? shareAccessRank(maxAccess) : null;
   const includeComment =
@@ -462,6 +462,8 @@ export function PersonAccessRow(props: {
   person: SharedPerson;
   maxAccess?: ShareAccess;
   detail?: ReactNode;
+  /** Just invited, so the row stands out. */
+  fresh?: boolean;
   actions: readonly MenuEntry[];
   busy?: boolean;
   onAccessChanged: (changed: ChangedAccess) => void;
@@ -538,7 +540,10 @@ export function PersonAccessRow(props: {
   ].filter((part) => part !== null);
 
   return (
-    <div data-testid={props.testId} className="flex flex-col gap-1">
+    <div
+      data-testid={props.testId}
+      className={`flex flex-col gap-1 ${props.fresh ? "-mx-2 rounded-lg bg-panel-2 px-2" : ""}`}
+    >
       <SharePersonRow name={person.name} detail={props.detail}>
         {person.access ? (
           <span className="-mr-2 flex shrink-0">
@@ -549,7 +554,6 @@ export function PersonAccessRow(props: {
               actions={props.actions}
               disabled={busy}
               testId={`share-person-access-${person.grantId}`}
-              width={288}
               align="end"
               onPick={(access) => void change(access)}
             />

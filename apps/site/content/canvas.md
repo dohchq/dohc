@@ -91,19 +91,19 @@ Choose how to share.
 ### Invite by email
 
 1. Right-click the canvas tab and choose **Share canvas…**.
-2. Enter their email address and choose **Can view**, **Can comment** or **Can edit**.
-3. To share a list, choose **Include** under **Lists on this canvas**. Check which actions they can use. A filter on your table doesn't restrict which records they can read.
-4. Review **What this invitation includes** before you choose **Share**. Check for private details in earlier messages and in files you haven't placed on the canvas. New files you sync to this canvas folder will also be shared.
+2. Enter their email address and choose **Can view**, **Can comment** or **Can edit**. The sheet then lists what they'll get.
+3. To share a list, turn it on. Choose **Read only** beside it, when it shows, to pick which actions they can use. A filter on your table doesn't restrict which records they can read.
+4. **All files** and **Room history** always come along. Before you choose **Share**, check for private details in earlier messages and in files you haven't placed on the canvas. New files you sync to this canvas folder will also be shared.
 
 The invitation leaves out individual record cards, browser widgets and T3 Code threads. Putting a file from another folder on this canvas doesn't share the file.
 
-To include an app you built, open the person's access menu and choose **Manage apps…**. Choose **Review**, check the actions, then choose **Include app**. The app can only use list actions you've shared with that person.
+To include an app you built, open the person's access menu and choose **Apps…**. Choose **Review**, check the actions, then choose **Include app**. The app can only use list actions you've shared with that person.
 
 ### Share a canvas by link
 
 1. Right-click the canvas tab and choose **Share canvas…**.
-2. Under **Anyone with the link**, choose **Can view**, **Can comment** or **Can edit** if available.
-3. Check the folder for private files. Choose **Create link**, then **Copy link**.
+2. Check the folder for private files. Beside **Anyone with the link**, choose **Create link**. dohc copies it for you, and people who open it can view.
+3. To let them comment or edit, open **Link settings** (**…**) and change **Access**. You can also reset or end the link there.
 
 ## Change the look
 

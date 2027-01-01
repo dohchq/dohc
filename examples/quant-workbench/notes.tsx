@@ -207,7 +207,7 @@ export function Notes({
             <ol>
               <li>
                 In dohc, share <code>quant-workbench/report</code> with a Can view link. Open its
-                Link options and choose Copy link ID.
+                Link settings and choose Connect, then Copy link ID.
               </li>
               <li>
                 Pick a saved snapshot below, paste the ID under Report link ID, and choose Link

@@ -140,7 +140,7 @@ it("can remove an inclusion after losing the placement and source mapping", asyn
       expectedAuthorityRevision: 2,
     }),
   );
-  await screen.findByText("Place an app on this canvas to include it.");
+  await screen.findByText("No apps on this canvas.");
   expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
 });
 
@@ -151,6 +151,6 @@ it("offers no app from another version, since a share gives Main's", async () =>
   });
   api.publishOwnerApp.mockReset().mockResolvedValue({ ...inventory, apps: [] });
   render(panel());
-  await screen.findByText("Place an app on this canvas to include it.");
+  await screen.findByText("No apps on this canvas.");
   expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
 });

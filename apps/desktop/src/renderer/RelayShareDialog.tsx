@@ -1,6 +1,8 @@
 import { sharedCollectionFolders } from "@dohc/security-contract/share-selector";
+import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
+import { isMain } from "../canvasLayout";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import { CloudOff, CloudUpload, Folder, LogIn, X, type LucideIcon } from "lucide-react";
+import { ArrowLeft, CloudOff, CloudUpload, Folder, LogIn, X, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { withErrorWords } from "../ipc/errorWords";
 import { appShareNotices, type AppShareNotice } from "./appShareNotice";
@@ -12,7 +14,7 @@ import { CanvasShareApps } from "./canvas/CanvasShareApps";
 import { EmailShareForm } from "./EmailShareForm";
 import { invitationCanBeBrowserLink, nextInvitationCopy, sharesCanvas } from "./invitationCopy";
 import { notSentWords } from "./notSentWords";
-import { invitedByEmailWords } from "./shareAccess";
+import { ShareSettingRow } from "./shareAccess";
 import {
   BROWSER_INVITATION_SECRET,
   INVITATION_SECRET,
@@ -31,13 +33,13 @@ import {
   type ListedPerson,
 } from "./sharePerson";
 import type { ShareRemovalNotices } from "./shell/useShareRemovalNotices";
-import { IconButton, PrimaryButton, RetryRow, SectionLabel } from "./ui/controls";
+import { GhostButton, IconButton, PrimaryButton, RetryRow } from "./ui/controls";
 import { ObjectGlyph } from "./ui/KindGlyph";
 import { useCopy } from "./ui/CopyButton";
 import { PendingState } from "./ui/PendingState";
 import { NameLine } from "./ui/NameLine";
 import { FolderLabel } from "./ui/PathLine";
-import { dirnameOf } from "./path";
+import { basenameOf, dirnameOf } from "./path";
 import {
   rowMatchesTarget,
   shareScope,
@@ -59,7 +61,7 @@ export type RelayShareTarget =
       paths: [string, ...string[]];
       label?: string;
       // Sharing a canvas folder: `label` is its title. The sheet reads its Room live.
-      // `appsFor` opens Manage apps for the person with that grant.
+      // `appsFor` opens Apps for the person with that grant.
       canvas?: { id: string; appsFor?: string | null };
     }
   | { kind: "version"; versionId: string; versionName?: string };
@@ -69,6 +71,7 @@ export type RelayShareTarget =
 const DIALOG_HEIGHT_CLASS = "max-h-[calc(100vh_-_7rem_-_var(--dohc-toast-room,0px))]";
 
 const NO_PEOPLE: readonly ListedPerson[] = [];
+const NO_APPS: readonly string[] = [];
 
 type GrantsOfScope = { scope: string; grantIds: readonly string[] };
 const grantsIn = (held: GrantsOfScope, scope: string) =>
@@ -391,6 +394,12 @@ export function RelayShareDialog(props: {
       !linkPane.peopleGrantIds.has(person.grantId) && !removedNow.includes(person.grantId),
   );
   const invitedFailed = !held && invited.failed;
+  // The owner's apps on this canvas, which an invitation never brings by itself.
+  const placedApps = [...(canvasLists.inventory?.sources.values() ?? [])].flatMap((source) =>
+    source.kind === "app" && isMain(source.versionId) && !isSharedWithMePath(source.path)
+      ? [source.path]
+      : [],
+  );
 
   // While the body scrolls, the title sits in a band with a rule. The band
   // keeps the dialog's 20px inset, so only the rule comes in.
@@ -411,12 +420,27 @@ export function RelayShareDialog(props: {
     <div
       data-testid="share-dialog"
       data-scrolls={scrolls ? "" : undefined}
-      className={`dohc-elevated flex w-120 max-w-[calc(100vw-2rem)] flex-col rounded-xl border border-line bg-panel ${scrolls ? "" : "gap-3 p-5"} ${DIALOG_HEIGHT_CLASS}`}
+      className={`dohc-elevated flex w-110 max-w-[calc(100vw-2rem)] flex-col rounded-xl border border-line bg-panel ${scrolls ? "" : "gap-3 p-5"} ${DIALOG_HEIGHT_CLASS}`}
     >
       <div
-        className={`flex items-center gap-2 ${scrolls ? "border-b border-line px-5 pb-4 pt-5" : ""}`}
+        className={`flex items-start gap-2 ${scrolls ? "border-b border-line px-5 pb-4 pt-5" : ""}`}
       >
-        <ShareTitle target={target} />
+        {linkPane.settings ? (
+          <>
+            <IconButton
+              aria-label="Back to Share"
+              title="Back"
+              data-testid="share-link-back"
+              className="-ml-1.5"
+              onClick={linkPane.settings.back}
+            >
+              <ArrowLeft size={15} aria-hidden />
+            </IconButton>
+            <h2 className="m-0 min-w-0 flex-1 text-base font-semibold text-ink">Link</h2>
+          </>
+        ) : (
+          <ShareTitle target={target} />
+        )}
         <IconButton aria-label="Close" title="Close" onClick={linkPane.close}>
           <X size={13} aria-hidden />
         </IconButton>
@@ -428,144 +452,147 @@ export function RelayShareDialog(props: {
         data-testid="share-dialog-body"
         className={`relative min-h-0 overflow-y-auto [&_:focus-visible]:-outline-offset-2 ${scrolls ? "px-5 pb-5 pt-4" : "-mx-5 -my-1 px-5 py-1"}`}
       >
-        <div ref={contentRef} className="flex flex-col gap-3">
-          <ShareSetup
-            reason={reason}
-            context={props.accessContext}
-            server={props.server}
-            canvas={!!canvas}
-            onConnected={props.onConnected}
-            onStartSetup={
-              props.onStartSetup ??
-              (() => {
-                linkPane.close();
-                if (reason === "signed-out") props.accessContext.connect();
-                else props.accessContext.openSyncSettings();
-              })
-            }
-          />
-          {held ? null : <NotSent target={target} notSent={props.notSentWhileOpen ?? []} />}
-          {held ? null : noticeQuery.error !== null && notices.length === 0 ? (
-            <RetryRow testId="share-app-notice-failed" onRetry={() => void noticeQuery.retry()}>
-              dohc could not check whether this share includes an app's Collection.
-            </RetryRow>
-          ) : notices.length === 0 ? null : (
-            <div
-              data-testid="share-app-notice"
-              className="flex gap-2 rounded-lg bg-panel-2 p-2 text-[12px] leading-4 text-ink"
-            >
-              <ObjectGlyph kind="collection" size={14} className="mt-0.5 text-muted" />
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                {notices.map((notice) => (
-                  <p
-                    key={`${notice.kind}\0${notice.kind === "dataset" ? notice.datasetPath : notice.collectionPath}`}
-                    className="m-0 break-words"
-                  >
-                    {appNoticeWords(notice)}
-                  </p>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div inert={held || undefined} className={held ? "hidden" : "flex flex-col gap-6"}>
-            <EmailShareForm
-              key={scope}
-              workspaceId={props.workspaceId}
-              target={target}
-              retiredGrantIds={local.retired}
-              showInitialEmailStatus={initialEmailGrant !== null}
-              canvasLists={canvasLists}
-              sharesRevision={`${invitedRevision} ${linkPane.linkHolders}`}
-              onSent={() => {
-                props.shareRemovals?.changed?.(props.workspaceId);
-                reloadInvited();
-              }}
-              onCreated={({ browserInvitation, ...person }) => {
-                setInitialEmailGrant(person.grantId);
-                local.keep({ ...person, email: person.name, generation: 1 });
-                if (!browserInvitation && invitationCanBeBrowserLink(person.access, target))
-                  setInvitedByCodeOnly((current) => ({
-                    scope,
-                    grantIds: [...grantsIn(current, scope), person.grantId],
-                  }));
-              }}
+        <div ref={contentRef}>
+          {linkPane.settings?.content}
+          {/* Kept under a link's page, so an invitation begun here is still here after it. */}
+          <div hidden={linkPane.settings !== null} className="flex flex-col gap-3">
+            <ShareSetup
+              reason={reason}
+              context={props.accessContext}
+              server={props.server}
+              canvas={!!canvas}
+              onConnected={props.onConnected}
+              onStartSetup={
+                props.onStartSetup ??
+                (() => {
+                  linkPane.close();
+                  if (reason === "signed-out") props.accessContext.connect();
+                  else props.accessContext.openSyncSettings();
+                })
+              }
             />
-
-            {invitedPeople.length > 0 || invitedFailed || linkPane.people !== null ? (
-              <section
-                data-testid="share-people"
-                className="flex flex-col gap-1"
-                aria-labelledby="share-people-heading"
+            {held ? null : <NotSent target={target} notSent={props.notSentWhileOpen ?? []} />}
+            {held ? null : noticeQuery.error !== null && notices.length === 0 ? (
+              <RetryRow testId="share-app-notice-failed" onRetry={() => void noticeQuery.retry()}>
+                dohc could not check whether this share includes an app's Collection.
+              </RetryRow>
+            ) : notices.length === 0 ? null : (
+              <div
+                data-testid="share-app-notice"
+                className="flex gap-2 rounded-lg bg-panel-2 p-2 text-[12px] leading-4 text-ink"
               >
-                <SectionLabel as="h3" id="share-people-heading" className="m-0">
-                  People with access
-                </SectionLabel>
-                {invitedFailed ? (
-                  <RetryRow testId="share-people-failed" onRetry={() => void loadInvited()}>
-                    dohc could not load the people you invited by email.
-                  </RetryRow>
-                ) : null}
-                {invitedPeople.map((person) => {
-                  const removed = (gone: boolean) => {
-                    if (scopeNow.current !== scope) return;
-                    setRemovedHere((current) => {
-                      const others = grantsIn(current, scope).filter(
-                        (grantId) => grantId !== person.grantId,
-                      );
-                      return { scope, grantIds: gone ? [...others, person.grantId] : others };
-                    });
-                    if (gone) local.retire(person.grantId);
-                    reloadInvited();
-                  };
-                  return (
-                    <InvitedPersonRow
-                      key={person.grantId}
-                      appsOpen={appsGrantId === person.grantId}
-                      setAppsOpen={(open) => setAppsGrantId(open ? person.grantId : null)}
-                      workspaceId={props.workspaceId}
-                      target={target}
-                      person={person}
-                      onResend={
-                        initialEmailGrant === person.grantId
-                          ? () => setInitialEmailGrant(null)
-                          : undefined
-                      }
-                      checking={uncheckedPeople.includes(person)}
-                      shareRemovals={props.shareRemovals}
-                      shareCodeToo={
-                        invitationCanBeBrowserLink(person.access, target) &&
-                        !grantsIn(invitedByCodeOnly, scope).includes(person.grantId)
-                      }
-                      onEnded={() => {
-                        local.retire(person.grantId);
-                        reloadInvited();
-                      }}
-                      onCodeOnly={() => {
-                        if (scopeNow.current !== scope) return;
-                        if (!invitationCanBeBrowserLink(person.access, target)) return;
-                        setInvitedByCodeOnly((current) => {
-                          const known = grantsIn(current, scope);
-                          return known.includes(person.grantId)
-                            ? current
-                            : { scope, grantIds: [...known, person.grantId] };
-                        });
-                      }}
-                      onAccessChanged={(changed) => {
-                        props.shareRemovals?.changed?.(props.workspaceId);
-                        local.keep({ ...person, ...changed });
-                        reloadInvited();
-                      }}
-                      onRemoved={() => removed(true)}
-                      onRestored={() => removed(false)}
-                    />
-                  );
-                })}
-                {linkPane.people}
-              </section>
-            ) : null}
+                <ObjectGlyph kind="collection" size={14} className="mt-0.5 text-muted" />
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  {notices.map((notice) => (
+                    <p
+                      key={`${notice.kind}\0${notice.kind === "dataset" ? notice.datasetPath : notice.collectionPath}`}
+                      className="m-0 break-words"
+                    >
+                      {appNoticeWords(notice)}
+                    </p>
+                  ))}
+                </div>
+              </div>
+            )}
 
-            {linkPane.content}
+            <div inert={held || undefined} className={held ? "hidden" : "flex flex-col"}>
+              <EmailShareForm
+                key={scope}
+                workspaceId={props.workspaceId}
+                target={target}
+                retiredGrantIds={local.retired}
+                showInitialEmailStatus={initialEmailGrant !== null}
+                canvasLists={canvasLists}
+                sharesRevision={`${invitedRevision} ${linkPane.linkHolders}`}
+                onSent={() => {
+                  props.shareRemovals?.changed?.(props.workspaceId);
+                  reloadInvited();
+                }}
+                onCreated={({ browserInvitation, ...person }) => {
+                  setInitialEmailGrant(person.grantId);
+                  local.keep({ ...person, email: person.name, generation: 1 });
+                  if (!browserInvitation && invitationCanBeBrowserLink(person.access, target))
+                    setInvitedByCodeOnly((current) => ({
+                      scope,
+                      grantIds: [...grantsIn(current, scope), person.grantId],
+                    }));
+                }}
+              >
+                {invitedPeople.length > 0 || invitedFailed || linkPane.people !== null ? (
+                  <section
+                    data-testid="share-people"
+                    className="mb-2 flex flex-col border-b border-line pb-2"
+                    aria-label="People with access"
+                  >
+                    {invitedFailed ? (
+                      <RetryRow testId="share-people-failed" onRetry={() => void loadInvited()}>
+                        dohc could not load the people you invited by email.
+                      </RetryRow>
+                    ) : null}
+                    {invitedPeople.map((person) => {
+                      const removed = (gone: boolean) => {
+                        if (scopeNow.current !== scope) return;
+                        setRemovedHere((current) => {
+                          const others = grantsIn(current, scope).filter(
+                            (grantId) => grantId !== person.grantId,
+                          );
+                          return { scope, grantIds: gone ? [...others, person.grantId] : others };
+                        });
+                        if (gone) local.retire(person.grantId);
+                        reloadInvited();
+                      };
+                      return (
+                        <InvitedPersonRow
+                          key={person.grantId}
+                          appsOpen={appsGrantId === person.grantId}
+                          setAppsOpen={(open) => setAppsGrantId(open ? person.grantId : null)}
+                          workspaceId={props.workspaceId}
+                          target={target}
+                          person={person}
+                          apps={initialEmailGrant === person.grantId ? placedApps : NO_APPS}
+                          fresh={initialEmailGrant === person.grantId}
+                          onResend={
+                            initialEmailGrant === person.grantId
+                              ? () => setInitialEmailGrant(null)
+                              : undefined
+                          }
+                          checking={uncheckedPeople.includes(person)}
+                          shareRemovals={props.shareRemovals}
+                          shareCodeToo={
+                            invitationCanBeBrowserLink(person.access, target) &&
+                            !grantsIn(invitedByCodeOnly, scope).includes(person.grantId)
+                          }
+                          onEnded={() => {
+                            local.retire(person.grantId);
+                            reloadInvited();
+                          }}
+                          onCodeOnly={() => {
+                            if (scopeNow.current !== scope) return;
+                            if (!invitationCanBeBrowserLink(person.access, target)) return;
+                            setInvitedByCodeOnly((current) => {
+                              const known = grantsIn(current, scope);
+                              return known.includes(person.grantId)
+                                ? current
+                                : { scope, grantIds: [...known, person.grantId] };
+                            });
+                          }}
+                          onAccessChanged={(changed) => {
+                            props.shareRemovals?.changed?.(props.workspaceId);
+                            local.keep({ ...person, ...changed });
+                            reloadInvited();
+                          }}
+                          onRemoved={() => removed(true)}
+                          onRestored={() => removed(false)}
+                        />
+                      );
+                    })}
+                    {linkPane.people}
+                  </section>
+                ) : null}
+
+                {linkPane.content}
+              </EmailShareForm>
+            </div>
           </div>
         </div>
       </div>
@@ -610,6 +637,9 @@ function InvitedPersonRow(props: {
   workspaceId: string;
   target: RelayShareTarget;
   person: ListedPerson;
+  // Just invited here, with the canvas's apps they don't have yet.
+  fresh: boolean;
+  apps: readonly string[];
   // From the saved list, so nothing changes their access until the check ends.
   checking: boolean;
   shareRemovals: ShareRemovalNotices | undefined;
@@ -624,6 +654,11 @@ function InvitedPersonRow(props: {
   const { person, workspaceId, shareRemovals, onResend } = props;
   const appCanvas = props.target.kind === "paths" && props.target.canvas;
   const { appsOpen, setAppsOpen } = props;
+  // Offered once: from then on, Apps… in the access menu opens them.
+  const [offered, setOffered] = useState(false);
+  useEffect(() => {
+    if (appsOpen) setOffered(true);
+  }, [appsOpen]);
   const canvas = props.target.kind === "paths" && sharesCanvas(props.target.paths);
   const second: InvitationPart = canvas ? "browser" : "code";
   const invitation = useInvitation(person, canvas, props.onEnded, props.onCodeOnly);
@@ -681,17 +716,16 @@ function InvitedPersonRow(props: {
       workspaceId={workspaceId}
       target={props.target}
       person={person}
+      fresh={props.fresh}
       detail={
         <>
           {copied.feedback !== null ? (
             <span className={copied.feedback === "failed" ? "text-danger" : undefined}>
               {copied.words[copied.feedback]}
             </span>
-          ) : resend.words !== null ? (
-            <span className={resend.failed ? "text-danger" : undefined}>{resend.words}</span>
-          ) : (
-            invitedByEmailWords(person.signedIn)
-          )}
+          ) : person.signedIn === false ? (
+            "Pending"
+          ) : null}
           <span role="status" aria-live="polite" className="sr-only">
             {copied.feedback === null && resend.words !== null ? resend.words : copied.announcement}
           </span>
@@ -703,7 +737,7 @@ function InvitedPersonRow(props: {
           ? [
               {
                 id: "apps",
-                label: appsOpen ? "Hide apps" : "Manage apps…",
+                label: appsOpen ? "Hide apps" : "Apps…",
                 onSelect: () => setAppsOpen(!appsOpen),
               },
             ]
@@ -743,6 +777,25 @@ function InvitedPersonRow(props: {
       ]}
       onAccessChanged={props.onAccessChanged}
     >
+      {copied.feedback === null && resend.words !== null ? (
+        <p className={`m-0 text-[12px] leading-4 ${resend.failed ? "text-danger" : "text-muted"}`}>
+          {resend.words}
+        </p>
+      ) : null}
+      {props.apps.length > 0 && !offered && !appsOpen && !props.checking ? (
+        <div data-testid="share-include-apps">
+          <ShareSettingRow
+            name={
+              props.apps.length === 1 ? basenameOf(props.apps[0]!) : `${props.apps.length} apps`
+            }
+            title={props.apps.join(", ")}
+          >
+            <GhostButton className="-mr-2" onClick={() => setAppsOpen(true)}>
+              Include…
+            </GhostButton>
+          </ShareSettingRow>
+        </div>
+      ) : null}
       {appCanvas && appsOpen && !removing && !props.checking ? (
         <CanvasShareApps
           key={`${workspaceId}:${appCanvas.id}:${person.grantId}:${person.generation}`}

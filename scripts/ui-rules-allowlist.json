@@ -52,7 +52,7 @@
       "raw-duration": 1
     },
     "apps/desktop/src/renderer/useRelayShareLinkPane.tsx": {
-      "raw-duration": 2
+      "raw-duration": 1
     },
     "apps/desktop/src/renderer/workbench/ChatPosts.tsx": {
       "impact": 1,

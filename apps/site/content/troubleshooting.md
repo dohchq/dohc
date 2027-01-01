@@ -73,7 +73,7 @@ If an app your agent built can't use a list, check **… → App access** on the
 
 A canvas link leaves out the Room and lists. [Invite the person by email](/docs/canvas#invite-someone) and include the list. A single record card stays out of the invitation. Check the whole list before sharing it. Your filters don't limit what others can read.
 
-Use **Manage apps…** to include an app separately. Check which list actions the person can use. If they only need to fill out a form, [publish the form](/docs/share-an-app) instead.
+To include an app separately, open the person's access menu in Share and choose **Apps…**. Check which list actions the person can use. If they only need to fill out a form, [publish the form](/docs/share-an-app) instead.
 
 ## I can't edit a synced list offline
 

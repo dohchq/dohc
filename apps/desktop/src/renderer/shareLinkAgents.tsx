@@ -1,5 +1,5 @@
 import { TriangleAlert } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LINK_SECRET_PATTERN } from "@dohc/security-contract/wire-patterns";
 import type { RelayShareLinkAgent } from "../ipc/bridgeContract";
 import { withErrorWords } from "../ipc/errorWords";
@@ -9,8 +9,9 @@ import {
   disconnectedAgentKey,
   type ShareRemovalNotices,
 } from "./shell/useShareRemovalNotices";
-import { GhostButton, RetryRow, SecondaryButton, SectionLabel } from "./ui/controls";
+import { GhostButton, RetryRow, SecondaryButton } from "./ui/controls";
 import type { CopySecret } from "./ui/CopyButton";
+import { ShareSettingRow } from "./shareAccess";
 import { ChatAvatar } from "./workbench/ChatAvatar";
 import { neutralPresentation } from "./workbench/actorPresentation";
 
@@ -126,14 +127,13 @@ export function useLinkAgentDisconnects(
   };
 }
 
-export const shortTimestamp = new Intl.DateTimeFormat(undefined, {
+const shortTimestamp = new Intl.DateTimeFormat(undefined, {
   dateStyle: "short",
   timeStyle: "short",
 });
 
 /**
- * The agents connected through one link, with Disconnect. Nothing shows
- * until the relay names an agent or another page. Each answer lands only on
+ * The agents connected through one link, with Disconnect. Each answer lands only on
  * the link and read that asked for it; the parent keys this list by
  * workspace and link. A read that failed is one line with Try again.
  */
@@ -144,6 +144,8 @@ export function LinkAgentsList(props: {
   // Bumped when the links change, so Reset and End show here too.
   revision: number;
   disconnects: LinkAgentDisconnects;
+  // What connects another agent, at the end of the heading's line.
+  actions?: ReactNode;
 }) {
   const [agents, setAgents] = useState<readonly RelayShareLinkAgent[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -194,24 +196,21 @@ export function LinkAgentsList(props: {
   const shown = agents.filter(
     (agent) => props.disconnects.stateOf(link, agent.connectionId)?.kind !== "gone",
   );
-  if (shown.length === 0 && failedCursor === undefined && nextCursor === null) return null;
   return (
     <section
       data-testid={`share-link-agents-${props.grantId}`}
-      aria-labelledby={`share-link-agents-heading-${props.grantId}`}
+      aria-label="Agents"
       className="flex flex-col"
     >
-      <div className="flex h-6 items-center gap-2">
-        <SectionLabel as="h4" id={`share-link-agents-heading-${props.grantId}`} className="m-0">
-          Agents
-        </SectionLabel>
+      <ShareSettingRow name="Agents">
         {shown.length > 0 ? (
-          <span className="text-[12px] text-subtle">
+          <span className="text-[12px] text-muted">
             {shown.length}
-            {nextCursor !== null ? "+" : ""}
+            {nextCursor !== null ? "+" : ""} connected
           </span>
         ) : null}
-      </div>
+        {props.actions}
+      </ShareSettingRow>
       {shown.length > 0 ? (
         <ul className="m-0 flex list-none flex-col p-0">
           {shown.map((agent) => {
@@ -233,18 +232,19 @@ export function LinkAgentsList(props: {
                   size="comment"
                 />
                 <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-[13px] text-ink" title={name}>
+                  <span
+                    className="truncate text-[13px] text-ink"
+                    title={agent.reportedName === null ? name : `${name}\nName reported by agent`}
+                  >
                     <bdi>{name}</bdi>
-                    <span className="sr-only">, agent</span>
+                    <span className="sr-only">
+                      {agent.reportedName === null ? ", agent" : ", agent, name reported by agent"}
+                    </span>
                   </span>
                   <span className="text-[12px] text-subtle">
-                    {agent.reportedName === null ? "No name reported" : "Name reported by agent"}
-                    {" · "}
-                    <span className="whitespace-nowrap">
-                      {agent.lastActionAtMs === null
-                        ? `Signed in ${shortTimestamp.format(agent.connectedAtMs)}`
-                        : `Last action ${shortTimestamp.format(agent.lastActionAtMs)}`}
-                    </span>
+                    {agent.lastActionAtMs === null
+                      ? `Signed in ${shortTimestamp.format(agent.connectedAtMs)}`
+                      : `Last action ${shortTimestamp.format(agent.lastActionAtMs)}`}
                   </span>
                   {failure ? (
                     <p

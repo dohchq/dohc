@@ -1,12 +1,13 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { sharedCollectionOf } from "@dohc/security-contract/share-selector";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { canvasFolder } from "../../canvasLayout";
 import type { CanvasFile, CanvasFileStay, CanvasPerson } from "../../ipc/canvasFileMoveOperations";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
-import { basenameOf, dirnameOf } from "../path";
-import { RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
+import { dirnameOf } from "../path";
+import { ShareSettingRow } from "../shareAccess";
+import { RetryRow, SecondaryButton } from "../ui/controls";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 
@@ -66,7 +67,6 @@ export function CanvasShareFiles(props: {
   onMoved: () => Promise<void>;
 }) {
   const { workspaceId, canvasId, revision } = props;
-  const heading = useId();
   const section = useRef<HTMLElement>(null);
   // Where each file moved here came from, by its reference.
   const [cameFrom, setCameFrom] = useState<ReadonlyMap<string, string>>(new Map());
@@ -176,71 +176,32 @@ export function CanvasShareFiles(props: {
     const from = dirnameOf(file.backTo ?? file.path);
     // Two files of one name are told apart by their folders.
     const twin = names.some((name, other) => other !== n && name === names[n]);
-    return { file, name: twin ? `${names[n]} (${from || "top of this home"})` : names[n]!, from };
+    return { file, name: twin ? `${names[n]} (${from || "top of this home"})` : names[n]! };
   });
-  const left = rows.filter(({ file }) => file.backTo === undefined);
-  const answers = left.map(({ file }) => stays(file));
-  // Someone has the canvas already, so this isn't only about whom the owner invites next.
-  const had = [...(answered?.values() ?? [])].some(
-    ({ stays: why, people }) =>
-      people.length > 0 || why === "canvas-linked" || why === "canvas-group",
-  );
   return (
     <section
       ref={section}
       tabIndex={-1}
-      aria-labelledby={heading}
-      className="flex flex-col gap-2 outline-none"
+      aria-label="Files outside this canvas"
+      className="flex flex-col outline-none"
     >
-      <div className="flex flex-col gap-1">
-        <SectionLabel as="h3" id={heading} className="m-0">
-          Files outside this canvas
-        </SectionLabel>
-        {left.length ? (
-          <p className="m-0 text-[12px] leading-4 text-muted">
-            <span className="text-ink">
-              They {had ? "don’t" : "won’t"} see{" "}
-              {left.length <= 2
-                ? left.map(({ name }) => name).join(" or ")
-                : left.length === rows.length
-                  ? `these ${left.length} files`
-                  : `${left.length} of these files`}
-              .
-            </span>{" "}
-            {answers.includes(null)
-              ? "Move a file here to include it, without images or files it links to."
-              : null}
-            {/* Inviting someone shares the comments that are there, so this is about a move only. */}
-            {had && answers.includes(null)
-              ? " Earlier comments stay with you, except threads already shared here."
-              : null}
-          </p>
-        ) : null}
-      </div>
       {unchecked ? (
         <RetryRow testId="canvas-share-files-unchecked" onRetry={() => void retry()}>
           dohc couldn’t check who can open this canvas.
         </RetryRow>
       ) : null}
-      <ul className="m-0 flex list-none flex-col gap-2 p-0">
-        {rows.map(({ file, name, from }) => {
+      <ul className="m-0 flex list-none flex-col p-0">
+        {rows.map(({ file, name }) => {
           const { reference, path, backTo } = file;
           const back = backTo !== undefined;
           const why = stays(file);
           const { people = [] } = answered?.get(reference) ?? {};
           return (
-            <li key={reference} className="flex flex-col gap-1" onClickCapture={onlyFirstClick}>
-              <div className="flex items-center gap-2 text-[13px]">
-                <span title={backTo ?? path} className="min-w-0 flex-1 truncate text-ink">
-                  {name}
-                </span>
-                <span className="text-[12px] text-muted">
-                  {why && why !== "unchecked"
-                    ? STAYS[why]
-                    : back
-                      ? "In this canvas now"
-                      : from && `In ${basenameOf(from)}`}
-                </span>
+            <li key={reference} onClickCapture={onlyFirstClick}>
+              <ShareSettingRow name={name} title={backTo ?? path}>
+                {why && why !== "unchecked" ? (
+                  <span className="text-right text-[12px] leading-4 text-muted">{STAYS[why]}</span>
+                ) : null}
                 {shown(file) ? (
                   <SecondaryButton
                     size="compact"
@@ -248,20 +209,27 @@ export function CanvasShareFiles(props: {
                     // Not disabled, which would drop keyboard focus from the button pressed.
                     aria-disabled={moving !== null || settling || undefined}
                     aria-label={back ? `Move ${name} back` : `Move ${name} here`}
+                    title={
+                      back
+                        ? undefined
+                        : "Images and files it links to stay behind, and so do earlier comments."
+                    }
                     onClick={() => void move(file)}
                   >
                     {moving === reference ? "Moving…" : back ? "Move back" : "Move here"}
                   </SecondaryButton>
-                ) : null}
-              </div>
+                ) : why ? null : (
+                  <span className="text-[12px] text-muted">{back ? "Shared" : "Not shared"}</span>
+                )}
+              </ShareSettingRow>
               {people.length ? (
-                <p className="m-0 break-words text-[12px] leading-4 text-muted">
+                <p className="m-0 break-words pb-2 text-[12px] leading-4 text-muted">
                   {AND.format(people.map(({ name }) => name))}{" "}
                   {!back ? "will see it." : people.length === 1 ? "sees it." : "see it."}
                 </p>
               ) : null}
               {failed?.reference === reference ? (
-                <p role="alert" className="m-0 text-[12px] leading-4 text-danger">
+                <p role="alert" className="m-0 pb-2 text-[12px] leading-4 text-danger">
                   {failed.words ??
                     // The line above already says it when the newest check found that too.
                     `It didn’t move.${failed.why && !(unchecked && failed.why === "unchecked") ? ` ${STAYS[failed.why]}.` : ""}`}

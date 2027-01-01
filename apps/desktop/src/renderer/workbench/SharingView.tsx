@@ -1063,7 +1063,6 @@ function PersonRow(props: {
                   actions={menuActions}
                   disabled={writing || checking}
                   testId={`sharing-person-access-${grant.grantId}`}
-                  width={288}
                   align="end"
                   onPick={(next) => void pickAccess(next)}
                 />
