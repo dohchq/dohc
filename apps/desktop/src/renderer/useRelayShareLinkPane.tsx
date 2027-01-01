@@ -882,6 +882,7 @@ export function useRelayShareLinkPane(props: {
       setOwnerAppendBusy(null);
       setOwnerMutationBusy(null);
       setOwnerConfirmation(null);
+      setNewMenuOpen(false);
     };
   }, [linkScope, props.visible]);
 
@@ -1734,6 +1735,7 @@ export function useRelayShareLinkPane(props: {
 
   function openDraft(next: LinkDraft) {
     focusAfterRender.current = { kind: "control", testIds: ["share-link-draft-access"] };
+    setOwnerConfirmation(null);
     setDraft(next);
   }
 
@@ -2135,7 +2137,6 @@ export function useRelayShareLinkPane(props: {
         data-testid="share-link-draft"
         className="flex flex-col gap-1 border-t border-line pt-3"
       >
-        <EscapeStep leave={linkBusy || mutationBusy !== null ? null : cancelDraft} />
         <ShareSettingRow name="New link" title={newLinkReach(props.target)}>
           <ShareAccessMenu
             label="Link access"
@@ -3139,6 +3140,10 @@ export function useRelayShareLinkPane(props: {
                 className="flex flex-col gap-3"
               >
                 <EscapeStep leave={linkBusy || mutationBusy !== null ? null : closePage} />
+                {/* Above the page's questions, which are always asked after it. */}
+                {draft !== null ? (
+                  <EscapeStep leave={linkBusy || mutationBusy !== null ? null : cancelDraft} />
+                ) : null}
                 {problems}
                 {renderPage(page.group, page.row)}
                 {linkErrorLine}

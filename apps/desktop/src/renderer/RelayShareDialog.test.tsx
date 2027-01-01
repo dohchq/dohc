@@ -1614,8 +1614,27 @@ describe("people and links on one surface", () => {
     await user.keyboard("{Escape}");
     expect(screen.queryByTestId("share-link-confirmation")).toBeNull();
     expect(document.activeElement).toBe(screen.getByTestId("share-link-reset"));
-    await user.keyboard("{Escape}");
+    // The comments were drawn again with the page.
+    const block = () =>
+      within(screen.getByTestId("share-comment-note")).getByRole("button", { name: "Block" });
+    const draft = () => screen.queryByTestId("share-link-draft");
+
+    // A new link drops the question, and one asked after it goes first.
+    await openSeparateLink(user);
     expect(question()).toBeNull();
+    await user.click(block());
+    await chooseLinkAccess(
+      user,
+      screen.getByTestId("share-link-access-kept").parentElement!,
+      "Can comment",
+    );
+    expect(await screen.findByTestId("share-link-confirmation")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("share-link-confirmation")).toBeNull();
+    await user.keyboard("{Escape}");
+    expect([question(), draft() !== null]).toEqual([null, true]);
+    await user.keyboard("{Escape}");
+    expect(draft()).toBeNull();
     expect(screen.getByTestId("share-link-page")).toBeTruthy();
     await user.keyboard("{Escape}");
     expect(closed).not.toHaveBeenCalled();
