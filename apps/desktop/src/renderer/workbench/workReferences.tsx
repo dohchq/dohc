@@ -413,7 +413,6 @@ export function WorkRefPeekBody(
             collectionName: folder || "Collection",
             fields: [],
             excerpt: "",
-            hint: "Open to view details",
           };
         }
         const invoked = await bridge().dataset({
@@ -479,7 +478,6 @@ export function WorkRefPeekBody(
         collectionName={data.collectionName}
         fields={data.fields}
         excerpt={data.excerpt}
-        hint={data.hint}
       />
     );
   }

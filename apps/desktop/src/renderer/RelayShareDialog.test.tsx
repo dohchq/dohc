@@ -553,9 +553,9 @@ describe("RelayShareDialog", () => {
     view.rerender(sheet(true));
     const uploads = screen.getByTestId("share-setup").textContent;
     expect(uploads).toContain("whole home");
-    expect(uploads).toContain("every canvas and Room");
+    expect(uploads).toContain("every canvas, Room and file, with History");
     expect(uploads).toContain("Lists move to the server and stay there if you turn sync off");
-    expect(uploads).toContain("gets only this canvas");
+    expect(uploads).toContain("get only this canvas");
     await user.click(screen.getByRole("button", { name: "Set up sync" }));
     expect(start).toHaveBeenCalledOnce();
     expect(context.openSyncSettings).not.toHaveBeenCalled();
@@ -597,7 +597,7 @@ describe("RelayShareDialog", () => {
       <RelayShareDialog workspaceId="physical-ws-1" target={PRINT_FAIR} onClose={() => {}} />,
     );
     expect((await screen.findByTestId("canvas-share-link-terms")).textContent).toBe(
-      "A link shares the canvas files and layout without the Room or lists.",
+      "Shares files and layout, not the Room or lists.",
     );
     view.unmount();
     render(
@@ -1234,7 +1234,7 @@ codex mcp login dohc-share`);
     });
     expect(
       await within(groupA).findByText(
-        "Link comments are paused. People with links can still read everything.",
+        "Link comments paused. People with links can still read everything.",
       ),
     ).toBeTruthy();
     expect(within(groupA).getByRole("button", { name: "Unblock" })).toBeTruthy();
@@ -1252,7 +1252,7 @@ codex mcp login dohc-share`);
     await vi.waitFor(() => {
       expect(
         within(groupA).queryByText(
-          "Link comments are paused. People with links can still read everything.",
+          "Link comments paused. People with links can still read everything.",
         ),
       ).toBeNull();
     });
@@ -1270,7 +1270,7 @@ codex mcp login dohc-share`);
     expect(within(groupA).queryByText("A external")).toBeNull();
     expect(
       within(groupA).queryByText(
-        "Link comments are paused. People with links can still read everything.",
+        "Link comments paused. People with links can still read everything.",
       ),
     ).toBeNull();
     expect(

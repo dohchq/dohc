@@ -377,7 +377,7 @@ describe("owner app publication", () => {
       "trip/main.tsx",
     );
     expect(
-      screen.getByText("The app can use external services and send them data it receives."),
+      screen.getByText("Can use external services and send them data it receives."),
     ).toBeTruthy();
     expect(screen.getByTestId("app-publication-digest").textContent).toBe(prepared.candidateDigest);
     expect(document.activeElement).toBe(
@@ -404,7 +404,7 @@ describe("owner app publication", () => {
     render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />);
     await review();
     expect(screen.getByTestId("app-access-sign-in").textContent).toContain(
-      "People who open a share link can sign in with their email address.",
+      "Visitors can sign in by email. You and this app see the address.",
     );
   });
 
@@ -457,9 +457,7 @@ describe("owner app publication", () => {
       if (currentCapability !== "unavailable") {
         expect(screen.getByText("destination (required)")).toBeTruthy();
         expect(
-          screen.getByText(
-            "People with this share can read every response file and all its fields.",
-          ),
+          screen.getByText("People with this share can read every response and field."),
         ).toBeTruthy();
       }
       fireEvent.click(
@@ -469,9 +467,7 @@ describe("owner app publication", () => {
         api.publishOwnerApp.mock.calls.some(([input]) => input.action === "revokeCollection"),
       ).toBe(false);
       expect(
-        screen.getByText(
-          /Saved responses stay in your workspace, and copies already received cannot be removed\./,
-        ),
+        screen.getByText(/Saved responses stay here\. Copies already received can’t be removed\./),
       ).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Revoke access" }));
       await screen.findByText(
@@ -746,7 +742,7 @@ describe("owner app publication", () => {
       expect(screen.getByTestId("app-access-boundary").textContent).toBe(
         "Uses only this Collection's approved actions. It cannot read other workspace files.",
       );
-      expect(access.textContent).toContain("It can send what it receives to other websites.");
+      expect(access.textContent).toContain("Can send what it receives to other websites.");
       expect(screen.getByRole("heading", { name: "What it can reach" })).toBeTruthy();
       expect(await screen.findByRole("heading", { name: "Publish" })).toBeTruthy();
       expect(screen.getByTestId("app-publish-link-state").textContent).toBe(

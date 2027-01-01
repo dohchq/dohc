@@ -74,9 +74,9 @@ test("@canvas-cutover-shares a received Room reply goes only to my agent until I
           .locator("[data-message-id]")
           .filter({ hasText: note.reply });
         await open(reply, note.reply);
-        await ask.getByText("Review quoted details").click();
+        await ask.getByText("Review what your agent receives").click();
         await expect(ask.locator("details[open]")).toContainText("Account e2e-canvas-owner");
-        await ask.getByText("Review quoted details").click();
+        await ask.getByText("Review what your agent receives").click();
         await ask.getByText(/What your agent can read/).click();
         await expect(ask.getByText("List · Stock")).toBeVisible();
         await expect(ask).not.toContainText("List · Prices");

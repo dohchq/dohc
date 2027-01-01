@@ -571,16 +571,7 @@ function ThreadAgentBoxes(props: {
         <PageRow
           testId="agent-thread-workspace"
           icon={<Folder size={14} />}
-          label={
-            <>
-              Forward from this workspace
-              {serves ? null : (
-                <span className="mt-1 block text-[12px] text-muted">
-                  Its thread gets no messages from this workspace.
-                </span>
-              )}
-            </>
-          }
+          label="Forward from this workspace"
         >
           <span className={VALUE}>
             {/* Another agent or workspace starts the switch over. */}
@@ -1055,7 +1046,7 @@ export function AgentPage(props: {
                 </PageRow>
               </div>
               <p className="m-0 mt-2 text-[12px] text-muted">
-                {`MCP edits (and CLI commands with --agent-id and its secret) already show as ${agent.name}'s. Start a run to also mark direct file edits in this workspace.`}
+                {`Start a run to mark direct file edits in this workspace as ${agent.name}'s.`}
               </p>
             </>
           ) : null}

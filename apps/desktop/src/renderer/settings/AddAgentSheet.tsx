@@ -644,7 +644,7 @@ export function AddAgentSheet(props: {
         </div>
         <p data-testid="agent-add-link-note" className="m-0 -mt-2 text-[12px] text-muted">
           {link.link !== null
-            ? "Copy the link and add it as a custom MCP connector in Claude, ChatGPT, OpenClaw, or another MCP app. Your browser opens to name it and choose what it can reach."
+            ? "Add the link as a custom MCP connector. Your browser opens to choose what it can reach."
             : `Sync this workspace to ${link.host} to give an agent a link.`}
         </p>
         {cloudWarning !== null ? (
@@ -689,16 +689,9 @@ export function AddAgentSheet(props: {
             }}
           />
         </div>
-        {config !== null || link.status === "no-server" ? (
+        {config !== null ? (
           <p data-testid="agent-add-mcp-note" className="m-0 -mt-2 text-[12px] text-muted">
-            {[
-              config !== null ? MCP_SETUP : null,
-              link.status === "no-server"
-                ? "To connect Claude, ChatGPT, or OpenClaw with a link instead, sign in to a server and sync this workspace."
-                : null,
-            ]
-              .filter(Boolean)
-              .join(" ")}
+            {MCP_SETUP}
           </p>
         ) : null}
       </>

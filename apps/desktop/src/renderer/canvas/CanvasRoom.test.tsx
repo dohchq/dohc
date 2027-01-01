@@ -337,8 +337,7 @@ it("drops an explicit request when sharing changes and never restores it", async
 });
 
 it("says who can read a Room only while its canvas may be shared", async () => {
-  const audience = () =>
-    screen.queryByText("Everyone invited to this canvas can read its history.");
+  const audience = () => screen.queryByText("Everyone invited can read its history.");
   const view = render(room("Shop"));
   expect(audience()).toBeNull();
   for (const shared of [true, "canvas"] as const) {

@@ -242,7 +242,7 @@ it("drops an old home's late review and offers no action under another account",
   });
   await screen.findByText(/Checking the draft/);
   rerender(page("other"));
-  await screen.findByText(/current account/);
+  await screen.findByText(/This account can’t manage/);
   expect(await screen.findByRole("button", { name: "Disconnect" })).toBeTruthy();
   await act(async () =>
     pending.resolve({ account, items: [], review: { ...form, digest: "a".repeat(64) } }),

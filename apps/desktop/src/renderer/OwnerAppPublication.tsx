@@ -2460,8 +2460,7 @@ export function OwnerAppReviewDialog(
                   Restore earlier version
                 </h3>
                 <p className="m-0 text-[13px] text-muted">
-                  Restores this previously approved version on this device. Files in{" "}
-                  {props.personal ? "the app’s" : "your workspace"} folder do not change.
+                  Restores this version on this device. Your files don’t change.
                 </p>
               </div>
               {approval && !prepared.change
@@ -2521,8 +2520,8 @@ export function OwnerAppReviewDialog(
               </h3>
               <p className="m-0 text-[13px] text-ink">
                 {reactivating
-                  ? "Republish this stored revision. It does not include later source edits."
-                  : "Publishes the app as it is now. Later edits wait until you publish changes."}
+                  ? "Later source edits aren’t included."
+                  : "Later edits wait until you publish changes."}
               </p>
               <div className="text-[12px] text-muted">
                 <span className="font-medium text-ink">Link</span>
@@ -2862,9 +2861,7 @@ export function OwnerAppReviewDialog(
               <div>
                 <h3 className="m-0 text-[13px] font-medium text-ink">Publish this app</h3>
                 {synced === false ? (
-                  <p className="mb-0 mt-1 text-[12px] text-muted">
-                    {publishGuidance} Opening on this device does not need sync.
-                  </p>
+                  <p className="mb-0 mt-1 text-[12px] text-muted">{publishGuidance}</p>
                 ) : null}
               </div>
               {synced === false ? null : (
@@ -2965,9 +2962,8 @@ export function OwnerAppReviewDialog(
           }}
         >
           <p>
-            The app stays published, but it can no longer read the Collection or accept responses
-            through dohc. Saved responses stay in your workspace, and copies already received cannot
-            be removed.
+            The app stays published but can’t read the Collection or accept responses through dohc.
+            Saved responses stay here. Copies already received can’t be removed.
           </p>
           {pendingRevoke.manifestUnavailable ? (
             <p className="text-warning">
@@ -2997,16 +2993,16 @@ export function OwnerAppReviewDialog(
         >
           <p>
             {firstWithdraw.linkCurrent
-              ? "This stops app access on this link. The share link still works for the files it shares."
-              : "This stops access through this publication."}{" "}
-            Copies sent elsewhere stay with their recipients.
+              ? "Stops app access on this link. The link still shares its files."
+              : "Stops access through this publication."}{" "}
+            Copies sent elsewhere stay.
           </p>
           <p>
             {!firstWithdraw.linkCurrent
               ? "This publication belongs to a changed link. Choose a current link to publish the app again."
               : firstWithdraw.manifestUnavailable
                 ? "Source details are unavailable. This publication may belong to another app and cannot be republished."
-                : "You can review this stored revision and publish it again."}
+                : "You can publish this revision again."}
           </p>
           <p
             className={`break-all text-[12px] ${firstWithdraw.manifestUnavailable ? "font-mono" : ""}`}

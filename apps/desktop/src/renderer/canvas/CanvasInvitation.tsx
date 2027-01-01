@@ -250,25 +250,25 @@ export function CanvasInvitation({ paths, access, lists, included, collections }
             : access === "comment"
               ? "Read and comment"
               : "Read only"}
-          . Every synced file in this canvas, now or later, placed or not. List folders stay out,
-          past ones too, except records you include.
+          . Every synced file here, now or later, placed or not. List folders, even former ones,
+          stay out except records you include.
         </p>
         <p className="m-0">
           <strong className="font-medium text-ink">Room</strong> ·{" "}
-          {access === "view" ? "Read" : "Read and post"}. The whole history, including quotes from
-          work you leave out. It opens from its widget.
+          {access === "view" ? "Read" : "Read and post"}. All history, including quotes from work
+          you leave out.
         </p>
         <p className="m-0">
           <strong className="font-medium text-ink">Layout</strong> ·{" "}
           {access === "edit"
-            ? "They can move and resize the widgets open to them."
+            ? "Can move and resize widgets they can open."
             : "Only you arrange it."}{" "}
-          Web widgets, saved searches and filters stay out, by email or link. Older servers and
-          existing copies may still show them. People see every record their access allows.
+          Web widgets, searches and filters stay out, but older servers or copies may show them.
+          Filters don’t hide records.
         </p>
         <p className="m-0">
-          <strong className="font-medium text-ink">Apps</strong> · Left out until you include one in
-          Manage apps, after inviting. Other shares stay the same.
+          <strong className="font-medium text-ink">Apps</strong> · Left out until you include them
+          in Manage apps, after inviting.
         </p>
       </div>
     </section>

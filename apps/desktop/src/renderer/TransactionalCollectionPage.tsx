@@ -3691,9 +3691,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               <RecordProperties {...recordFields} record={panelRecord} omitFields={nameOmitted} />
               {recordActions.length ? (
                 <div className="mt-4 flex flex-col gap-2">
-                  <p className="m-0 text-[12px] text-muted">
-                    Choose an action to review its inputs before running it.
-                  </p>
                   <div className="flex flex-wrap gap-2">
                     {recordActions.map((operation) => (
                       <SecondaryButton

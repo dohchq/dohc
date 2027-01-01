@@ -327,9 +327,9 @@ function nothingOffered(dataset: DatasetDescription) {
 }
 
 const RECORD_ACCESS: Record<ShareAccess, string> = {
-  view: "They can read the records and their comments.",
-  comment: "They can read the records and comment on them.",
-  edit: "They can add, change and delete records, and see earlier versions.",
+  view: "Can read records and comments.",
+  comment: "Can read and comment on records.",
+  edit: "Can add, change and delete records, and see earlier versions.",
 };
 const FIRST_RECORDS = 5;
 
@@ -365,11 +365,9 @@ function DocumentListReach({ list, access }: { list: DocumentList; access: Share
         ) : null}
       </p>
       <p className="m-0">
-        {RECORD_ACCESS[access]} Only you change its fields and views. Automations, images and other
-        files in {list.name} stay private.
-        {access === "edit" && list.automated
-          ? " Records they change can run its automations."
-          : null}
+        {RECORD_ACCESS[access]} Only you change its fields and views. Its automations, images and
+        other files stay private.
+        {access === "edit" && list.automated ? " Their changes can run automations." : null}
       </p>
     </div>
   );

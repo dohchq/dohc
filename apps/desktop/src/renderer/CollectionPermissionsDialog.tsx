@@ -262,9 +262,6 @@ function Permissions({
         <h2 id="collection-access-title" className="m-0 text-base font-semibold text-ink">
           Collection access
         </h2>
-        <p className="m-0 text-[13px] text-muted">
-          Choose who can use this Collection and which actions they can run.
-        </p>
         {page?.place?.kind === "server" ? (
           <p className="m-0 text-[12px] text-muted">This Collection is on {page.place.host}.</p>
         ) : null}
@@ -298,7 +295,7 @@ function Permissions({
             </RetryRow>
           ) : people.value && !recipients.length ? (
             <p className="m-0 text-[12px] text-muted">
-              Share a workspace file or folder with a person first. They must accept the invitation.
+              Share a file or folder with someone first. They must accept.
             </p>
           ) : null}
           <OperationPicker
@@ -309,8 +306,7 @@ function Permissions({
             onChange={setSelected}
           />
           <p className="m-0 text-[12px] text-muted">
-            Saving replaces this person's allowed actions for this Collection. Source permissions
-            remain separate.
+            Replaces this person’s allowed actions here. Source permissions stay separate.
           </p>
           {/* aria-disabled, not disabled, while busy, so the pressed button keeps focus and can retry. */}
           <div>

@@ -1414,7 +1414,6 @@ export function MentionComposer(props: {
                 id: "choose",
                 label: combine ? "Attach files…" : "Choose files…",
                 icon: <Paperclip size={14} aria-hidden />,
-                description: `Saves a copy in ${destination}`,
                 testId: `${props.testIdPrefix}-attach-choose`,
                 onSelect: () => addFiles(),
               },
@@ -1444,8 +1443,7 @@ export function MentionComposer(props: {
               data-testid={`${props.testIdPrefix}-attach-note`}
               className="border-t border-line px-2 pb-1 pt-1.5 text-[12px] leading-[17px] text-muted"
             >
-              Anyone who can open {destination} can see the copy. You can also drop or paste files
-              here.
+              Saves a copy that anyone who can open {destination} can see.
             </p>
           </Menu>
         ) : null}

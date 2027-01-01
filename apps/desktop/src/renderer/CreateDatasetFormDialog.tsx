@@ -325,12 +325,8 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
         <div className="shrink-0 border-b border-line px-5 py-4">
           <h2 className="m-0 text-base font-semibold text-ink">Create form</h2>
           <p className="m-0 mt-1 break-words text-[13px] text-muted">
-            Answers go straight into{" "}
-            <strong className="font-medium text-ink">
-              {dataset.name}
-              {dataset.name !== table.name ? ` · ${table.name}` : ""}
-            </strong>
-            .
+            {dataset.name}
+            {dataset.name !== table.name ? ` · ${table.name}` : ""}
           </p>
         </div>
         <div className="min-h-0 overflow-y-auto min-[900px]:grid min-[900px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] min-[900px]:overflow-hidden">
@@ -441,8 +437,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                         </select>
                       </label>
                       <p className="m-0 text-[12px] text-muted">
-                        Anyone with this form can call the selected action and read its complete
-                        output. Review its source before sharing.
+                        Anyone with this form can run this action and read everything it returns.
                       </p>
                       {props.onPrepareChoices && field.relation?.datasetId === dataset.datasetId ? (
                         <details>
@@ -450,8 +445,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                             Create public choices
                           </summary>
                           <p className="text-[12px] text-muted">
-                            The new action exposes every related record's ID and selected label.
-                            Choose a label safe to share.
+                            Shares every related record’s ID and this label.
                           </p>
                           <label className="text-[12px] text-muted">
                             Public label
@@ -486,8 +480,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                             </select>
                           </label>
                           <p className="text-[12px] text-muted">
-                            This changes the Collection's rules. Existing apps need review before
-                            using the new revision.
+                            Changes the Collection’s rules, so existing apps need review.
                           </p>
                           <p className="text-[12px] text-muted">
                             After approving, open Create form again and choose the new public
@@ -553,7 +546,6 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                 <span className="ml-2 break-all text-[12px] text-muted">{appRoot}</span>
               </summary>
               <div className="mt-2">
-                <p className="mb-2 mt-0">The app source stays in this workspace folder.</p>
                 <label className="text-[12px] text-muted">
                   App folder
                   <input
@@ -583,9 +575,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
             </p>
           ) : null}
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <p className="m-0 mr-auto text-[12px] text-muted">
-              Next, review the app before it runs. Sharing is a separate step.
-            </p>
+            <p className="m-0 mr-auto text-[12px] text-muted">Not published yet.</p>
             <SecondaryButton disabled={pending} onClick={close}>
               Cancel
             </SecondaryButton>

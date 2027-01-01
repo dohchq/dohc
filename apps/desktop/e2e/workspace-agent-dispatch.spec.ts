@@ -1207,9 +1207,9 @@ test("Ask my agent keeps a Room question and a canvas change out of chat", async
     const history = page.getByRole("dialog", { name: "History", exact: true });
     await history.getByRole("button", { name: "Ask my agent about Layout" }).first().click();
     await expect(ask.locator("blockquote")).toContainText("Layout");
-    await ask.getByText("Review quoted details").click();
+    await ask.getByText("Review what your agent receives").click();
     await expect(ask.locator("details[open]")).toContainText("canvas.dohc.json");
-    await ask.getByText("Review quoted details").click();
+    await ask.getByText("Review what your agent receives").click();
     await question.fill("What changed on this canvas?");
     await capture("ask-change");
     await ask.getByRole("button", { name: "Ask Nova" }).click();

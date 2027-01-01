@@ -62,10 +62,6 @@ export function CollectionHistoryRevisionDetails(
   }
   return (
     <section aria-label="Fields and rules history" className="mt-3 space-y-3 text-[12px]">
-      <p className="m-0 text-muted">
-        Compare saved fields and rules. Restoring them opens a change to review against current
-        records.
-      </p>
       <div className="flex flex-wrap gap-2">
         <SecondaryButton disabled={busy || !props.onLoadRevision} onClick={() => void run(false)}>
           {busy ? "Preparing…" : "Compare change"}
@@ -88,11 +84,6 @@ export function CollectionHistoryRevisionDetails(
       </div>
       {versions && (
         <>
-          <p className="m-0 text-muted">
-            Review what will change before you approve. For a private list, History can also restore
-            an optional, owner-only field after later edits if its removal was the last change to
-            the list’s rules.
-          </p>
           <div className="grid gap-3">
             {versions.map((version, index) => (
               <section

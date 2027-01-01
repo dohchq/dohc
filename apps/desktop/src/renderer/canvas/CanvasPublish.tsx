@@ -168,12 +168,7 @@ export function CanvasPublish({
   if (!selected)
     return (
       <>
-        {!items.length && (
-          <p>
-            Publish a form from its widget’s … menu. You can end its link here even after you remove
-            the widget.
-          </p>
-        )}
+        {!items.length && <p>Publish a form from its widget’s … menu.</p>}
         <FormRows items={items} select={select} />
       </>
     );
@@ -204,7 +199,7 @@ export function CanvasPublish({
           Link ended. Your form and records stay here.{" "}
           {active &&
             !paused &&
-            "Keep this workspace open and stay signed in to receive any remaining submissions."}
+            "Keep this home open and stay signed in to receive remaining submissions."}
         </p>
       )}
       {active && paused ? (
@@ -232,9 +227,8 @@ export function CanvasPublish({
         <>
           {account && active ? (
             <p>
-              This app was published on {serverName(active.serverUrl)}. The current account can’t
-              manage its link. Disconnect to switch accounts. This pauses sync for every workspace
-              on this computer.
+              This account can’t manage the link on {serverName(active.serverUrl)}. Disconnect to
+              switch, which pauses sync for every workspace on this computer.
             </p>
           ) : active ? (
             <p>
@@ -242,10 +236,7 @@ export function CanvasPublish({
               submissions.
             </p>
           ) : (
-            <p>
-              Sign in to dohc Drive or your own server to publish this form. Signing in keeps your
-              files on this computer.
-            </p>
+            <p>Sign in to publish this form. Your files stay on this computer.</p>
           )}
           <CloudLogin
             embedded
@@ -301,9 +292,8 @@ export function CanvasPublish({
                   <p>Visitors can’t read, edit or delete records.</p>
                 </section>
                 <p>
-                  The server receives the compiled app, its file names, the list name and the rules
-                  for these fields. It keeps submission history, even after you end the link. The
-                  app can contact other websites.
+                  The server gets the app, its file names, the list name and field rules. It keeps
+                  submission history after the link ends. The app can contact other websites.
                 </p>
                 <details>
                   <summary>App files ({details.files.length})</summary>
@@ -313,8 +303,7 @@ export function CanvasPublish({
                 </details>
                 <p className="cv-publish-private">
                   <LockKeyhole size={15} />
-                  {!syncedHome && "Your files stay on this computer. "}This link shares no canvas,
-                  Room, private files or existing records.
+                  Shares no canvas, Room, private files or existing records.
                 </p>
               </>
             )}
@@ -323,8 +312,8 @@ export function CanvasPublish({
             {failure && <p role="alert">{failure.message}</p>}
             {confirm && (
               <p>
-                Ending this link stops new visits and submissions, including from open forms. It
-                can’t recall copies or stop other websites. A new link requires publishing again.
+                Stops new visits and submissions, even from open forms. Copies and other websites
+                aren’t affected. You can’t reopen this link.
               </p>
             )}
             <footer>
@@ -558,12 +547,7 @@ export function CanvasSyncedPublishedApps({
     !preSync.pending &&
     !listed.pending
   )
-    return (
-      <p>
-        Publish an app from its widget’s … menu. You can copy links or unpublish here even after you
-        remove the widget.
-      </p>
-    );
+    return <p>Publish an app from its widget’s … menu.</p>;
   return (
     <>
       {listed.error ? (

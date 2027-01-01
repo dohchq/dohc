@@ -271,7 +271,7 @@ function WorkSummaryRow({ added, control }: { added: boolean; control: WorkSumma
         </span>
         {added ? <NewMark /> : null}
         <span className="block text-muted">
-          Each day, whether you or your agent worked on a page or an app. Never which one or what
+          Whether you or your agent worked on a page or app each day. Never which one or what
           changed.
         </span>
         {control?.failure ? (
@@ -306,7 +306,7 @@ function AgentRow({ added }: { added: boolean }) {
         <span className="font-medium text-ink">Messages to your agent</span>
         {added ? <NewMark /> : null}
         <span className="block text-muted">
-          Can send your agent a message that this app writes, when you press its buttons.
+          Sends messages this app writes, when you press its buttons.
         </span>
       </span>
     </div>
@@ -325,8 +325,7 @@ export function SignInRow({ added = false }: { added?: boolean }) {
         <span className="font-medium text-ink">Visitor sign-in</span>
         {added ? <NewMark /> : null}
         <span className="block text-muted">
-          People who open a share link can sign in with their email address. This app and you see
-          the address.
+          Visitors can sign in by email. You and this app see the address.
         </span>
       </span>
     </div>
@@ -662,8 +661,8 @@ export function AppAccessSummary({
                   <Globe size={12} aria-hidden className="mt-0.5 shrink-0 text-subtle" />
                   <span className="min-w-0">
                     {external?.length
-                      ? "It can send what it receives, including what these services return, to other websites."
-                      : "It can send what it receives to other websites."}
+                      ? "Can send what it receives, including from these services, to other websites."
+                      : "Can send what it receives to other websites."}
                   </span>
                 </p>
               </>
@@ -889,8 +888,8 @@ function AudienceTable({
       </table>
       {choosable.length > blocked.length ? (
         <p className="m-0 px-3 py-2 text-[12px] text-muted">
-          Ticked reads show anyone with the link current records and later changes. Unpublish to
-          withdraw access.
+          Ticked reads show anyone with the link current records and later changes until you
+          unpublish.
         </p>
       ) : null}
       {blocked.map(({ operation }) => (
@@ -1061,8 +1060,8 @@ export function DatasetPermissionCard({
       <p className="m-0 flex items-start gap-2 border-t border-line px-3 py-2 text-[12px] text-muted">
         <ShieldCheck size={12} aria-hidden className="mt-0.5 shrink-0 text-subtle" />
         <span className="min-w-0">
-          This app uses only this Collection's approved actions. Its responses appear in the same
-          Collection, and approving this app does not change the Collection's rules.
+          Uses only approved actions. Responses appear in this Collection, and its rules stay the
+          same.
         </span>
       </p>
       <details className="border-t border-line px-3 py-2 text-[12px] text-muted">
@@ -1106,13 +1105,11 @@ export function CollectionPermissionCard({
       <div className="space-y-1.5 border-t border-line px-3 py-2 text-[12px] text-muted">
         <p className="m-0 flex items-start gap-2">
           <Info size={12} aria-hidden className="mt-0.5 shrink-0 text-subtle" />
-          <span className="min-w-0">
-            People with this share can read every response file and all its fields.
-          </span>
+          <span className="min-w-0">People with this share can read every response and field.</span>
         </p>
         <p className="m-0 flex items-start gap-2">
           <ShieldCheck size={12} aria-hidden className="mt-0.5 shrink-0 text-subtle" />
-          <span className="min-w-0">The app cannot change or delete existing records.</span>
+          <span className="min-w-0">The app can’t change or delete existing records.</span>
         </p>
       </div>
       {!compact ? (
@@ -1134,11 +1131,11 @@ export function ExternalNetworkCard({
     <div className="flex items-start gap-2 rounded-lg border border-line bg-panel-2 px-3 py-2.5 text-[12px] text-muted">
       <Globe size={14} aria-hidden className="mt-0.5 shrink-0 text-subtle" />
       <div className="min-w-0 space-y-1">
-        <p className="m-0">The app can use external services and send them data it receives.</p>
+        <p className="m-0">Can use external services and send them data it receives.</p>
         <p className="m-0">
           {sharedCollectionFiles
-            ? "Unpublishing stops new access through this app. The share link still opens its response files. Copies sent elsewhere stay."
-            : "Unpublishing stops new access through this app. It cannot remove copies sent elsewhere."}
+            ? "Unpublishing stops new access through this app. The link still opens response files. Copies sent elsewhere stay."
+            : "Unpublishing stops new access through this app. Copies sent elsewhere stay."}
         </p>
       </div>
     </div>

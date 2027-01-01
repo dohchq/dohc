@@ -437,9 +437,7 @@ it("opens an owner's list separately from file changes and retracts it on a poli
   });
   const open = vi.fn();
   const { container } = setup([{ id: "internal-id", name: "Orders · Stock", open }]);
-  fireEvent.click(
-    await screen.findByRole("button", { name: /Orders · Stock.*All changes to this list/i }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: /Orders · Stock/i }));
   expect(open).toHaveBeenCalledOnce();
   expect(container.innerHTML).not.toContain("internal-id");
   fireEvent.click(screen.getByRole("button", { name: "Refresh history" }));

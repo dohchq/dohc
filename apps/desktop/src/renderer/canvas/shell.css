@@ -477,7 +477,7 @@
     & b {font-size:15px;font-weight:600;color:var(--cv-ink);margin-bottom:3px}
     & strong {font-weight:600;color:var(--cv-accent)}
   }
-  & h1+.cv-location {margin-top:20px}
+  & h1+:is(.cv-location,.cv-form) {margin-top:20px}
   & .cv-location:has(.cv-folder-art) {
     padding:13px 14px;gap:12px;border:1px solid var(--cv-line);border-radius:13px;
     &:not(:hover) {background:light-dark(#5b412107,#ffffff09)}
@@ -501,7 +501,7 @@
     & .cv-first-actions {margin-top:14px;padding-top:6px}
     & .cv-first-actions .cv-row {min-height:39px}
     & p {margin-block:7px 14px}
-    & h1+.cv-location {margin-top:12px}
+    & h1+:is(.cv-location,.cv-form) {margin-top:12px}
   }
 }
 .cv-heading span {overflow:hidden; text-overflow:ellipsis;white-space:nowrap}

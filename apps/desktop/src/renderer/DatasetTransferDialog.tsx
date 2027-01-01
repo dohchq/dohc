@@ -245,10 +245,6 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
           </PrimaryButton>
         </>
       )}
-      <p className="m-0 text-[12px] text-muted">
-        Choose fields in the preview before importing. Each row saves through the Collection's
-        create action.
-      </p>
     </Overlay>
   );
 }

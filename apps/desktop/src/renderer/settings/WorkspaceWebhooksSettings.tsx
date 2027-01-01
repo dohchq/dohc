@@ -196,9 +196,6 @@ function CreateWebhookDialog(props: {
           <h2 id={titleId} className="m-0 text-base font-semibold text-ink">
             New incoming webhook
           </h2>
-          <p className="m-0 text-[13px] text-muted">
-            Creates a POST URL that adds quarantined items into a private Collection.
-          </p>
         </div>
 
         <form
@@ -278,17 +275,18 @@ function CreateWebhookDialog(props: {
               <SwitchControl
                 label="Website form"
                 labelledBy={`${id}-form-label`}
-                describedBy={`${id}-form-help`}
+                describedBy={websiteForm ? `${id}-form-help` : undefined}
                 checked={websiteForm}
                 disabled={saving}
                 onChange={setWebsiteForm}
               />
             </div>
-            <p id={`${id}-form-help`} className="m-0 text-[12px] text-subtle">
-              {websiteForm
-                ? "For a public page. Anyone who loads it can post. dohc keeps only the fields below and allows each network 20 posts a day."
-                : "Turn on when a public web page posts to this address."}
-            </p>
+            {websiteForm ? (
+              <p id={`${id}-form-help`} className="m-0 text-[12px] text-subtle">
+                For a public page. Anyone who loads it can post. dohc keeps only the fields below
+                and allows each network 20 posts a day.
+              </p>
+            ) : null}
             {websiteForm ? (
               <div className="flex flex-col gap-1">
                 <label htmlFor={`${id}-fields`} className="text-[12px] font-medium text-muted">

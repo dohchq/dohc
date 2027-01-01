@@ -500,7 +500,7 @@ window.addEventListener("message",event=>{
       await waitForCliEndpoint(workspace.homeDir);
       await showCanvas(shop);
       const dialog = await openPublish();
-      await expect(dialog.getByText(/current account/)).toBeVisible();
+      await expect(dialog.getByText(/This account can’t manage/)).toBeVisible();
       await expect(dialog.getByRole("button", { name: /Copy app link|End link/ })).toHaveCount(0);
       expect(await ownerCount(name)).toBe(0);
       await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();

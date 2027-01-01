@@ -46,7 +46,6 @@ import { revealInFileManagerLabel } from "../workspaces/explorerMenu";
 function RouteButton(props: {
   icon: LucideIcon;
   label: string;
-  detail: string;
   testId?: string;
   onClick: () => void;
 }) {
@@ -55,7 +54,6 @@ function RouteButton(props: {
     <button
       type="button"
       aria-label={props.label}
-      aria-description={props.detail}
       data-testid={props.testId}
       onClick={props.onClick}
       className={`group flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left @min-[42rem]:py-3 transition-colors hover:bg-hover ${ROW_PRESS}`}
@@ -63,10 +61,7 @@ function RouteButton(props: {
       <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-line bg-bg text-muted group-hover:text-ink">
         <Icon size={17} strokeWidth={1.8} aria-hidden />
       </span>
-      <span className="min-w-0 flex-1">
-        <span className="block text-[13px] font-medium text-ink">{props.label}</span>
-        <span className="mt-0.5 block text-[12px] text-muted">{props.detail}</span>
-      </span>
+      <span className="min-w-0 flex-1 text-[13px] font-medium text-ink">{props.label}</span>
       <ChevronRight size={14} aria-hidden className="shrink-0 text-subtle group-hover:text-ink" />
     </button>
   );
@@ -461,23 +456,16 @@ export function WorkspaceManager(props: {
         </div>
         <div className="flex w-full min-w-0 flex-col border-t border-line pt-5 @min-[42rem]:border-t-0 @min-[42rem]:pt-0">
           <h2 className="mb-2 px-3 font-serif text-2xl tracking-tight">Open a workspace</h2>
-          <RouteButton
-            icon={FolderOpen}
-            label="Open folder"
-            detail="Work with files on this computer."
-            onClick={() => void openExisting()}
-          />
+          <RouteButton icon={FolderOpen} label="Open folder" onClick={() => void openExisting()} />
           <RouteButton
             icon={Link}
             label="Open a share"
-            detail="Open files someone shared with you."
             testId="first-run-open-share"
             onClick={() => setOpeningShare(true)}
           />
           <RouteButton
             icon={Laptop}
             label="Join a synced workspace"
-            detail="Continue from another device."
             testId="first-run-join-synced"
             onClick={() => setJoining(true)}
           />

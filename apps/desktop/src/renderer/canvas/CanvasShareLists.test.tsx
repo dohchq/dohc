@@ -493,8 +493,8 @@ describe("What this invitation includes", () => {
     });
     live();
     const more = await screen.findByRole("button", { name: "Show 5 more" });
-    expect(preview().textContent).toContain("whole history");
-    expect(preview().textContent).toContain("saved searches and filters");
+    expect(preview().textContent).toContain("All history");
+    expect(preview().textContent).toContain("searches and filters");
     expect(detail("Plan")).toContain("shared if synced");
     expect(within(preview()).queryByText("Private")).toBeNull();
     const outside = screen.getByRole("region", { name: "Files outside this canvas" });
@@ -633,7 +633,7 @@ describe("What this invitation includes", () => {
       const intro = (await section()).textContent;
       expect(intro).toContain("They don’t see Budget or Lisbon plan.");
       expect(intro).toContain(
-        "Earlier comments stay with you, except threads already shared on this canvas.",
+        "Earlier comments stay with you, except threads already shared here.",
       );
 
       // Cara got the canvas since.
@@ -705,7 +705,9 @@ describe("What this invitation includes", () => {
       await u.click(within(screen.getByTestId("canvas-share-files-unchecked")).getByRole("button"));
       await button("Move Lisbon plan here");
       expect(bridgeMock.checkCanvasFileMoves).toHaveBeenCalledTimes(2);
-      expect((await section()).textContent).toContain("Move a file here to include it.");
+      expect((await section()).textContent).toContain(
+        "Move a file here to include it, without images or files it links to.",
+      );
     });
 
     it("offers no Move back when main can't say who can open the old place", async () => {
@@ -1061,16 +1063,15 @@ describe("Share canvas", () => {
     expect(row(stock).textContent).toContain("Not shared");
     expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
     const preview = screen.getByRole("region", { name: "What this invitation includes" });
-    expect(preview.textContent).toContain("Room · Read. The whole history");
+    expect(preview.textContent).toContain("Room · Read. All history");
     expect(preview.textContent).toContain("quotes from work you leave out");
-    expect(preview.textContent).toContain("It opens from its widget");
-    expect(preview.textContent!.match(/Older servers/g)).toHaveLength(1);
+    expect(preview.textContent!.match(/older servers/g)).toHaveLength(1);
     expect(preview.textContent).toContain("Only you arrange it");
     await choose(u, "comment");
     expect(preview.textContent).toContain("Room · Read and post.");
     await choose(u, "edit");
     expect(preview.textContent).toContain("Room · Read and post.");
-    expect(preview.textContent).toContain("They can move and resize the widgets open to them");
+    expect(preview.textContent).toContain("Can move and resize widgets they can open");
   });
 
   it("does not change another list's actions when Leave out moves a label under a second click", async () => {
@@ -1268,12 +1269,12 @@ describe("Share canvas", () => {
     );
     await u.click(within(list).getByRole("button", { name: "Show 2 more" }));
     expect(list.textContent).toContain("Eli, Fay, Gus");
-    expect(list.textContent).toContain("They can read the records and their comments.");
+    expect(list.textContent).toContain("Can read records and comments.");
     expect(list.textContent).toContain(
-      "Only you change its fields and views. Automations, images and other files in Leads stay private.",
+      "Only you change its fields and views. Its automations, images and other files stay private.",
     );
     await choose(u, "comment");
-    expect(list.textContent).toContain("read the records and comment on them");
+    expect(list.textContent).toContain("read and comment on records");
     await choose(u, "edit");
     expect(list.textContent).toContain("add, change and delete records, and see earlier versions");
     await share(u);
@@ -1293,9 +1294,9 @@ describe("Share canvas", () => {
     sheet({ collections: [{ ...leads, automated: true }] });
     await u.click(screen.getByRole("button", { name: "Include Leads" }));
     const list = screen.getByTestId("canvas-share-collection-Work/Leads");
-    expect(list.textContent).not.toContain("can run its automations");
+    expect(list.textContent).not.toContain("can run automations");
     await choose(u, "edit");
-    expect(list.textContent).toContain("Records they change can run its automations.");
+    expect(list.textContent).toContain("Their changes can run automations.");
   });
 
   it("leaves a list of files out again, and starts over for a new address", async () => {

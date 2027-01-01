@@ -64,7 +64,6 @@ export function StartWithFiles({
     );
   return (
     <section className="cv-start-files">
-      <p>Pick notes, pictures and other files to see together. Edits here change the originals.</p>
       <label className="cv-form">
         <Search size={17} />
         <input

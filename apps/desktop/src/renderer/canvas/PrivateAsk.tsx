@@ -205,7 +205,7 @@ function Question({ hidden, source, close, addToDraft, roomShareId, questionChec
       </div>
       <p className="mt-1 flex items-start gap-1.5 text-xs text-muted">
         <LockKeyhole size={14} className="shrink-0" aria-hidden />
-        Your question and answer stay out of the Room.
+        Stays out of the Room.
       </p>
       {checking ? (
         <p role="status" className="mt-4">
@@ -219,8 +219,7 @@ function Question({ hidden, source, close, addToDraft, roomShareId, questionChec
               {draft.value.preview}
             </blockquote>
             <details className="mt-1 mb-3 text-xs text-muted">
-              <summary className="cursor-pointer">Review quoted details</summary>
-              <p className="mt-2">Your agent receives this quote with your question.</p>
+              <summary className="cursor-pointer">Review what your agent receives</summary>
               <div className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap wrap-anywhere select-text">
                 {draft.value.evidence}
               </div>
@@ -329,7 +328,7 @@ function Question({ hidden, source, close, addToDraft, roomShareId, questionChec
                     <span>
                       Allow edits for this question
                       <span className="block text-xs text-muted">
-                        Changes to shared pages and lists are visible to others.
+                        Others see changes to shared pages and lists.
                       </span>
                     </span>
                   </label>

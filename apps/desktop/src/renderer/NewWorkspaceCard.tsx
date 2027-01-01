@@ -253,7 +253,6 @@ export function NewWorkspaceCard(props: {
                 </button>
                 {folderIcon}
                 <h1>Folder name and location</h1>
-                <p>Keep your canvases together on this computer.</p>
                 <label className="cv-form">
                   Folder name
                   <input
