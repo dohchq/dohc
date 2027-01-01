@@ -39,7 +39,7 @@ import { useTabDrag } from "./tabDrag";
 import { holdTypeAhead, refuseTypeAhead, renameTypeAhead } from "./typeAhead";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
 import { literal, paperText } from "./paperText";
-import type { CanvasContext, Point, TypeAheadHold } from "./types";
+import type { CanvasContext, Point } from "./types";
 import { CanvasPicture } from "./CanvasBackground";
 
 type Activity = {
