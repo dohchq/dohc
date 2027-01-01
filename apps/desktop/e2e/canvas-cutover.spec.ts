@@ -10,6 +10,7 @@ import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { startServerProxy } from "./helpers/selfHostOnboarding";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
+  canvasWidget,
   cleanupDesktopWorkspace,
   closeCanvasSyncSettings,
   closeHomeFile,
@@ -64,14 +65,20 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     await expect(card.getByTestId("view-markdown-source")).toBeVisible();
     await page.keyboard.press("Control+/");
     await expect(card.getByTestId("view-markdown-source")).toBeHidden();
+    // Until someone names the note, its first line does.
+    await expect(card.locator(".cv-heading")).toHaveText("Pick up the prints on Friday");
     const line = editor.getByText("Pick up the prints on Friday");
     await line.hover();
     await line.dblclick({ position: { x: 8, y: 10 } });
     expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe("Pick");
     await expect(card.getByTestId("page-title")).toBeHidden();
     await card.locator(".cv-grip").dblclick();
-    await expect(card.getByTestId("page-title")).toBeVisible();
+    const title = card.getByTestId("page-title");
+    await expect(title).toBeVisible();
+    await title.fill("Errands");
     await button("Back to canvas").click();
+    // A title someone typed comes first.
+    await expect(card.locator(".cv-heading")).toHaveText("Errands");
     await button("Add").click();
     await page
       .getByRole("dialog", { name: "Add to canvas" })
@@ -87,6 +94,7 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     const path = (name: string) => join(workspace.rootPath, folder, name);
     await expect.poll(() => readFile(path("Untitled.md"), "utf8")).toContain("on Friday");
     await expect.poll(() => readFile(path("Untitled 2.md"), "utf8")).toContain("Bring envelopes");
+    await expect(canvasWidget(page, "Bring envelopes")).toBeVisible();
     await expect(page.locator(".cv-saving")).toBeEmpty();
     await desktop.close();
     desktop = null;
@@ -120,7 +128,9 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     await expect(restored.getByTestId("markdown-editor")).toContainText("on Friday");
     await expect(restored).toHaveCSS("width", first.bounds.width + "px");
     await expect(restored.getByTestId("markdown-editor")).not.toBeFocused();
-    await expect(desktop.page.getByText("Bring envelopes")).toBeVisible();
+    await expect(
+      desktop.page.getByRole("paragraph").filter({ hasText: "Bring envelopes" }),
+    ).toBeVisible();
     await expect(
       desktop.page.locator(`[data-cv-id="${browser.id}"][data-cv-kind="browser"]`),
     ).toContainText("https://example.com");
@@ -139,7 +149,9 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     desktop = await launchDesktopApp({ workspace });
     await expect(desktop.page.getByText("Pick up the prints on Friday")).toBeVisible();
     await expect(desktop.page.locator("[data-cv-id]")).toHaveCount(known);
-    await expect(desktop.page.getByText("Bring envelopes")).toBeHidden();
+    await expect(
+      desktop.page.getByRole("paragraph").filter({ hasText: "Bring envelopes" }),
+    ).toBeHidden();
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }

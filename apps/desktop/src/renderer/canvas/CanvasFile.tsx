@@ -8,6 +8,7 @@ import { revealInFileManagerLabel } from "../../workspaces/explorerMenu";
 import { bridge } from "../bridge";
 import { documentVersionKey } from "../documentVersionKey";
 import { assetUrl } from "../editor/imageSrc";
+import { NoteName } from "../editor/FirstLine";
 import { PrivatePaper, type PaperSource } from "../editor/useSlipHost";
 import type { HeadingTarget, PageEditor, ScrollTarget } from "../MarkdownView";
 import { MediaFile } from "../MediaFile";
@@ -231,10 +232,26 @@ export function FileWidget({
   showing,
   onTryPicture,
   paper,
+  onNoteName,
   ...props
-}: Props & { inUse: boolean; showing: boolean; onTryPicture?: () => void; paper?: PaperSource }) {
+}: Props & {
+  inUse: boolean;
+  showing: boolean;
+  onTryPicture?: () => void;
+  paper?: PaperSource;
+  onNoteName?: (name: string) => void;
+}) {
   const { ctx, path } = props;
   const reveal = useRevealFile(ctx, path);
+  // The title someone gave the page comes before its first line.
+  const hearName = useMemo(() => {
+    if (!onNoteName) return null;
+    const parts = { title: "", line: "" };
+    return (part: "title" | "line", text: string) => {
+      parts[part] = text;
+      onNoteName(parts.title || parts.line);
+    };
+  }, [onNoteName]);
   const [opened, setOpened] = useState(typeof IntersectionObserver === "undefined");
   const onOpen = useCallback(() => setOpened(true), []);
   if (!opened && (inUse || isHtmlPath(path))) setOpened(true);
@@ -270,7 +287,9 @@ export function FileWidget({
       {opened && office && <OfficeActions ctx={ctx} path={path} />}
       {opened ? (
         <PrivatePaper.Provider value={paper ?? null}>
-          <CanvasFile {...props} followed />
+          <NoteName.Provider value={hearName}>
+            <CanvasFile {...props} followed />
+          </NoteName.Provider>
         </PrivatePaper.Provider>
       ) : (
         <WaitingFile workspaceId={ctx.workspaceId} path={path} showing={showing} onOpen={onOpen} />

@@ -65,6 +65,10 @@ export function nextPagePath(
   }
 }
 
+/** Whether a page still has the name dohc gave it, and nobody has chosen one. */
+export const isUntitledPage = (path: string) =>
+  /^Untitled(?: \d+)?\.md$/i.test(path.slice(path.lastIndexOf("/") + 1));
+
 // A rename keeps the file's own extension. When the renamed file has one and
 // the typed name has none, the typed name takes the file's last extension
 // back: "report.csv" typed as "report" stays "report.csv", and

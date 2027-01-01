@@ -81,6 +81,7 @@ import { bridge } from "../bridge";
 import { useSeenWidget } from "../canvas/seen";
 import { FindReplaceBar } from "./FindReplaceBar";
 import { RewritePreview } from "./RewritePreview";
+import { ReportFirstLine } from "./FirstLine";
 import { NoteSlips } from "./NoteSlips";
 import type { OpenSlips } from "./useSlipHost";
 import { findReplaceExtension, runFindCommand } from "./findReplace";
@@ -1512,6 +1513,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
           </div>
         ) : null}
         {editor ? <FindReplaceBar editor={editor} /> : null}
+        {editor ? <ReportFirstLine editor={editor} /> : null}
         {copies?.controls}
         {pullApart && editor && collaborationHistory && !readOnly && !rewrite ? (
           <NoteSlips

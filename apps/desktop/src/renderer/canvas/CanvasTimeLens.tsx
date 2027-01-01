@@ -1,3 +1,4 @@
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import {
   ChevronDown,
   ChevronLeft,
@@ -335,7 +336,6 @@ function Lens({ ctx, placements, camera, title, activeId, close }: Props) {
                 revision={revision}
                 ctx={ctx}
                 page={page}
-                name={title(page)}
                 camera={camera}
                 glass={{ field, center, left, offPage: !!offPage }}
                 recovery={recovery}
@@ -358,7 +358,6 @@ type Reading = {
   revision: number;
   ctx: CanvasContext;
   page: LensPage;
-  name: string;
   camera: Camera;
   glass: Glass;
   recovery: ReturnType<typeof useLensRecovery>;
@@ -521,8 +520,7 @@ function keepText(input: HTMLTextAreaElement | null) {
 }
 
 function Comparison(props: ComparisonProps) {
-  const { past, latest, save, index, end, glass, recovery, page, name, camera, range, select } =
-    props;
+  const { past, latest, save, index, end, glass, recovery, page, camera, range, select } = props;
   const { passages, large } = useMemo(() => compareSaves(past, latest), [past, latest]);
   // Edits to the latest page can split or merge a diff. Anchor a selection
   // to the saved page, falling back to full text when the diff no longer
@@ -602,7 +600,9 @@ function Comparison(props: ComparisonProps) {
     save.moment.automationAuthor?.name;
   const { bounds } = page;
   function recover(at: Point = { x: bounds.x + bounds.width + 20, y: bounds.y }) {
-    recovery.recover({ save, path: page.source.path, title: name, text, at, beside });
+    // The widget's title may quote today's text, which isn't what was recovered.
+    const title = fileDisplayName(page.source.path);
+    recovery.recover({ save, path: page.source.path, title, text, at, beside });
   }
   const pull = {
     camera,
