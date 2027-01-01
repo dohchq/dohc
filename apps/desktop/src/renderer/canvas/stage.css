@@ -602,7 +602,7 @@
     scrollbar-width: thin;
   }
   & section:has(> [role="list"]) {
-    flex: 1 0 160px;
+    flex: 1 0 var(--board-drag-width, 160px);
     max-width: 272px;
     border-radius: 14px;
   }

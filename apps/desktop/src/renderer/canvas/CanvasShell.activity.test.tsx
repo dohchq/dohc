@@ -1392,6 +1392,17 @@ it.each(["before creating the folder", "after saving the Room"])(
   },
 );
 
+it("finishes an interrupted canvas that an older build saved with a count", async () => {
+  const plan = newCanvas("Round two");
+  localStorage.setItem("dohc:canvas:home:pending", JSON.stringify({ plan, remaining: 2 }));
+  const home = await openHome();
+  allowCreation(home);
+  fireEvent.click(screen.getAllByRole("button", { name: "Resume creating Round two" })[0]!);
+  await home.settle();
+  expect(JSON.parse(home.writes.at(-1)!.text)).toMatchObject({ id: plan.id, title: "Round two" });
+  expect(localStorage.getItem("dohc:canvas:home:pending")).toBeNull();
+});
+
 it.each(["before", "during"])(
   "keeps a pending canvas after switching to Main %s retry",
   async (when) => {

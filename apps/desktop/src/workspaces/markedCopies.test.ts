@@ -70,8 +70,14 @@ describe("marked copies", () => {
     await markedCopyOf(earlier, original);
     const kept = await markedCopyOf(current, original);
     await symlink(outside, join(dirname(current.folder), "link"), linkType);
+    const other = join(dirname(current.folder), "mine", "open-abc123");
+    await mkdir(other, { recursive: true });
+    await writeFile(join(other, "keep.txt"), "keep", { mode: 0o444 });
     await removeEarlierMarkedCopies(current);
-    expect(await readdir(dirname(current.folder))).toEqual([basename(current.folder)]);
+    expect((await readdir(dirname(current.folder))).sort()).toEqual(
+      [basename(current.folder), "mine"].sort(),
+    );
+    expect(await readdir(other)).toEqual(["keep.txt"]);
     expect(await readFile(kept, "utf8")).toBe("keep");
     expect(await readdir(outside)).toEqual(["keep.txt"]);
   });
@@ -130,6 +136,21 @@ describe("marked copies", () => {
       expect(await readdir(run)).toEqual(["keep.txt"]);
     },
   );
+
+  it("leaves nothing behind when a copy fails partway", async () => {
+    const scratch = await createTestScratch("marked-copy-partial-");
+    const original = join(scratch, "report.bin");
+    await writeFile(original, "bytes");
+    const copies = {
+      ...unmarked(join(scratch, "profile")),
+      copy: async (_source: string, target: string) => {
+        await writeFile(target, "by");
+        throw Error("disk full");
+      },
+    };
+    await expect(markedCopyOf(copies, original)).rejects.toMatchObject({ name: "MarkedCopyError" });
+    expect(await readdir(copies.folder)).toEqual([]);
+  });
 
   it("makes the copy read-only after marking it, and leaves the original writable", async () => {
     const scratch = await createTestScratch("marked-copy-read-only-");

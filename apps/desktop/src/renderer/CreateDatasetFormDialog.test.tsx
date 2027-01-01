@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { datasetColumnFields, type DatasetDescription } from "@dohc/security-contract/dataset";
 import {
@@ -57,6 +57,32 @@ function setup(overrides: Partial<CreateDatasetFormDialogProps> = {}) {
 const submit = () => fireEvent.click(screen.getByRole("button", { name: "Create form" }));
 afterEach(cleanup);
 describe("CreateDatasetFormDialog", () => {
+  it("refuses to retry a failed form after its fields change", async () => {
+    const { onCreate, onError } = setup();
+    onCreate.mockRejectedValueOnce(Error("Could not write"));
+    submit();
+    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("checkbox", { name: "Note" }));
+    await act(async () => onError.mock.calls[0]![2]!());
+    expect(onCreate).toHaveBeenCalledOnce();
+    expect(screen.getByRole("alert").textContent).toContain("The form changed");
+    submit();
+    await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(2));
+    expect(onCreate.mock.calls[1]![0].fieldIds).toEqual([id(4), id(6)]);
+  });
+  it("does not ask guests for a record ID that dohc can make", async () => {
+    const list = dataset();
+    list.tables[0]!.primaryKeyFieldId = id(3);
+    list.operations[0]!.fieldIds.unshift(id(3));
+    const { onCreate } = setup({ dataset: list });
+    expect(screen.getByRole("checkbox", { name: "Record ID" })).toMatchObject({
+      checked: false,
+      disabled: false,
+    });
+    submit();
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0].fieldIds).toEqual([id(4), id(5), id(6)]);
+  });
   it.each(["../outside", ".dohc/form"])("refuses unsafe destination %s", async (root) => {
     const { onCreate } = setup();
     fireEvent.change(screen.getByLabelText("App folder"), { target: { value: root } });

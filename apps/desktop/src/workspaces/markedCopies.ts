@@ -131,8 +131,9 @@ export async function markedCopyOf(copies: MarkedCopies, source: string): Promis
     }
     folder = await mkdtemp(join(copies.folder, "open-"));
     const target = join(folder, basename(source));
-    await copies.copy(source, target);
+    // A copy can fail after it starts the file.
     created = target;
+    await copies.copy(source, target);
     // Mark first: neither system writes the mark to a read-only file.
     await copies.mark(target);
     await chmod(target, 0o444);
@@ -180,7 +181,8 @@ export async function removeEarlierMarkedCopies(copies: MarkedCopies): Promise<v
     if (entry.name === basename(copies.folder)) continue;
     const path = join(root, entry.name);
     if (entry.isSymbolicLink()) await unlink(path).catch(() => undefined);
-    else await removeRun(path).catch(() => undefined);
+    else if (/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u.test(entry.name))
+      await removeRun(path).catch(() => undefined);
   }
 }
 

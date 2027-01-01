@@ -175,6 +175,21 @@ test("canvas lists share edits across canvases and keep the source after removal
     await page.getByTestId("chats-lane-composer").fill("Pack the display");
     const board = await createList(page, "Board", "Orders");
     await addCard(board, "New record in Doing", "Blue print");
+    // Lifting a card shows the empty column without moving the one under the pointer.
+    const lists = board.getByRole("list");
+    const doing = board.getByRole("list", { name: "Doing" });
+    const shown = await lists.count();
+    const before = (await doing.boundingBox())!;
+    await doing.getByText("Blue print").hover();
+    await page.mouse.down();
+    await page.mouse.move(before.x + before.width / 2, before.y + 30, { steps: 5 });
+    await expect(lists).toHaveCount(shown + 1);
+    const during = (await doing.boundingBox())!;
+    expect(during.x).toBeCloseTo(before.x, 0);
+    expect(during.width).toBeCloseTo(before.width, 0);
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await expect(lists).toHaveCount(shown);
     const root = await page.evaluate(
       async () => (await window.dohcDesktop!.getWorkspaceRegistry()).workspaces[0]!.rootPath,
     );

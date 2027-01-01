@@ -51,6 +51,27 @@ export interface CreateDatasetFormDialogProps {
   onError(fallback: string, error: unknown, retry: (() => void) | null): void;
 }
 
+type Table = DatasetDescription["tables"][number];
+type Create = DatasetDescription["operations"][number];
+
+function formFields(table: Table | undefined, create: Create | undefined) {
+  const allowed = table
+    ? datasetColumnFields(table).filter(
+        (field) => field.type !== "vector" && create?.fieldIds.includes(field.fieldId),
+      )
+    : [];
+  // dohc makes a text record ID when a response leaves it out.
+  const made = (field: (typeof allowed)[number]) =>
+    field.type === "text" && field.fieldId === table?.primaryKeyFieldId;
+  const required = allowed.filter(
+    (field) => field.required && !Object.hasOwn(field, "default") && !made(field),
+  );
+  const starting = allowed
+    .filter((field) => required.includes(field) || (field.type !== "relation" && !made(field)))
+    .map((field) => field.fieldId);
+  return { allowed, required, starting };
+}
+
 export function CreateDatasetFormDialog(props: CreateDatasetFormDialogProps) {
   return (
     <ScopedCreateForm
@@ -68,17 +89,9 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
   );
   const [operationId, setOperationId] = useState(operations[0]?.operationId ?? "");
   const create = operations.find((operation) => operation.operationId === operationId);
-  const allowed = table
-    ? datasetColumnFields(table).filter(
-        (field) => field.type !== "vector" && create?.fieldIds.includes(field.fieldId),
-      )
-    : [];
-  const required = allowed.filter((field) => field.required && !Object.hasOwn(field, "default"));
-  const [selected, setSelected] = useState<string[]>(() =>
-    allowed
-      .filter((field) => field.type !== "relation" || required.includes(field))
-      .map((field) => field.fieldId),
-  );
+  const { allowed, required, starting } = formFields(table, create);
+  const [selected, setSelected] = useState(starting);
+  const edits = useRef(0);
   const [relationChoices, setRelationChoices] = useState<
     NonNullable<CreateDatasetFormInput["relationChoices"]>
   >([]);
@@ -174,9 +187,15 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
   }
 
   function execute(input: CreateDatasetFormInput) {
+    const submitted = edits.current;
     return run(
       setPending,
       async (signal) => {
+        // A notice can retry a failed write long after a field was taken off the form.
+        if (submitted !== edits.current) {
+          setInvalid("The form changed. Review the fields and choose Create form again.");
+          return;
+        }
         setInvalid(null);
         await props.onCreate(input, signal);
       },
@@ -293,6 +312,9 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
   return (
     <Overlay onClose={pending ? undefined : close} panelProps={dialogPanel("Create form")}>
       <form
+        onChangeCapture={() => {
+          edits.current++;
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           submit();
@@ -339,17 +361,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                       (operation) => operation.operationId === event.target.value,
                     )!;
                     setOperationId(next.operationId);
-                    setSelected(
-                      table.fields
-                        .filter(
-                          (field) =>
-                            next.fieldIds.includes(field.fieldId) &&
-                            field.type !== "vector" &&
-                            (field.type !== "relation" ||
-                              (field.required && !Object.hasOwn(field, "default"))),
-                        )
-                        .map((field) => field.fieldId),
-                    );
+                    setSelected(formFields(table, next).starting);
                     setInvalid(null);
                   }}
                 >
@@ -557,7 +569,11 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
           </div>
           <DatasetFormPreview
             title={title}
-            fields={selected.flatMap((id) => allowed.filter((field) => field.fieldId === id))}
+            fields={selected.flatMap((id) =>
+              allowed
+                .filter((field) => field.fieldId === id)
+                .map((field) => ({ ...field, required: required.includes(field) })),
+            )}
           />
         </div>
         <div className="flex shrink-0 flex-col gap-3 border-t border-line px-5 py-4">

@@ -369,6 +369,8 @@ type Creation = { plan: Layout; sourceId?: string };
 const Creation = z.union([
   Layout.transform((plan): Creation => ({ plan })),
   z.object({ plan: Layout, sourceId: z.uuid() }),
+  // Development builds before 0.6.0 also stored a count here. The canvas itself can still finish.
+  z.object({ plan: Layout }).transform(({ plan }): Creation => ({ plan })),
 ]);
 
 const Preferences = z.object({

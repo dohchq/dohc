@@ -810,6 +810,7 @@ export function BoardView({
   }, [columns]);
 
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const strip = useRef<HTMLDivElement>(null);
   // The column a card stood in when it was picked up. It can move under the pointer.
   const openedOn = useOpenedOn(draggingId, () => {
     const record = draggingId === null ? undefined : cardIndex.get(draggingId)?.record;
@@ -819,9 +820,16 @@ export function BoardView({
   });
   const handleDragStart = (event: DragStartEvent) => {
     const id = event.operation.source?.id;
+    // On a canvas the columns flex to fill the widget. Adding the empty
+    // drop target must not squeeze the column under the pointer sideways.
+    // Computed width is in layout pixels even when the canvas is zoomed.
+    const first = strip.current?.firstElementChild;
+    if (hideEmptyNoValue && first && typeof id === "string")
+      strip.current?.style.setProperty("--board-drag-width", getComputedStyle(first).width);
     setDraggingId(typeof id === "string" ? id : null);
   };
   const handleDragEnd = (event: DragEndEvent) => {
+    strip.current?.style.removeProperty("--board-drag-width");
     setDraggingId(null);
     if (!onCellChange || event.canceled) return;
     const { source, target } = event.operation;
@@ -851,7 +859,7 @@ export function BoardView({
   const options = groupField?.type === "select" ? new Set(groupField.options) : null;
   return (
     <DragDropProvider onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
-      <div className="flex h-full items-start gap-3 overflow-x-auto px-5 pb-4 pt-3">
+      <div ref={strip} className="flex h-full items-start gap-3 overflow-x-auto px-5 pb-4 pt-3">
         {columns.map((column, index) => {
           const group = column.groupIndex === null ? null : (groups[column.groupIndex] ?? null);
           const option =

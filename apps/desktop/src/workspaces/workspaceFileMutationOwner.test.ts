@@ -996,7 +996,7 @@ describe("a person's own file writes", () => {
           const { activeVersionId } = await engine.createVersion("Draft");
           daemon.down = state === "down";
           await expect(create("main", "wrong")).rejects.toThrow("workspace version changed");
-          await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+          await expect(access(dirname(path))).rejects.toMatchObject({ code: "ENOENT" });
           const attempts = await Promise.allSettled([
             create(activeVersionId, "one"),
             create(activeVersionId, "two"),
