@@ -1,8 +1,8 @@
 import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { type EditorState, Selection } from "@tiptap/pm/state";
+import { Selection } from "@tiptap/pm/state";
 import { useEditorState } from "@tiptap/react";
-import { ArrowDown, ArrowUp, GripVertical, Mail, MailOpen, Scissors } from "lucide-react";
+import { ArrowDown, ArrowUp, GripVertical, Scissors } from "lucide-react";
 import { memo, useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type * as Y from "yjs";
 import { dialogPanel, Overlay } from "../Overlay";
@@ -15,23 +15,14 @@ import { GhostButton, IconButton, PrimaryButton } from "../ui/controls";
 import { isComposingKey } from "../ui/keys";
 import { serializeBlockToMarkdown } from "./blockControls";
 import { leafText } from "./clipboardText";
-import { ParagraphExchange } from "./ParagraphExchange";
 import { useSlipDrag } from "./slipDrag";
-import {
-  canType,
-  editSlip,
-  gather,
-  matchesNote,
-  moveSlip,
-  pullApart,
-  type Slip,
-} from "./slipDraft";
+import { canType, editSlip, gather, matchesNote, moveSlip, pullApart } from "./slipDraft";
 import type { OpenSlips, SlipDesk } from "./useSlipHost";
 import { slipMarkdown, useSlipRecovery } from "./useSlipRecovery";
 import "./noteSlips.css";
 
 type Note = { editor: Editor; history: Y.UndoManager };
-type Session = Note & { state: EditorState; first: number };
+type Session = Note & { original: ProseMirrorNode; first: number };
 
 export function NoteSlips({ editor, history, open }: Note & { open: OpenSlips }) {
   const pause = useRef<(() => void) | null>(null);
@@ -66,7 +57,7 @@ export function NoteSlips({ editor, history, open }: Note & { open: OpenSlips })
             if (editor.isDestroyed || !editor.isEditable || editor.view.composing) return;
             const { doc, selection } = editor.state;
             const first = Math.min(selection.$from.index(0), doc.childCount - 1);
-            const session = { editor, history, state: editor.state, first };
+            const session = { editor, history, original: doc, first };
             pause.current = open((desk) => <Desk {...session} {...desk} />);
           },
         },
@@ -99,42 +90,17 @@ const Block = memo(function Block({ node }: { node: ProseMirrorNode }) {
   return spans.length ? spans : <br />;
 });
 
-function Preview({ shown, selected }: { shown: Slip[]; selected: number }) {
-  const preview = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    preview.current?.children[selected]?.scrollIntoView?.({ block: "nearest" });
-  }, [selected, shown[selected]?.node]);
-  return (
-    <section aria-label="Live preview" className="slip-sheet">
-      <h3>Live preview</h3>
-      <div ref={preview} tabIndex={0}>
-        {shown.map(({ node, id }, index) => (
-          <div
-            key={id}
-            dir="auto"
-            data-level={node.type.name === "heading" ? node.attrs.level : undefined}
-            data-active={index === selected || undefined}
-          >
-            <Block node={node} />
-          </div>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function current({ editor, history, state }: Session) {
+function current({ editor, history, original }: Session) {
   return (
     !editor.isDestroyed &&
     !history.doc.isDestroyed &&
     editor.isEditable &&
-    editor.state.doc === state.doc
+    editor.state.doc === original
   );
 }
 
 function Desk(session: Session & SlipDesk) {
-  const { editor, history, state, first, origin, lending, paused, close } = session;
-  const { doc: original } = state;
+  const { editor, history, original, first, origin, paused, close } = session;
   const { path } = origin;
   const visible = useContext(CanvasVisible);
   const [slips, setSlips] = useState(() => pullApart(original));
@@ -147,24 +113,21 @@ function Desk(session: Session & SlipDesk) {
   const valid = useEditorState({ editor, selector: () => current(session) });
   const stale = paused || refused || !valid;
   const nextId = useRef(original.childCount);
-  const [exchange, setExchange] = useState<File | number | null>(null);
-  const picker = useRef<HTMLInputElement>(null);
+  const preview = useRef<HTMLDivElement>(null);
   const focus = useRef<{ index: number; caret?: number } | null>({ index: first });
   const instructions = useId();
-  const drag = useSlipDrag(slips, move, visible && exchange === null);
+  const drag = useSlipDrag(slips, move, visible);
   const { shown, lifted, list } = drag;
   const selected = shown.findIndex((slip) => slip.id === active);
   // A drag previews an order. Only dropping the slip changes the draft.
   const dirty = !matchesNote(original, slips);
   const clearDraft = useSlipRecovery(origin, history.doc, dirty ? slips : null);
   const canGather = dirty && !stale && !leaving && lifted === undefined;
-  const canLend = !!lending && !dirty && !stale && !leaving && lifted === undefined;
-  const modifier = window.dohcDesktop?.platform === "darwin" ? "Option" : "Alt";
 
   // Reparenting a focused piece can send focus to the document body. Keep
   // the caret through a keyboard move, and follow a cut to its tail.
   useLayoutEffect(() => {
-    if (!visible || exchange !== null) {
+    if (!visible) {
       focus.current = { index: selected };
       returnTo.current = null;
       return;
@@ -178,7 +141,11 @@ function Desk(session: Session & SlipDesk) {
     target?.focus({ preventScroll: true });
     if (field && request.caret !== undefined) field.setSelectionRange(request.caret, request.caret);
     target?.scrollIntoView?.({ block: "nearest" });
-  }, [slips, visible, exchange]);
+  }, [slips, visible]);
+
+  useLayoutEffect(() => {
+    preview.current?.children[selected]?.scrollIntoView?.({ block: "nearest" });
+  }, [active, selected, shown[selected]?.node, visible]);
 
   useLayoutEffect(() => {
     if (leaving) keep.current?.focus();
@@ -243,14 +210,10 @@ function Desk(session: Session & SlipDesk) {
   }
 
   function apply() {
-    if (canGather) commit(slips, selected);
-  }
-
-  function commit(pieces: Slip[], at: number) {
-    if (stale || !current(session) || editor.view.composing) return;
+    if (!canGather || !current(session) || editor.view.composing) return;
     const { view } = editor;
-    const tr = gather(view.state, pieces);
-    const pos = pieces.slice(0, at).reduce((sum, slip) => sum + slip.node.nodeSize, 0);
+    const tr = gather(view.state, slips);
+    const pos = slips.slice(0, selected).reduce((sum, slip) => sum + slip.node.nodeSize, 0);
     tr.setSelection(Selection.near(tr.doc.resolve(pos))).scrollIntoView();
     const previous = history.undoStack.at(-1);
     history.stopCapturing();
@@ -280,22 +243,6 @@ function Desk(session: Session & SlipDesk) {
 
   // A warm canvas keeps the draft, never its portal or its keyboard handler.
   if (!visible) return null;
-  if (lending && exchange !== null)
-    return (
-      <ParagraphExchange
-        source={lending}
-        state={state}
-        exchange={exchange}
-        draft={slips}
-        dirty={dirty}
-        stale={stale}
-        current={() => current(session)}
-        back={() => setExchange(null)}
-        close={close}
-        commit={commit}
-        preview={(shown, selected) => <Preview shown={shown} selected={selected} />}
-      />
-    );
 
   const copyDraft = (
     <CopyButton label="Copy draft" size="button" getText={() => slipMarkdown(slips)} />
@@ -330,8 +277,9 @@ function Desk(session: Session & SlipDesk) {
       <div className="slip-work">
         <div className="slip-desk">
           <p id={instructions}>
-            Drag the numbered edge or press {modifier} + ↑ ↓ to move. Enter splits a slip.
-            {canLend && ` ${modifier} + Enter lends a paragraph.`}
+            Drag the numbered edge or press{" "}
+            {window.dohcDesktop?.platform === "darwin" ? "Option" : "Alt"} + ↑ ↓ to move. Enter
+            splits a slip.
           </p>
           <ol
             ref={list}
@@ -354,18 +302,7 @@ function Desk(session: Session & SlipDesk) {
                   onKeyDown={(event) => {
                     if (isComposingKey(event) || lifted !== undefined) return;
                     const field = event.target instanceof HTMLTextAreaElement ? event.target : null;
-                    if (
-                      canLend &&
-                      event.key === "Enter" &&
-                      event.altKey &&
-                      !event.ctrlKey &&
-                      !event.metaKey &&
-                      !event.shiftKey
-                    ) {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      setExchange(index);
-                    } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
                       if (field && !event.altKey) return;
                       event.preventDefault();
                       event.stopPropagation();
@@ -404,11 +341,7 @@ function Desk(session: Session & SlipDesk) {
                     {canType(node) ? (
                       <textarea
                         aria-label={`Slip ${number}`}
-                        aria-keyshortcuts={
-                          canLend
-                            ? "Alt+ArrowUp Alt+ArrowDown Alt+Enter"
-                            : "Alt+ArrowUp Alt+ArrowDown"
-                        }
+                        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
                         data-framed-input=""
                         rows={1}
                         autoComplete="off"
@@ -430,7 +363,21 @@ function Desk(session: Session & SlipDesk) {
             })}
           </ol>
         </div>
-        <Preview shown={shown} selected={selected} />
+        <section aria-label="Live preview" className="slip-sheet">
+          <h3>Live preview</h3>
+          <div ref={preview} tabIndex={0}>
+            {shown.map(({ node, id }) => (
+              <div
+                key={id}
+                dir="auto"
+                data-level={node.type.name === "heading" ? node.attrs.level : undefined}
+                data-active={id === active || undefined}
+              >
+                <Block node={node} />
+              </div>
+            ))}
+          </div>
+        </section>
       </div>
       <footer>
         <span className="sr-only" role="status">
@@ -478,31 +425,7 @@ function Desk(session: Session & SlipDesk) {
             >
               <ArrowDown aria-hidden size={15} />
             </IconButton>
-            {lending && lifted === undefined ? (
-              <>
-                {canLend && (
-                  <GhostButton size="toolbar" onClick={() => setExchange(selected)}>
-                    <Mail size={15} aria-hidden /> Lend a paragraph
-                  </GhostButton>
-                )}
-                <GhostButton size="toolbar" onClick={() => picker.current?.click()}>
-                  <MailOpen size={15} aria-hidden /> Bring back
-                </GhostButton>
-                <input
-                  hidden
-                  type="file"
-                  accept=".json"
-                  aria-label="Paragraph reply"
-                  ref={picker}
-                  onChange={(event) => {
-                    const file = event.currentTarget.files?.[0];
-                    if (file) setExchange(file);
-                  }}
-                />
-              </>
-            ) : (
-              <span className="slip-privacy">Your note stays as it is until you gather.</span>
-            )}
+            <span className="slip-privacy">Your note stays as it is until you gather.</span>
           </>
         )}
         {!leaving && (

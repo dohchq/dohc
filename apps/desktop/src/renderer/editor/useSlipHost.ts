@@ -4,7 +4,6 @@ import type { EditedFile } from "../pendingYDocDeliveries";
 
 export type SlipDesk = {
   origin: EditedFile & { versionId: string | undefined };
-  lending: (EditedFile & { versionId: string; objectId: string }) | null;
   paused: boolean;
   close: () => void;
 };
@@ -16,15 +15,9 @@ export type SlipDesk = {
 type Surface = (props: SlipDesk) => ReactNode;
 export type OpenSlips = (surface: Surface) => () => void;
 
-export function useSlipHost(
-  workspaceId: string,
-  path: string,
-  versionId?: string | null,
-  lendObjectId?: string | null,
-) {
+export function useSlipHost(workspaceId: string, path: string, versionId?: string | null) {
   const [draft, setDraft] = useState<{
     origin: SlipDesk["origin"];
-    lending: SlipDesk["lending"];
     id: symbol;
     surface: Surface;
     paused: boolean;
@@ -33,13 +26,11 @@ export function useSlipHost(
     (surface) => {
       const id = Symbol();
       const origin = { workspaceId, path, versionId: versionId ?? openVersionOf(workspaceId) };
-      const lending =
-        versionId && lendObjectId ? { workspaceId, path, versionId, objectId: lendObjectId } : null;
-      setDraft({ origin, lending, id, surface, paused: false });
+      setDraft({ origin, id, surface, paused: false });
       // Retain just the id in the editor after a draft closes, never its text.
       return () => setDraft((live) => (live?.id === id ? { ...live, paused: true } : live));
     },
-    [workspaceId, path, versionId, lendObjectId],
+    [workspaceId, path, versionId],
   );
   const here =
     draft !== null && draft.origin.workspaceId === workspaceId && draft.origin.path === path;
@@ -47,15 +38,7 @@ export function useSlipHost(
   return {
     open,
     desk: here
-      ? draft.surface({
-          origin: draft.origin,
-          lending: draft.lending,
-          paused:
-            draft.paused ||
-            (draft.lending !== null &&
-              (draft.lending.objectId !== lendObjectId || draft.lending.versionId !== versionId)),
-          close: () => setDraft(null),
-        })
+      ? draft.surface({ origin: draft.origin, paused: draft.paused, close: () => setDraft(null) })
       : null,
   };
 }

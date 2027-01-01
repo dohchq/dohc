@@ -28,16 +28,6 @@ To play with the order of a single note, choose **… → Pull apart**. Drag a n
 
 If a line you want is in an earlier save, open **Time lens**. Choose the page, move through its saves and select the line in the earlier text. Drag it by the handle onto the canvas or choose **Recover selection as note**. This creates a separate note and leaves the current page as it is.
 
-## Lend a paragraph
-
-Ask someone to rewrite one memory in a speech while you keep the surprise ending to yourself.
-
-1. Open **Pull apart** on your own note. Before changing the draft, choose a plain paragraph that appears only once. Choose **Lend a paragraph**, or press **Alt+Enter** (**Option+Enter** on Mac) on that slip.
-2. Read the words in the preview. Choose **Save HTML** and send the file yourself. Anyone who has it can read the paragraph. Your friend can open it offline in a browser, edit the text, choose **Save reply** and return the JSON file.
-3. In the same note and version, choose **Pull apart → Bring back**. Check the changes in context. **Keep reply** replaces the paragraph. If you rearranged the slips, **Gather with reply** applies that draft too. One Undo takes the whole edit back.
-
-You can keep writing around the original paragraph. If dohc can’t match it, for example because another reply already replaced it, use **Copy reply** to keep the words and decide where they belong.
-
 ## Give the reader a choice
 
 Choose **Play canvas** to follow your widgets in reading order. To make a fork, use **Draw on canvas** and attach one arrow from your opening note to each ending. Choose **Done drawing** and play again.

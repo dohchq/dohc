@@ -1,16 +1,6 @@
 // @vitest-environment jsdom
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  renderHook,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { File as NodeFile } from "node:buffer";
-import { webcrypto } from "node:crypto";
 import type { TiptapEditorHTMLElement } from "@tiptap/core";
 import { EditorState } from "@tiptap/pm/state";
 import { yDocToMarkdown } from "@dohc/ydoc-projection";
@@ -29,8 +19,6 @@ import { CanvasVisible } from "../ui/CanvasTopLayer";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { stubEditorLayout } from "./editorLayout.testSupport";
 import { liveNote } from "./liveNote.testSupport";
-import { returnId } from "./paragraphFile";
-import { lendingProblem, matchReply, paragraphKey } from "./paragraphReply";
 import { editSlip, gather, moveSlip, pullApart } from "./slipDraft";
 import { noteEditorDoc } from "./testDocs";
 import { useSlipHost } from "./useSlipHost";
@@ -52,7 +40,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function openNote(markdown: string, lending = false) {
+async function openNote(markdown: string) {
   const ydoc = liveNote(markdown);
   notes.push(ydoc);
   function Widget({
@@ -61,15 +49,9 @@ async function openNote(markdown: string, lending = false) {
     doc = ydoc,
     workspaceId = "workspace-1",
     path = "Plan.md",
-    version = "first",
     opening = false,
   }) {
-    const slips = useSlipHost(
-      workspaceId,
-      path,
-      lending ? version : undefined,
-      lending ? "private-object" : null,
-    );
+    const slips = useSlipHost(workspaceId, path);
     return (
       <PortalOverlays.Provider value>
         <CanvasVisible.Provider value={visible}>
@@ -103,142 +85,6 @@ async function openNote(markdown: string, lending = false) {
   const show = (options: Parameters<typeof Widget>[0]) => view.rerender(<Widget {...options} />);
   return { ydoc, editor, open, show, unmount: view.unmount };
 }
-
-const button = (name: string) => screen.getByRole("button", { name });
-
-async function lend() {
-  vi.stubGlobal("crypto", webcrypto);
-  const exportDocumentFile = vi.fn(async (_input: { content: string }) => ({
-    path: "/tmp/Paragraph.html",
-  }));
-  vi.stubGlobal("dohcDesktop", { ...window.dohcDesktop, exportDocumentFile });
-  const note = await openNote("Private start\n\nMeet at dawn.\n\nPrivate end", true);
-  await note.open();
-  act(() => screen.getByDisplayValue("Meet at dawn.").focus());
-  fireEvent.click(button("Lend a paragraph"));
-  fireEvent.click(button("Save HTML"));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  const input = exportDocumentFile.mock.calls[0]![0];
-  expect(input).toMatchObject({ kind: "html", suggestedName: "Paragraph" });
-  expect(input.content).not.toMatch(
-    /Private start|Private end|workspace-1|private-object|Plan\.md/,
-  );
-  const html = new DOMParser().parseFromString(input.content, "text/html");
-  const { id, format } = html.querySelector("main")!.dataset;
-  const original = html.getElementById("original")!.textContent;
-  expect(original).toBe("Meet at dawn.");
-  function bring(reply: string) {
-    const file = new NodeFile([JSON.stringify({ id, format, original, reply })], "reply.json");
-    fireEvent.change(screen.getByLabelText("Paragraph reply"), { target: { files: [file] } });
-  }
-  return { ...note, bring };
-}
-
-it("lends the middle slip with the keyboard without tabbing through later paragraphs", async () => {
-  const { open } = await openNote("Private start\n\nMeet at dawn.\n\nPrivate end", true);
-  await open();
-  const user = userEvent.setup();
-  act(() => screen.getByDisplayValue("Meet at dawn.").focus());
-  await user.keyboard("{Alt>}{Enter}{/Alt}");
-  expect(screen.getByRole("article").textContent).toBe("Meet at dawn.");
-});
-
-it("keeps a reply attached when a new paragraph arrives above the original", async () => {
-  const { editor, open, bring } = await lend();
-  const { state } = editor;
-  act(() =>
-    editor.view.dispatch(
-      state.tr.insert(
-        0,
-        state.schema.nodes.paragraph!.create(null, state.schema.text("New preface")),
-      ),
-    ),
-  );
-  await open();
-  bring("Meet at noon.");
-  fireEvent.click(await screen.findByRole("button", { name: "Keep reply" }));
-  expect(editor.state.doc.child(0).textContent).toBe("New preface");
-  expect(editor.state.doc.child(2).textContent).toBe("Meet at noon.");
-  expect(editor.state.doc.child(3).textContent).toBe("Private end");
-});
-
-it("previews a literal reply after other writing and undoes only the approved paragraph", async () => {
-  const { ydoc, editor, open, bring } = await lend();
-  act(() => {
-    editor.view.dispatch(editor.state.tr.insertText("Longer ", 1));
-  });
-  const before = yDocToMarkdown(ydoc);
-  await open();
-  const reply = '<img src="https://example.invalid/"> *early* 🥐';
-  bring(reply);
-  const keep = await screen.findByRole("button", { name: "Keep reply" });
-  const preview = screen.getByRole("region", { name: "Live preview" });
-  expect(preview.querySelector("[data-active]")!.textContent).toBe(reply);
-  expect(preview.querySelector("img, a, em")).toBeNull();
-  fireEvent.click(button("Preview original"));
-  expect(preview.querySelector("[data-active]")!.textContent).toBe("Meet at dawn.");
-  expect(keep.hasAttribute("disabled")).toBe(true);
-  fireEvent.click(button("Preview reply"));
-  expect(yDocToMarkdown(ydoc)).toBe(before);
-  expect(hasPendingEditorDrafts()).toBe(false);
-  fireEvent.click(keep);
-  expect(editor.state.doc.child(1).textContent).toBe(reply);
-  expect(editor.view.dom.querySelector("img, a, em")).toBeNull();
-  expect(yDocToMarkdown(ydoc)).not.toContain("<img");
-  act(() => {
-    editor.commands.undo();
-  });
-  expect(yDocToMarkdown(ydoc)).toBe(before);
-});
-
-it("follows the slip through a private reorder but never writes after a version change", async () => {
-  const { ydoc, open, bring, show } = await lend();
-  const before = yDocToMarkdown(ydoc);
-  await open();
-  fireEvent.keyDown(screen.getByDisplayValue("Meet at dawn."), { key: "ArrowUp", altKey: true });
-  bring("Meet at noon.");
-  const keep = await screen.findByRole("button", { name: "Gather with reply" });
-  const preview = screen.getByRole("region", { name: "Live preview" });
-  expect(preview.querySelector("[data-active]")).toBe(
-    preview.querySelector("[tabindex]")!.firstChild,
-  );
-  expect(preview.querySelector("[data-active]")!.textContent).toBe("Meet at noon.");
-  show({ version: "other" });
-  expect(keep.isConnected).toBe(false);
-  expect(button("Copy reply")).toBeTruthy();
-  fireEvent.click(button("Back"));
-  expect(screen.getByLabelText("Slip 1")).toBe(screen.getByDisplayValue("Meet at dawn."));
-  expect(yDocToMarkdown(ydoc)).toBe(before);
-});
-
-it("requires the same original, block and source even if the answer carries a valid id", async () => {
-  vi.stubGlobal("crypto", webcrypto);
-  const { editor } = await openNote("A\n\nB\n\n**Bold**", true);
-  const { state } = editor;
-  const source = { workspaceId: "home", path: "Plan.md", versionId: "first", objectId: "page" };
-  const draft = pullApart(state.doc);
-  const id = await returnId(paragraphKey(state, source, 1)!);
-  const data = { id, original: "B", reply: "A better B" };
-  expect(lendingProblem(state, 2)).toContain("plain paragraph");
-  expect((await matchReply(state, source, draft, data)).at).toBe(1);
-  for (const field of ["workspaceId", "path", "versionId", "objectId"]) {
-    const other = { ...source, [field]: "elsewhere" };
-    expect((await matchReply(state, other, draft, data)).slips).toBeUndefined();
-  }
-  const edited = [...draft];
-  edited[1] = editSlip(draft[1]!, "My B", 4, 3)[0]!;
-  expect((await matchReply(state, source, edited, data)).problem).toContain("changed");
-  act(() => editor.view.dispatch(gather(state, moveSlip(draft, 1, 0))));
-  const moved = pullApart(editor.state.doc);
-  expect((await matchReply(editor.state, source, moved, data)).slips).toBeUndefined();
-  act(() =>
-    editor.view.dispatch(editor.state.tr.insert(editor.state.doc.content.size, draft[1]!.node)),
-  );
-  const repeated = pullApart(editor.state.doc);
-  expect((await matchReply(editor.state, source, repeated, data)).problem).toContain(
-    "More than one",
-  );
-});
 
 it("sets the latest private draft aside on quit without gathering, then clears it on Gather", async () => {
   const { ydoc, open } = await openNote("---\ntitle: Travel\n---\n\nMeet at **dawn**.\n\nPack");
