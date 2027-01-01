@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 import { inkScene } from "./canvasInk";
 import { playEdges, playRoute, readingOrder } from "./canvasPlayModel";
-import { comparePaths, pathChoices } from "./canvasPlayPaths";
 import { arrowMark, mark } from "./drawingScene.fixture";
 import type { Placement } from "./types";
 
@@ -98,40 +97,4 @@ it("reads uneven rows, follows moves and skips private, missing and relinked wid
   expect(route.stops.map((p) => p.id)).toEqual(["left", "right", "below"]);
   expect(route.stops[1]).toBe(moved);
   expect(route.paths.get("left")).toEqual([{ from: "left", to: "right" }]);
-});
-
-it("keeps distinct instructions for the same leg from either route note", () => {
-  const leg = { from: "market", to: "pier" };
-  const van = { ...leg, label: "Van · tail lift" };
-  const boat = { ...leg, label: "Boat · quay closed" };
-  const taxi = { ...leg, label: "Boat · water taxi" };
-  const paths = comparePaths([van], [boat, boat, taxi])!;
-  expect(paths.edges).toEqual([
-    { ...leg, label: "Van · tail lift / Boat · quay closed / Boat · water taxi" },
-  ]);
-  expect(paths.first.get("pier")).toBe(1);
-  expect(paths.second.get("pier")).toBe(1);
-});
-
-it("keeps longer alternatives but drops steps that can only finish by retracing the trail", () => {
-  const a = [
-    { from: "a", to: "b" },
-    { from: "a", to: "c" },
-    { from: "a", to: "d" },
-    { from: "a", to: "e" },
-    { from: "d", to: "a" },
-  ];
-  const b = [
-    { from: "b", to: "c" },
-    { from: "c", to: "end" },
-    { from: "end", to: "a" },
-  ];
-  const paths = comparePaths(a, b, "a")!;
-  expect(paths.suggested).toBe("end");
-  expect(paths.needsBoth("c")).toBe(false);
-  expect(paths.needsBoth("e")).toBe(false);
-  expect(paths.together.get("end")).toBe(2);
-  expect(pathChoices(paths.edges, a.slice(0, 4), "end", new Set(["a"]))).toEqual([a[1], a[0]]);
-  expect(pathChoices(paths.edges, [b[2]!], "end", new Set(["a", "c", "end"]))).toEqual([]);
-  expect(comparePaths([], [], "a")!.together.has("end")).toBe(false);
 });

@@ -1,5 +1,5 @@
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import { ArrowRight, Download, FileText, Image, Sunset, X } from "lucide-react";
+import { ArrowRight, Download, FileText, Image, X } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
@@ -11,9 +11,6 @@ import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { canvasFolderLabel } from "./canvasPages";
 import type { PlayEdge } from "./canvasPlayModel";
-import { fileDetails } from "./fileScope";
-import { LastLight, type LightCut } from "./LastLight";
-import { lastLightCopy } from "./lastLightModel";
 import type { PortableStory } from "./portableStory";
 import { checkStoryLength, prepareStory, verifyStoryFiles } from "./prepareStory";
 import { canPack, type StoryFile } from "./storyFiles";
@@ -45,37 +42,17 @@ export function StoryExport(props: Props) {
   return <Choose key={key} {...props} files={files} />;
 }
 
-const steps = {
-  files: {
-    title: "Save playable copy",
-    intro: "Send one HTML file. A friend can play it offline and save an answer to send back.",
-  },
-  light: {
-    title: "Arrange and trim",
-    intro: "Draw the order your reader will see. Canvas arrows stay behind.",
-  },
-  review: {
-    title: "Check what goes out",
-    intro: "Anyone with this file keeps a copy. Check the full text, including links and comments.",
-  },
-};
-type Step = keyof typeof steps;
-
 function Choose({ ctx, stops, files, edges, close }: Props & { files: StoryFile[] }) {
   const [chosen, setChosen] = useState<Set<string>>(new Set());
-  const [step, setStep] = useState<Step>("files");
+  const [review, setReview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [title, setTitle] = useState(ctx.title);
-  // When the author goes back for another file, retain only the order
-  // of selected cards. Returning to the editor prepares fresh snapshots.
-  const [path, setPath] = useState<string[]>([]);
   const intro = useId();
-  const hint = useId();
   const selected = files.filter((f) => chosen.has(f.id));
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     panel.current?.focus();
-  }, [step]);
+  }, [review]);
   return (
     <Overlay
       onClose={busy ? undefined : close}
@@ -83,21 +60,23 @@ function Choose({ ctx, stops, files, edges, close }: Props & { files: StoryFile[
       panelProps={{
         ...dialogPanel("Save playable copy"),
         "aria-describedby": intro,
-        className:
-          "cv-export dohc-elevated rounded-xl border border-line bg-bg text-ink" +
-          (step === "light" ? " cv-light-editor" : ""),
+        className: "cv-export dohc-elevated rounded-xl border border-line bg-bg text-ink",
       }}
     >
       <header>
         <div>
-          <h2 className="font-serif">{steps[step].title}</h2>
-          <p id={intro}>{steps[step].intro}</p>
+          <h2 className="font-serif">{review ? "Check what goes out" : "Save playable copy"}</h2>
+          <p id={intro}>
+            {review
+              ? "Anyone with this file keeps a copy. Check the full text, including links and comments."
+              : "Send one HTML file. A friend can play it offline and save an answer to send back."}
+          </p>
         </div>
         <IconButton disabled={busy} aria-label="Close" onClick={close}>
           <X size={16} />
         </IconButton>
       </header>
-      {step !== "files" ? (
+      {review ? (
         <Review
           ctx={ctx}
           files={selected}
@@ -105,10 +84,7 @@ function Choose({ ctx, stops, files, edges, close }: Props & { files: StoryFile[
           edges={edges}
           busy={busy}
           setBusy={setBusy}
-          editing={step === "light"}
-          path={path}
-          rememberPath={setPath}
-          setStep={setStep}
+          back={() => setReview(false)}
           close={close}
         />
       ) : (
@@ -123,41 +99,17 @@ function Choose({ ctx, stops, files, edges, close }: Props & { files: StoryFile[
                 dir="auto"
               />
             </label>
-            {files.length > 1 && (
-              <button
-                type="button"
-                className="cv-light-entry"
-                aria-label="Arrange and trim"
-                aria-describedby={hint}
-                disabled={selected.length < 2 || !title.trim()}
-                onClick={() => setStep("light")}
-              >
-                <Sunset size={20} aria-hidden />
-                <strong>Arrange and trim</strong>
-                <span id={hint}>
-                  {!title.trim()
-                    ? "Give your copy a title"
-                    : selected.length < 2
-                      ? "Select at least two files to draw a path"
-                      : path.some((id) => chosen.has(id))
-                        ? "Continue drawing your path"
-                        : `Draw through ${selected.length} previews and choose the ending`}
-                </span>
-                <ArrowRight size={15} aria-hidden />
-              </button>
-            )}
             <div className="cv-export-count">
               <span>
                 {chosen.size} of {files.length} selected
               </span>
               <button
                 type="button"
-                onClick={() => {
-                  if (chosen.size === files.length) setPath([]);
+                onClick={() =>
                   setChosen(
                     chosen.size === files.length ? new Set() : new Set(files.map((f) => f.id)),
-                  );
-                }}
+                  )
+                }
               >
                 {chosen.size === files.length ? "Clear selection" : "Select all"}
               </button>
@@ -173,10 +125,7 @@ function Choose({ ctx, stops, files, edges, close }: Props & { files: StoryFile[
                     onChange={(e) => {
                       const next = new Set(chosen);
                       if (e.currentTarget.checked) next.add(id);
-                      else {
-                        next.delete(id);
-                        setPath((previous) => previous.filter((stop) => stop !== id));
-                      }
+                      else next.delete(id);
                       setChosen(next);
                     }}
                   />
@@ -196,11 +145,8 @@ function Choose({ ctx, stops, files, edges, close }: Props & { files: StoryFile[
           </section>
           <footer>
             <SecondaryButton onClick={close}>Cancel</SecondaryButton>
-            <PrimaryButton
-              disabled={!chosen.size || !title.trim()}
-              onClick={() => setStep(path.length ? "light" : "review")}
-            >
-              {path.length ? "Continue path" : "Review copy"} <ArrowRight size={16} />
+            <PrimaryButton disabled={!chosen.size || !title.trim()} onClick={() => setReview(true)}>
+              Review copy <ArrowRight size={16} />
             </PrimaryButton>
           </footer>
         </>
@@ -211,41 +157,28 @@ function Choose({ ctx, stops, files, edges, close }: Props & { files: StoryFile[
 
 function Review({
   ctx,
-  files: sources,
+  files,
   edges,
   title,
   busy,
   setBusy,
-  editing,
-  path,
-  rememberPath,
-  setStep,
+  back,
   close,
 }: Pick<Props, "ctx" | "edges" | "close"> & {
   title: string;
   files: StoryFile[];
   busy: boolean;
   setBusy(value: boolean): void;
-  editing: boolean;
-  path: string[];
-  rememberPath(ids: string[]): void;
-  setStep(step: Step): void;
+  back(): void;
 }) {
   const session = useWorkspaceSession();
   const attempt = useRef<AbortController | null>(null);
   const [error, setError] = useState<string>();
-  const [cut, setCut] = useState<LightCut>();
   useLayoutEffect(() => () => attempt.current?.abort(), [session]);
-  // Keep this read mounted across Last Light and review. Editing the path
-  // changes only which prepared snapshots and file references survive.
   const reading = useWorkspaceQuery(session, {
     key: ctx.channel.id,
-    load: async (signal) => ({ ...(await prepareStory(ctx, sources, edges, signal)), title }),
+    load: async (signal) => ({ ...(await prepareStory(ctx, files, edges, signal)), title }),
   });
-  const { story, files } =
-    reading.value && cut
-      ? lastLightCopy(reading.value, sources, cut.order.slice(0, cut.end))
-      : { story: reading.value, files: sources };
   const access = useWorkspaceQuery(session, {
     key: ctx.channel.id,
     manual: true,
@@ -293,38 +226,7 @@ function Review({
       }
     }
   }
-  if (editing && reading.value) {
-    const positions = new Map(sources.map(({ id }, index) => [id, index]));
-    // Folder names help the author tell drafts apart. Never put them in
-    // the snapshots used for review and export.
-    const details = fileDetails(
-      sources.map(({ source }) => source.path),
-      ctx.canvasTitles,
-    );
-    const stops = reading.value.stops.map((stop, i) => {
-      const detail = details.get(sources[i]!.source.path);
-      return detail ? { ...stop, title: stop.title + " · " + detail } : stop;
-    });
-    return (
-      <LastLight
-        story={{ ...reading.value, stops }}
-        initial={
-          cut ?? {
-            order: path.map((id) => positions.get(id)!).filter((i) => i !== undefined),
-            end: 0,
-          }
-        }
-        back={(draft) => {
-          rememberPath(draft.order.map((i) => sources[i]!.id));
-          setStep("files");
-        }}
-        review={(next) => {
-          setCut(next);
-          setStep("review");
-        }}
-      />
-    );
-  }
+  const story = reading.value;
   return (
     <>
       <section>
@@ -373,20 +275,12 @@ function Review({
         </p>
       )}
       <footer>
-        <SecondaryButton
-          disabled={busy}
-          onClick={() => {
-            setError(undefined);
-            setStep(cut ? "light" : "files");
-          }}
-        >
+        <SecondaryButton disabled={busy} onClick={back}>
           Back
         </SecondaryButton>
-        {!editing && (
-          <PrimaryButton disabled={!story || busy} onClick={() => story && void save(story)}>
-            <Download size={16} /> {busy ? "Saving…" : "Save HTML file"}
-          </PrimaryButton>
-        )}
+        <PrimaryButton disabled={!story || busy} onClick={() => story && void save(story)}>
+          <Download size={16} /> {busy ? "Saving…" : "Save HTML file"}
+        </PrimaryButton>
       </footer>
     </>
   );
