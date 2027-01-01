@@ -31,7 +31,6 @@ import { createOwnedWorkspaceFileReader } from "../workspaces/ownedWorkspaceFile
 import { listFiles } from "../workspaces/workspaceFiles";
 import { workspaceWriteRefusal } from "../workspaces/shareWriteGate";
 import { createTestScratch } from "../workspaces/testTemp";
-import { testRoomHome } from "../workspaces/testRoomHome";
 import { systemMarkedCopies, type MarkedCopies } from "../workspaces/markedCopies";
 import { isInside } from "../security/pathContainment";
 import { buildStoreZip } from "../workspaces/zipWriter";
@@ -40,7 +39,7 @@ type Sender = { id: number };
 type Event = { sender: Sender; trusted: boolean };
 type Workspace = RegistryEntry & { attachmentId: symbol };
 
-async function harness(versionId = "main") {
+async function harness() {
   const rootPath = await createTestScratch("workspace-ipc-");
   const workspace: Workspace = {
     workspaceId: "workspace",
@@ -175,21 +174,17 @@ async function harness(versionId = "main") {
     },
     listOwnedWorkspaceFilesFor: listing,
     readOwnedWorkspaceTextFor: readText,
-    readOwnedWorkspaceAssetFor: (workspace, ...args) =>
+    readOwnedWorkspaceAssetFor: (workspace, path, expectedObjectId) =>
       createOwnedWorkspaceFileReader({
         workspace,
         files: shareFiles,
         readLocalAssetHead,
-      }).readAsset(...args),
+      }).readAsset(path, expectedObjectId),
     lookupOwnedWorkspaceFilesFor: lookup,
     assertWritableWorkspace: assertWritable,
     shareViewFiles: shareFiles,
     listWorkspaces: () => registered,
     ensureOwnedProjectionCurrent: repair,
-    withVersionLock: (_, work) => work(versionId),
-    roomHome: () => testRoomHome(workspace),
-    exportRoom: async (_, channelId) =>
-      channelId === "room" ? { wireId: "channel_wire_home", folder: "canvas-1" } : null,
     renderHtmlToPdf: renderPdf,
     notifyRenderer: notify,
     largeFiles,
@@ -241,7 +236,6 @@ async function harness(versionId = "main") {
     shareFiles,
     invoke,
     openDialog,
-    saveDialog,
     listing,
     listings,
     healthy,
@@ -262,54 +256,6 @@ async function harness(versionId = "main") {
 }
 
 describe("registered workspace file handlers", () => {
-  it.each(["redacted", "shared", "version", "changed folder", "ready", "regular"])(
-    "checks the playable copy again after picking a location (%s)",
-    async (change) => {
-      const h = await harness(change === "version" ? "spare" : "main");
-      const { rootPath, workspaceId } = h.workspace;
-      const destination = join(await createTestScratch("playable-"), "Review.html");
-      await writeFile(destination, "Existing file");
-      for (const path of ["A.md", "B.png"]) await writeFile(join(rootPath, path), "body");
-      h.saveDialog.mockImplementationOnce(async () => {
-        if (change === "redacted" || change === "regular") {
-          await mkdir(join(rootPath, ".dohc"), { recursive: true });
-          await writeFile(
-            join(rootPath, ".dohc/visibility.toml"),
-            '[[rule]]\npath = "B.png"\nexport = "redacted"',
-          );
-        } else if (change === "shared") {
-          h.workspace.sharedChannels = [
-            {
-              shareId: "s",
-              channelWireId: "channel_wire_home",
-              access: "read-write",
-              granterEmail: null,
-              relayUrl: "https://relay.test",
-              recipientUserId: "owner",
-            },
-          ];
-        }
-        return { canceled: false, filePath: destination };
-      });
-      const playable = {
-        paths: ["A.md", "B.png"],
-        channelId: "room",
-        folder: change === "changed folder" ? "canvas-2" : "canvas-1",
-      };
-      const save = h.invoke(workspaceFileOperations.exportDocumentFile.channel, {
-        workspaceId,
-        kind: "html",
-        suggestedName: "Review",
-        content: "Reviewed",
-        ...(change !== "regular" && { playable }),
-      });
-      const success = change === "ready" || change === "regular";
-      if (success) await expect(save).resolves.toEqual({ path: destination });
-      else await expect(save).rejects.toThrow(/private|export|Main/);
-      expect(h.saveDialog).toHaveBeenCalledOnce();
-      expect(await readFile(destination, "utf8")).toBe(success ? "Reviewed" : "Existing file");
-    },
-  );
   it("opens an owned workbook at the current version and refuses received or macro-bearing files", async () => {
     const h = await harness();
     const parts = [
@@ -458,63 +404,6 @@ describe("registered workspace file handlers", () => {
     // Only a canvas places what it imports.
     await expect(drop({})).resolves.toMatchObject({ skipped: 0 });
     expect(h.largeFiles.allow).toHaveBeenCalledTimes(2);
-  });
-
-  it("checks the selected picture identity and only gives image bytes on explicit request", async () => {
-    const h = await harness();
-    const { workspaceId, rootPath } = h.workspace;
-    const { channel } = workspaceFileOperations.readDocumentPreview;
-    const relativePath = "Artwork.SVG";
-    const bytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>');
-    await writeFile(join(rootPath, relativePath), bytes);
-    const request = { workspaceId, relativePath, requestId: crypto.randomUUID() };
-    const input = { ...request, picture: { expectedObjectId: "object-" + relativePath } };
-    await expect(h.invoke(channel, request)).rejects.toThrow("no document preview");
-    await expect(h.invoke(channel, input, false)).rejects.toThrow("untrusted");
-    await expect(h.invoke(channel, input)).resolves.toEqual({
-      kind: "picture",
-      mediaType: "image/svg+xml",
-      bytes,
-    });
-    await expect(
-      h.invoke(channel, { ...request, picture: { expectedObjectId: "replaced" } }),
-    ).rejects.toThrow("same file");
-    await expect(h.invoke(channel, { ...input, relativePath: "Floor.pdf" })).rejects.toThrow(
-      "supported picture",
-    );
-  });
-
-  it("keeps hidden, redirected, received and off-Main files out of exported pictures", async () => {
-    const h = await harness();
-    const { workspaceId, rootPath } = h.workspace;
-    const read = (relativePath: string, source = h) =>
-      source.invoke(workspaceFileOperations.readDocumentPreview.channel, {
-        workspaceId,
-        relativePath,
-        requestId: crypto.randomUUID(),
-        picture: {},
-      });
-    const folder = join(rootPath, "Album");
-    await mkdir(folder);
-    await writeFile(join(folder, "cover.png"), "picture");
-    await expect(read("Album/cover.png")).resolves.toMatchObject({ kind: "picture" });
-    await mkdir(join(rootPath, ".dohc"), { recursive: true });
-    const rules = join(rootPath, ".dohc/visibility.toml");
-    await writeFile(rules, '[[rule]]\npath = "Album/**"\nexport = "redacted"');
-    await expect(read("Album/cover.png")).rejects.toThrow("visible picture");
-    await writeFile(rules, '[[rule]]\npath = "Album/**"\nvisibility = "hidden"');
-    await symlink(
-      folder,
-      join(rootPath, "Alias"),
-      process.platform === "win32" ? "junction" : "dir",
-    );
-    await expect(read("Album/cover.png")).rejects.toThrow("visible picture");
-    await expect(read("Alias/cover.png")).rejects.toThrow("original picture");
-    await expect(read(".env.png")).rejects.toThrow("visible picture");
-    await expect(read("shared-with-me/Team/a.jpg")).rejects.toThrow("visible picture");
-    await expect(read("a.jpg", await harness("draft"))).rejects.toThrow("Open Main");
-    h.workspace.shareView = {} as Workspace["shareView"];
-    await expect(read("a.jpg")).rejects.toThrow("private local home");
   });
 
   it("reads the current owner's PDF and never falls back to a stale shared copy", async () => {

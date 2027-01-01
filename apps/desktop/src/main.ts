@@ -1049,13 +1049,7 @@ import {
   type ChatDispatchPresenceInput,
   type ChatDispatchWorkspace,
 } from "./agents/chatDispatchService";
-import {
-  createCanvasBuildCheck,
-  ownRoomMessage,
-  roomChannel,
-  roomOf as canvasRoomOf,
-  type RoomWorkspace,
-} from "./workspaces/room";
+import { createCanvasBuildCheck, ownRoomMessage, type RoomWorkspace } from "./workspaces/room";
 import { createOwedRunNotices } from "./agents/owedRunNotices";
 import { agentMemoryId, createAgentMemory } from "./agents/agentMemory";
 import { createRecentAgentWork } from "./agents/recentAgentWork";
@@ -11676,19 +11670,6 @@ function registerIpcHandlers(): AgentDoors {
     withRendererWorkspaceOperation,
     exactRendererWorkspaceReferences,
     workspaceFileListings,
-    roomHome,
-    exportRoom: async (workspace, channelId) => {
-      const { workspaceId } = workspace;
-      const store = linkedChatStoreFor(workspace);
-      const channel = (await store.listChannels({ workspaceId })).find((c) => c.id === channelId);
-      const place = roomChannel({ channel, thread: { lane: "chat" } });
-      if (!place || !channel) return null;
-      const wireId =
-        channel.wireId === undefined
-          ? await store.getChannelWireId({ workspaceId, channelId })
-          : channel.wireId;
-      return canvasRoomOf(place, wireId);
-    },
     waitingList: async ({ workspace, signal }, visible) => {
       await warmCredentialCache();
       const remote = collectionsServer(workspace);

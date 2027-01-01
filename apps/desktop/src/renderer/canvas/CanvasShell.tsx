@@ -5766,7 +5766,6 @@ const CanvasLayer = memo(function CanvasLayer({
         <LazyCanvasPlay
           key={toolKey}
           ctx={contextForCard}
-          exportFrom={canAsk && canLink && !openVersion ? contextForCard : undefined}
           placements={placements}
           stage={stageRef}
           position={deskRef.current.position}

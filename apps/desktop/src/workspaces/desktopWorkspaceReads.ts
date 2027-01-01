@@ -89,7 +89,6 @@ export function createDesktopWorkspaceReads(dependencies: DesktopWorkspaceReadsD
     workspace: RegistryEntry & { readonly attachmentId: symbol },
     relativePath: string,
     expectedObjectId?: string,
-    restrictTo?: "exact-local",
   ) {
     return createOwnedWorkspaceFileReader({
       workspace,
@@ -108,7 +107,7 @@ export function createDesktopWorkspaceReads(dependencies: DesktopWorkspaceReadsD
           });
         });
       },
-    }).readAsset(relativePath, expectedObjectId, restrictTo);
+    }).readAsset(relativePath, expectedObjectId);
   }
 
   async function lookupOwnedWorkspaceFilesFor(

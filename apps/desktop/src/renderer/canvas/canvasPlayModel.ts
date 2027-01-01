@@ -85,7 +85,7 @@ export function readingOrder(placements: readonly Placement[]) {
 // Keep the reading order for one play, but use live bounds, titles and arrows.
 // Relinking reuses an id. Never silently take a viewer to its new source.
 export function playRoute(
-  order: Readonly<ReturnType<typeof readingOrder>>,
+  order: ReturnType<typeof readingOrder>,
   placements: readonly Placement[],
   edges: readonly PlayEdge[],
 ) {
