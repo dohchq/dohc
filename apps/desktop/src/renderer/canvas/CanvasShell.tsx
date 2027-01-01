@@ -1391,6 +1391,7 @@ function Desk({
     setDrawing(undefined);
   }, [id]);
   const [sheet, setSheet] = useState<Sheet | null>(null);
+  const extraTools = useExtraTools();
   const canMap = drawHere && !workspace.sync && !versionMoves && !runtime.openVersion;
   const mapShortcut = canMap && records.length > 0 && !drawing;
   if (sheet === "map" && !canMap) setSheet(null);
@@ -4657,7 +4658,12 @@ function Desk({
               <StartWithFiles
                 files={starterFiles}
                 titles={canvasTitles}
-                offerSets={!workspace.sync && isMain(versionId) && (!current || canAskFor(current))}
+                offerSets={
+                  extraTools &&
+                  !workspace.sync &&
+                  isMain(versionId) &&
+                  (!current || canAskFor(current))
+                }
                 start={(paths, sets) => {
                   close();
                   if (ctx && id) {

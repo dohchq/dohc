@@ -3,7 +3,7 @@
 A piano has to reach an island for a birthday concert. [Vans](Vans.md) knows how to get it out of the shop. [Boats](Boats.md) knows how to get it across the water. Can you get it all the way there?
 
 1. Open a **copy** of this folder in dohc desktop as a private local home in Main. Choose **Start with files**. Pick [Piano](Piano.md), [Fish Market](Fish%20Market.md), [Shipyard](Shipyard.md), [Lighthouse](Lighthouse.md), **Vans** and **Boats**. Choose **Start with 6 files**.
-2. Choose **Play canvas**. With no drawn arrows, ordinary Play follows the layout. Turn on **Extra tools** in **Settings**, then choose **Play canvas → Find a path**. Pick **Vans** and **Boats**, then **Compare links**.
+2. Turn on **Extra tools** in **Settings**. Choose **Play canvas**. With no drawn arrows, ordinary Play follows the layout. Then choose **Find a path**. Pick **Vans** and **Boats**, then **Compare links**.
 3. Set **Start** to **Piano** and **Destination** to **Lighthouse**. Both individual notes say **No path**. **Only together** says **2 steps**. Change the destination to **Shipyard** to see what Vans can do alone. Switch back to **Lighthouse**.
 4. Choose **Play path**. Take the tail lift to **Fish Market** and Jo’s ferry to **Lighthouse**. Choose **Try another path** and look for *Encore* at **Shipyard**. **Esc** returns you to your canvas.
 5. In your copy, edit **Boats** to remove the ferry bullet. Compare the same notes again. Only the shipyard crossing remains.

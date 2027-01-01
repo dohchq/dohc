@@ -27,14 +27,19 @@ test("line up file sets after choosing one complete folder with unrelated filena
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await openWorkspaceFromFirstRun(page, workspace);
     await button("Start with files").click();
+    await expect(
+      page.getByRole("dialog", { name: "Start with files" }).getByRole("button", { name: /Brief/ }),
+    ).toBeVisible();
+    await expect(button("2 sets by folder")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await showExtraTools(page);
+    await button("Start with files").click();
     await button("2 sets by folder").click();
     const matching = page.getByRole("group", { name: "Matching sets" });
     await matching.getByRole("button", { name: /^East/ }).click();
     await button("Start with 2 files").click();
     await expect(page.locator('[data-current-canvas] [data-cv-kind="file"]')).toHaveCount(2);
     await expect(button("Make a board")).toBeVisible();
-    await expect(button("Line up 1 set by folder")).toHaveCount(0);
-    await showExtraTools(page);
     await button("Line up 1 set by folder").click();
     const sets = page.getByRole("group", { name: "File sets" });
     await sets.getByRole("combobox", { name: "Follow file type" }).selectOption("Text");

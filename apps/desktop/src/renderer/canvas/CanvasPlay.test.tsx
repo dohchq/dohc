@@ -522,6 +522,15 @@ it("shows Find a path only with Extra tools on", () => {
   expect(button("Find a path")).toBeTruthy();
 });
 
+it("keeps a path someone is following when Extra tools goes off", async () => {
+  crossing();
+  await suggest();
+  fireEvent.click(button("Compare links"));
+  fireEvent.click(await screen.findByRole("button", { name: "Play path" }));
+  act(() => setExtraToolsOn(false));
+  expect(button("Leave path")).toBeTruthy();
+});
+
 it("keeps route notes out of received Play even if handed a local context", () => {
   crossing(true);
   expect(screen.queryByRole("button", { name: "Find a path" })).toBeNull();

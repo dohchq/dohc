@@ -23,7 +23,8 @@ export function useCopyFor(
   const extra = useExtraTools();
   const [request, setRequest] = useState<{ key: string; editor: Editor; state: EditorState }>();
   if (
-    !extra ||
+    // Turning Extra tools off leaves an open dialog to finish.
+    (!extra && !request) ||
     !visible ||
     project?.workspaceId !== workspaceId ||
     project.path !== path ||

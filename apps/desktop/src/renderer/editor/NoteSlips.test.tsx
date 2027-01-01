@@ -177,6 +177,20 @@ it("keeps Paper slips and Lend a paragraph out of the way until Extra tools is o
   expect(button("Lend a paragraph")).toBeTruthy();
 });
 
+it("lets an open Lend a paragraph finish when Extra tools goes off", async () => {
+  const note = await openNote("Start\n\nMeet at dawn.", true);
+  await note.open();
+  fireEvent.click(button("Lend a paragraph"));
+  const dialog = await screen.findByRole("dialog", { name: "Lend a paragraph" });
+  act(() => setExtraToolsOn(false));
+  expect(dialog.isConnected).toBe(true);
+  fireEvent.click(button("Back"));
+  expect(screen.queryByRole("button", { name: "Lend a paragraph" })).toBeNull();
+  act(() => setExtraToolsOn(true));
+  expect(screen.queryByRole("dialog", { name: "Lend a paragraph" })).toBeNull();
+  expect(button("Lend a paragraph")).toBeTruthy();
+});
+
 it("offers Paper slips only on private Main and explains why a structured slip can't print", async () => {
   const paper = privatePaper();
   const note = await openNote("# Heading\n\nText", true, paper);

@@ -203,7 +203,6 @@ export function CanvasPlay(props: Props) {
   // Never play its snapshot against a replacement or include it in a copy.
   const extra = useExtraTools();
   const canFind =
-    extra &&
     home?.directOpen &&
     !home.openVersion &&
     files.length >= 4 &&
@@ -381,7 +380,7 @@ export function CanvasPlay(props: Props) {
             <strong dir="auto">{map || !current ? ctx.title : title(current)}</strong>
             {!map && fork && <span className="sr-only">Choose from {choices.length} paths.</span>}
           </div>
-          {canFind && (
+          {canFind && (extra || path) && (
             <button
               type="button"
               className="cv-btn cv-play-find"

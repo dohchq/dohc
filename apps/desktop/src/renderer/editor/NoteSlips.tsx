@@ -150,7 +150,6 @@ function paperProblem(slips: Slip[]) {
 
 function Desk(session: Session & SlipDesk) {
   const { editor, history, state, first, origin, paused, close } = session;
-  const lending = useExtraTools() ? session.lending : undefined;
   const { doc: original } = state;
   const { path } = origin;
   const visible = useContext(CanvasVisible);
@@ -166,6 +165,9 @@ function Desk(session: Session & SlipDesk) {
   const nextId = useRef(original.childCount);
   const paper = useContext(PrivatePaper);
   const [exchange, setExchange] = useState<File | number | "paper" | null>(null);
+  // Turning Extra tools off leaves what is open to finish.
+  const extra = useExtraTools() || exchange !== null;
+  const lending = extra ? session.lending : undefined;
   const picker = useRef<HTMLInputElement>(null);
   const focus = useRef<{ index: number; caret?: number } | null>({ index: first });
   const instructions = useId();

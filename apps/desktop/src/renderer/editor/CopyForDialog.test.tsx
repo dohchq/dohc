@@ -392,3 +392,13 @@ it("retires clipboard and feedback when another project replaces a pending write
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(note.clipboard).not.toHaveBeenCalled();
 });
+
+it("is offered only with Extra tools on, and an open one finishes", async () => {
+  const note = await showNote("Show\n\nMeet at dawn.", "dawn", 8);
+  await note.open();
+  act(() => setExtraToolsOn(false));
+  expect(screen.getByRole("dialog", { name: "Copy for" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Copy for" })).toBeNull());
+  expect(screen.queryByTitle("Review copies and prepare corrections")).toBeNull();
+});
