@@ -9,7 +9,8 @@ import {
 } from "../collections/transactionalRecordFocus";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { ChatMarkdown } from "./ChatMarkdown";
-import { createWorkReferenceLinks, WorkReferences } from "./workReferences";
+import { deferred } from "../../testing/deferred";
+import { createWorkReferenceLinks, WorkReferences, useWorkReferenceView } from "./workReferences";
 
 vi.mock("../bridge", () => ({ bridge: vi.fn() }));
 
@@ -158,4 +159,37 @@ describe("a work link in a chat message", () => {
       }),
     ).toBeNull();
   });
+});
+
+it("keeps a visible file link on its original when two paths trade places during a read", async () => {
+  const reference = ref("A");
+  const photo = (path: string): WorkReferenceView => ({
+    reference,
+    kind: "file",
+    label: path,
+    open: { to: "file", path },
+  });
+  const first = photo("Sun.png");
+  const second = photo("Sea.png");
+  const reading = deferred<WorkReferenceView[]>();
+  const describe = vi
+    .fn()
+    .mockResolvedValueOnce([first])
+    .mockReturnValueOnce(reading.promise)
+    .mockResolvedValue([second]);
+  const links = createWorkReferenceLinks("home", handlers(), describe);
+  function Name() {
+    return <span>{useWorkReferenceView(links, reference)?.label ?? "Checking"}</span>;
+  }
+  links.updateFiles(() => "1");
+  const { findByText, getByText } = render(<Name />);
+  await findByText("Sun.png");
+  act(() => links.updateFiles((path) => (path === "Sun.png" ? "2" : "1")));
+  expect(getByText("Checking")).toBeTruthy();
+  await waitFor(() => expect(describe).toHaveBeenCalledTimes(2));
+  act(() => links.updateFiles(() => "3"));
+  reading.resolve([first]);
+  await findByText("Sea.png");
+  expect(links.view(reference)?.fileRevision).toBe("3");
+  links.dispose();
 });

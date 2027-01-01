@@ -1,4 +1,4 @@
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useContext, type ReactNode } from "react";
 import { TextValueLink, type TextLinkPlace } from "@dohc/collection-views/text-link";
 import { extractChatWorkReferenceTokens } from "@dohc/workspace-contracts/chat-mentions";
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
@@ -10,7 +10,7 @@ import {
   useWorkReferenceView,
   type WorkReferenceLinks,
 } from "../workbench/workReferences";
-import { BoardPicture } from "./BoardPicture";
+import { BoardPicture, CanvasFileRevision } from "./BoardPicture";
 import { isImage } from "./canvasImageCompareModel";
 import { canvasFolderLabel } from "./canvasPages";
 import { canLinkInRoom } from "./CanvasRoom";
@@ -34,6 +34,7 @@ export function CanvasListLinks({ ctx, children }: { ctx: CanvasContext; childre
     },
     versionEpoch,
     ctx.files,
+    useContext(CanvasFileRevision),
   );
   const render = useCallback(
     (text: string, place: TextLinkPlace) => {
@@ -100,6 +101,7 @@ function FileLink({
         <BoardPicture
           workspaceId={workspaceId}
           path={path}
+          revision={view.fileRevision}
           className="h-24 w-full rounded-md bg-panel-2 object-contain"
         />
       )}

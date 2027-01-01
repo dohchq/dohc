@@ -539,7 +539,11 @@ function CanvasApp({
     site.value.declaredCollections?.datasetPaths.length === 1;
   const hint =
     visible && focused && canCopy && !review && source?.status !== "changed" && !view.liveIssue;
-  const { value: matches, retry: checkMatches } = useWorkspaceQuery(useWorkspaceSession(), {
+  const {
+    value: matches,
+    error: matchesError,
+    retry: checkMatches,
+  } = useWorkspaceQuery(useWorkspaceSession(), {
     key: JSON.stringify([ctx.versionEpoch, appRoot, hint, approvals, launch]),
     manual: !hint,
     load: async (signal) => {
@@ -643,6 +647,7 @@ function CanvasApp({
           head,
         )}
       {hint &&
+        matchesError === null &&
         matches &&
         matches.length > 0 &&
         head?.parentElement &&

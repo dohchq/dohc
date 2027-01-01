@@ -49,12 +49,13 @@ export function StoryExport(props: Props) {
     key,
     ids: new Set(props.fromSelection ? files.map((f) => f.id) : []),
   }));
+  if (selection.key !== key) setSelection({ key, ids: new Set() });
   return (
     <Choose
       key={key}
       {...props}
       files={files}
-      chosen={selection.key === key ? selection.ids : new Set()}
+      chosen={selection.ids}
       setChosen={(ids) => setSelection({ key, ids })}
     />
   );

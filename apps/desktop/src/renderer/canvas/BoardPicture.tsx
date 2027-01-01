@@ -1,8 +1,8 @@
 import { createContext, useContext } from "react";
 import { assetUrl } from "../editor/imageSrc";
 
-// The shell already follows saves to paths with no file widget. Only the
-// pictures need to listen, not every list and every row on the canvas.
+// The shell also follows paths with no file widget. Resolved links carry
+// the revision that their path was verified against.
 export const CanvasFileRevision = createContext<(path: string) => string>(() => "0");
 
 export function BoardPicture({
@@ -10,18 +10,20 @@ export function BoardPicture({
   path,
   expectedObjectId,
   className,
+  revision,
 }: {
   workspaceId: string;
   path: string;
   expectedObjectId?: string;
   className?: string;
+  revision?: string;
 }) {
-  const revision = useContext(CanvasFileRevision)(path);
+  const currentRevision = useContext(CanvasFileRevision);
   const src =
     assetUrl(workspaceId, path, expectedObjectId) +
     (expectedObjectId === undefined ? "?" : "&") +
     "v=" +
-    revision;
+    (revision ?? currentRevision(path));
   return (
     <img
       key={src}

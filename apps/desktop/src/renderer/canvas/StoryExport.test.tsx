@@ -89,6 +89,10 @@ it("does not put unchecked files back in a selected copy when its route changes"
   fireEvent.click(diary());
   rerender(view("Last crossing"));
   expect(diary().checked).toBe(false);
+  const harbor = () => screen.getByRole<HTMLInputElement>("checkbox", { name: /Harbor/ });
+  expect(harbor().checked).toBe(false);
+  rerender(view("First crossing"));
+  expect(harbor().checked).toBe(false);
 });
 
 function open() {

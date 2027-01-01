@@ -4,6 +4,7 @@ import {
   Fragment,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useSyncExternalStore,
@@ -57,9 +58,12 @@ import {
 // keeps the answer to its newest read. One store
 // serves one workspace; the shell makes a new one when its workspace
 // changes, and an answer for the old one is dropped.
+type LinkView = WorkReferenceView & { fileRevision?: string };
+type FileRevision = (path: string) => string;
+
 export interface WorkReferenceLinks {
   readonly scope: string;
-  view(reference: string): WorkReferenceView | undefined;
+  view(reference: string): LinkView | undefined;
   want(reference: string): void;
   subscribe(listener: () => void): () => void;
   open(reference: string, openIn?: OpenIn): Promise<void>;
@@ -86,14 +90,20 @@ export interface WorkReferenceHandlers {
   isCollectionFolder?: (folder: string) => boolean;
 }
 
+type LinkStore = WorkReferenceLinks & {
+  updateFiles(revision: FileRevision | undefined): void;
+  dispose(): void;
+};
+
 export function createWorkReferenceLinks(
   workspaceId: string,
   handlers: WorkReferenceHandlers,
   describe = async (references: string[]) =>
     (await bridge().describeWorkReferences({ workspaceId, references })).links,
   scope = "0",
-): WorkReferenceLinks & { dispose(): void } {
-  const views = new Map<string, { view: WorkReferenceView; at: number }>();
+): LinkStore {
+  let currentRevision: FileRevision | undefined;
+  const views = new Map<string, { view: LinkView; at: number }>();
   const queued = new Set<string>();
   const asking = new Set<string>();
   const listeners = new Set<() => void>();
@@ -104,14 +114,31 @@ export function createWorkReferenceLinks(
   let disposed = false;
   let latestOpen = 0;
 
+  function queue(reference: string) {
+    queued.add(reference);
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(flush);
+  }
+
   function read(references: string[]) {
+    const revision = currentRevision;
     const at = ++reads;
     for (const reference of references) newest.set(reference, at);
     return describe(references).then((answer) => {
       if (disposed) return answer;
       const now = Date.now();
-      for (const view of answer)
-        if (newest.get(view.reference) === at) views.set(view.reference, { view, at: now });
+      for (const view of answer) {
+        if (newest.get(view.reference) !== at) continue;
+        if (revision && view.open?.to === "file") {
+          const fileRevision = revision(view.open.path);
+          if (fileRevision !== currentRevision?.(view.open.path)) {
+            queue(view.reference);
+            continue;
+          }
+          views.set(view.reference, { view: { ...view, fileRevision }, at: now });
+        } else views.set(view.reference, { view, at: now });
+      }
       for (const listener of listeners) listener();
       return answer;
     });
@@ -133,19 +160,29 @@ export function createWorkReferenceLinks(
     }
   }
 
-  const links: WorkReferenceLinks & { dispose(): void } = {
+  const links: LinkStore = {
     scope: `${workspaceId}:${scope}`,
-    view: (reference) => views.get(reference)?.view,
+    updateFiles(revision) {
+      if (currentRevision === revision) return;
+      currentRevision = revision;
+      for (const listener of listeners) listener();
+    },
+    view(reference) {
+      const view = views.get(reference)?.view;
+      // Two files can trade names between directory listings. Never fetch a
+      // new thumbnail with the path from an older resolution of the link.
+      if (view?.open?.to === "file" && view.fileRevision !== currentRevision?.(view.open.path))
+        return undefined;
+      return view;
+    },
     want(reference) {
       const known = views.get(reference);
       const fresh =
         known &&
+        links.view(reference) &&
         Date.now() - known.at < (known.view.kind === null ? UNAVAILABLE_FRESH_MS : FRESH_MS);
       if (disposed || fresh || asking.has(reference) || queued.has(reference)) return;
-      queued.add(reference);
-      if (scheduled) return;
-      scheduled = true;
-      queueMicrotask(flush);
+      queue(reference);
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -194,6 +231,7 @@ export function useWorkReferenceLinks(
   // An open list stays mounted across renames. Retire cached labels and
   // in-flight lookups when its stable directory listing changes.
   fileListing?: readonly unknown[],
+  fileRevision?: FileRevision,
 ): WorkReferenceLinks {
   const latest = useRef(handlers);
   latest.current = handlers;
@@ -211,6 +249,7 @@ export function useWorkReferenceLinks(
       ),
     [workspaceId, versionEpoch, fileListing],
   );
+  useLayoutEffect(() => links.updateFiles(fileRevision), [links, fileRevision]);
   useEffect(() => () => links.dispose(), [links]);
   return links;
 }
@@ -543,7 +582,8 @@ export function WorkRef(props: { reference: string; interactive: boolean; testId
 
 export function useWorkReferenceView(links: WorkReferenceLinks | null, reference: string) {
   const view = useSyncExternalStore(links?.subscribe ?? noLinks, () => links?.view(reference));
-  useEffect(() => links?.want(reference), [links, reference]);
+  const missing = !view;
+  useEffect(() => links?.want(reference), [links, reference, missing]);
   // A link not yet read, or read as unavailable, is read again while it
   // shows, counted from its last answer.
   const settled = view !== undefined && view.kind !== null;
