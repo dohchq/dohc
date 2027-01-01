@@ -161,10 +161,6 @@ function scrollTabsWithWheel(nav: HTMLElement | null) {
   };
 }
 
-// Keep the Undo notice tied to the placement that took this note's typing.
-// Two copies of the same words can finish in either order.
-export const passageHolds = new WeakSet<TypeAheadHold>();
-
 // The note opens ready to type. What is typed while it is created and loads
 // lands in it (focusCreatedFile in CanvasShell).
 export async function createMarkdown(
@@ -174,7 +170,6 @@ export async function createMarkdown(
     initialText?: string;
     at?: Point;
     firstLetter?: string;
-    passage?: AbortSignal;
   } = {},
 ) {
   const used = new Set(
@@ -188,24 +183,20 @@ export async function createMarkdown(
     { workspaceId, versionId: openVersionOf(workspaceId), path },
     !options.initialText,
   );
-  if (options.passage) passageHolds.add(hold);
   // The key which requested the note arrived before the hold was listening.
   if (options.firstLetter) hold.text = options.firstLetter;
   for (;;) {
     try {
       const file = await bridge().createWorkspaceFile({
         workspaceId: ctx.workspaceId,
-        ...(options.passage && { expectedVersionId: "main" }),
         relativePath: path,
         initialText: options.initialText ?? "",
         exclusive: true,
       });
-      if (options.passage?.aborted) return hold.end();
       ctx.refresh();
       ctx.open({ kind: "file", path: file.path }, options.at, "edit", hold);
       return;
     } catch (cause) {
-      if (options.passage?.aborted) return hold.end();
       if (isPathTaken(cause)) {
         used.add(path.toLowerCase());
         path = nextPath();
@@ -218,9 +209,7 @@ export async function createMarkdown(
       ctx.report(
         "Couldn’t create a note.",
         cause,
-        options.passage
-          ? null
-          : () => void createMarkdown(ctx, { ...options, firstLetter: undefined }),
+        () => void createMarkdown(ctx, { ...options, firstLetter: undefined }),
       );
       return;
     }

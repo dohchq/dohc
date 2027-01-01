@@ -17,7 +17,7 @@ import {
   type RefObject,
   type SetStateAction,
 } from "react";
-import { createPortal, flushSync } from "react-dom";
+import { flushSync } from "react-dom";
 import {
   Archive,
   ArchiveRestore,
@@ -46,7 +46,6 @@ import {
   MessageCircle,
   Moon,
   PenLine,
-  Play,
   Pin,
   PinOff,
   Plus,
@@ -65,7 +64,6 @@ import {
   UserPlus,
   Trash2,
   RotateCcw,
-  ScanSearch,
   Zap,
 } from "lucide-react";
 import {
@@ -148,7 +146,6 @@ import {
   CanvasActivity,
   CanvasStyle,
   createMarkdown,
-  passageHolds,
   pasteOnCanvas,
   looksLikeCells,
   type QuickSection,
@@ -208,9 +205,6 @@ import {
 } from "./CanvasStage";
 import { CanvasZoom } from "./CanvasZoom";
 import { CanvasUpdates } from "./CanvasUpdates";
-import { isPlayable, type PlayEdge } from "./canvasPlayModel";
-import { ownedPage } from "./timeLens";
-import { canCompareImages } from "./canvasImageCompareModel";
 import { AskInRoom } from "../editor/askInRoom";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile, FileWidget } from "./CanvasFile";
@@ -221,10 +215,6 @@ import {
   LazyCanvasAgents,
   LazyCanvasData,
   LazyCanvasHistory,
-  LazyCanvasPlay,
-  LazyCanvasTakes,
-  LazyCanvasImageCompare,
-  LazyCanvasTimeLens,
   LazyCanvasPublish,
   LazyCanvasSyncedPublishedApps,
   LazyOwnerAppReviewDialog,
@@ -3042,7 +3032,7 @@ function Desk({
         intent !== "background" &&
         (visit === undefined || visit === openRequest.current) &&
         !(slow && departures.current !== departuresBefore);
-      const { changed: placedAll, step } = change(canvas, (now) => {
+      const { changed: placedAll } = change(canvas, (now) => {
         reached = true;
         const match = intent === "reference" ? intent : "view";
         // A single new card gets its own free space below. Don't shrink it to fit a stack.
@@ -3136,8 +3126,6 @@ function Desk({
         }
         return placed.layout;
       });
-      if (placedAll && hold && passageHolds.has(hold))
-        announce("Copied text to a new note. Undo removes it from the canvas.", canvas, step);
       if (items.length && !reached) unplaced();
       if (appCard && (placedAll || alreadyPlaced) && !Array.isArray(input) && input.kind === "app")
         openApp(canvas, appCard, input.path, opensDirectly(record));
@@ -5059,13 +5047,8 @@ const CanvasLayer = memo(function CanvasLayer({
   // Once Draw has opened here, the drawing stays: its first file may still be on the way.
   const [drew, setDrew] = useState(drawingHere);
   if (drawingHere && !drew) setDrew(true);
-  const [edges, setEdges] = useState<readonly PlayEdge[]>([]);
-  type Tool = "play" | "lens" | readonly Placement[];
-  const [opened, setOpened] = useState<{ tool: Tool; epoch?: number } | null>(null);
-  const tool = opened?.tool;
   const paperHere =
     visible && drawHere && isMain(versionId) && !openVersion && !drawingHere && !pendingPlanMatches;
-  const toolsHere = paperHere && !expandedId && !loading;
   // While a remembered thread is loading, hold keystrokes but leave the
   // stage expanded. Paste, drops and double-click must not create files.
   const blankPaper =
@@ -5080,7 +5063,7 @@ const CanvasLayer = memo(function CanvasLayer({
   const canType = blankPaper && !expandedId && !loading && !threadsPending;
   // The thread query belongs to the visible canvas. Let its committed answer
   // decide whether to create a note, with the same editor hold as a ready canvas.
-  const waiting = blankPaper && !tool && !canType;
+  const waiting = blankPaper && !canType;
   const takeWords = useRef<(() => string) | null>(null);
   useLayoutEffect(() => {
     return () => {
@@ -5099,35 +5082,9 @@ const CanvasLayer = memo(function CanvasLayer({
     if (waiting || !takeWords.current) return;
     const text = takeWords.current();
     takeWords.current = null;
-    if (!canType || tool || !text.trim() || !root.current) return;
+    if (!canType || !text.trim() || !root.current) return;
     if (!root.current.closest("[inert], [hidden]")) firstLetter(text);
-  }, [waiting, canType, tool, firstLetter]);
-  // A sleeping layer stays mounted. Never resume its dialog or a draft for a replaced file.
-  const selectedFiles = tool && typeof tool !== "string" ? tool : null;
-  const images = selectedFiles && canCompareImages(selectedFiles);
-  const available =
-    toolsHere &&
-    !sheetOpenHere &&
-    opened?.epoch === contextForCard.versionEpoch &&
-    (!selectedFiles ||
-      selectedFiles.every((file) =>
-        placements.some(
-          (p) =>
-            p.id === file.id &&
-            p.reference === file.reference &&
-            p.source?.kind === "file" &&
-            file.source?.kind === "file" &&
-            p.source.path === file.source.path,
-        ),
-      ));
-  if (tool && !available) setOpened(null);
-  const playing = available && tool === "play";
-  const setTool = useCallback(
-    (tool: Tool) => setOpened({ tool, epoch: contextForCard.versionEpoch }),
-    [contextForCard.versionEpoch],
-  );
-  const tryNote = useCallback((p: Placement) => setTool([p]), [setTool]);
-  const closeTool = useCallback(() => setOpened(null), []);
+  }, [waiting, canType, firstLetter]);
   const ink = useMemo(
     () =>
       warmHere && drawHere && (inkHere || drew)
@@ -5135,13 +5092,11 @@ const CanvasLayer = memo(function CanvasLayer({
             ctx: contextForCard,
             active: drawingHere && !expandedId,
             exists: inkHere,
-            onEdges: setEdges,
             canAsk,
             dark: style === "Dusk",
             onReady: () => {
               const d = deskRef.current;
-              if (visible && !playing && !d.position.current && !expandedId)
-                d.stage.current?.restore(null);
+              if (visible && !d.position.current && !expandedId) d.stage.current?.restore(null);
             },
             close: () => deskRef.current.setDrawing(undefined),
             onUnsaved: (unsaved: boolean) => onUnsavedInk(record.layout.id, unsaved),
@@ -5153,7 +5108,6 @@ const CanvasLayer = memo(function CanvasLayer({
       drawHere,
       inkHere,
       drew,
-      playing,
       drawingHere,
       contextForCard,
       expandedId,
@@ -5174,10 +5128,9 @@ const CanvasLayer = memo(function CanvasLayer({
     (next: Camera, chosen: CanvasPosition | null) => {
       const d = deskRef.current;
       d.cameras.current[canvas] = next;
-      // A tour borrows the camera. Keep the person's reading position for the next visit.
-      if (visible && !playing) d.position.current = chosen;
+      if (visible) d.position.current = chosen;
     },
-    [canvas, visible, playing, deskRef],
+    [canvas, visible, deskRef],
   );
   const onFocus = useCallback(
     (key: string) => {
@@ -5568,9 +5521,7 @@ const CanvasLayer = memo(function CanvasLayer({
                 inUse={activeId === p.id || expandedId === p.id}
                 showing={visible && !expandedId}
                 sync={largeFiles.get(filePath)}
-                onNoteName={
-                  isUntitledPage(filePath) ? nameFor(noteKey(key, filePath)) : undefined
-                }
+                onNoteName={isUntitledPage(filePath) ? nameFor(noteKey(key, filePath)) : undefined}
                 revision={canvasChangedFiles[filePath] ?? 0}
                 {...(landingHere?.card === p.id && landingHere.heading
                   ? { headingTarget: landingHere.heading }
@@ -5721,7 +5672,6 @@ const CanvasLayer = memo(function CanvasLayer({
   };
   const focusCard = (id: string | null) =>
     id === null ? deskRef.current.setActive(null) : onFocus(id);
-  const toolKey = JSON.stringify([workspaceId, canvas, contextForCard.versionEpoch]);
   return (
     <div
       ref={root}
@@ -5733,77 +5683,6 @@ const CanvasLayer = memo(function CanvasLayer({
       aria-label={record.layout.title}
       data-current-canvas={visible ? canvas : undefined}
     >
-      {toolsHere &&
-        updateSlot &&
-        createPortal(
-          <>
-            {placements.some(isPlayable) && (
-              <button
-                type="button"
-                className="cv-icon"
-                aria-label="Play canvas"
-                title="Play canvas · Follow arrows or move through widgets in order"
-                onClick={() => setTool("play")}
-              >
-                <Play size={17} />
-              </button>
-            )}
-            {placements.some((p) => p.source?.kind === "file" && ownedPage(p.source.path)) && (
-              <button
-                type="button"
-                className="cv-icon"
-                aria-label="Time lens"
-                title="Time lens · Look through earlier versions of your notes"
-                onClick={() => setTool("lens")}
-              >
-                <ScanSearch size={17} />
-              </button>
-            )}
-          </>,
-          updateSlot,
-        )}
-      {playing && stageRef && (
-        <LazyCanvasPlay
-          key={toolKey}
-          ctx={contextForCard}
-          placements={placements}
-          stage={stageRef}
-          position={deskRef.current.position}
-          active={activeId}
-          focus={focusCard}
-          title={titleOf}
-          edges={ink ? edges : []}
-          close={closeTool}
-        />
-      )}
-      {available && tool === "lens" && (
-        <LazyCanvasTimeLens
-          key={toolKey}
-          ctx={contextForCard}
-          placements={placements}
-          camera={deskRef.current.cameras.current[canvas] ?? camera}
-          title={titleOf}
-          activeId={activeId}
-          close={closeTool}
-        />
-      )}
-      {available &&
-        selectedFiles &&
-        (images ? (
-          <LazyCanvasImageCompare
-            key={toolKey}
-            ctx={contextForCard}
-            selected={selectedFiles}
-            close={closeTool}
-          />
-        ) : (
-          <LazyCanvasTakes
-            key={toolKey}
-            ctx={contextForCard}
-            selected={selectedFiles}
-            close={closeTool}
-          />
-        ))}
       {updateSlot && stageRef && seenIn && (
         <CanvasUpdates
           key={JSON.stringify([seenIn, versionId])}
@@ -5850,9 +5729,6 @@ const CanvasLayer = memo(function CanvasLayer({
             onPeekJump={visible ? onPeekJump : undefined}
             onReuse={onReuse}
             onNewCanvas={canCreate ? onNewCanvas : undefined}
-            onTryNote={toolsHere ? tryNote : undefined}
-            onCompare={toolsHere ? setTool : undefined}
-            compareDetails={fileLabels}
             onAskInRoom={canLink ? onAskInRoom : undefined}
             onExpand={onExpand}
             onRemove={onRemove}
@@ -5862,12 +5738,7 @@ const CanvasLayer = memo(function CanvasLayer({
             onRoomSettings={contextForCard.openSettings}
             onDropFiles={onDropFiles}
             onNewNote={onNewNote}
-            passageContext={
-              toolsHere && canAsk && canLink && !sheetOpenHere && !tool && !inkHere && !background
-                ? contextForCard
-                : undefined
-            }
-            onFirstLetter={blankPaper && !tool ? firstLetter : undefined}
+            onFirstLetter={blankPaper ? firstLetter : undefined}
             onPaste={onPaste}
             dropLabel={"Copy to " + record.layout.title}
             renderTitle={renderTitle}

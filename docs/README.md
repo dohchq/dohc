@@ -1,7 +1,6 @@
 # Using dohc
 
 - [Download dohc](https://github.com/dohchq/dohc/releases).
-- [Tell a story with the files on your canvas](how-to/canvas-story.md) in desktop 0.6.0 or later.
 - [Check desktop capabilities and requirements](reference/desktop-capabilities.md).
 - [See what usage and error reports send](reference/usage-and-error-reports.md).
 - [Set up your own sync and sharing server](how-to/self-host.md).

@@ -76,6 +76,28 @@ describe("marked copies", () => {
     expect(await readdir(outside)).toEqual(["keep.txt"]);
   });
 
+  it.each(["quit", "restart"] as const)(
+    "keeps what another app saved beside or over a copy on %s, and removes untouched copies",
+    async (when) => {
+      const scratch = await createTestScratch("marked-copy-save-");
+      const original = join(scratch, "Plan.pdf");
+      await writeFile(original, "unsigned");
+      const profile = join(scratch, "profile");
+      const run = unmarked(profile);
+      const untouched = await markedCopyOf(run, original);
+      const signed = join(dirname(await markedCopyOf(run, original)), "Signed.pdf");
+      await writeFile(signed, "signed");
+      const replaced = await markedCopyOf(run, original);
+      await chmod(replaced, 0o600);
+      await writeFile(replaced, "approved");
+      if (when === "quit") await removeMarkedCopies(run);
+      else await removeEarlierMarkedCopies(unmarked(profile));
+      await expect(stat(dirname(untouched))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(signed, "utf8")).toBe("signed");
+      expect(await readFile(replaced, "utf8")).toBe("approved");
+    },
+  );
+
   it.each(["the copies folder", "this run's folder"] as const)(
     "removes and opens nothing when %s is a link",
     async (linked) => {

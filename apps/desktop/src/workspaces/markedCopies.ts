@@ -9,8 +9,9 @@ import {
   mkdtemp,
   readdir,
   realpath,
-  rm,
+  rmdir,
   stat,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -23,11 +24,12 @@ import { shareViewIsPresent } from "./shareViewMarker";
 // mark, so the system checks them the way it checks a download, and the other
 // app asks before saving it anywhere. The copies live in the profile folder,
 // which only one running dohc uses. Each copy gets a fresh folder inside this
-// run's folder. Quit removes this run's folder, and the next start removes
-// what earlier runs left.
+// run's folder. Quit cleans up this run's copies and the next start retries
+// earlier runs. Other apps can save files beside those copies, so nothing here
+// removes a folder that still holds something else.
 
 export interface MarkedCopies {
-  /** This run's folder, inside the profile's `opened` folder. Only copies live here. */
+  /** This run's folder, inside the profile's `opened` folder. */
   readonly folder: string;
   copy(source: string, target: string): Promise<void>;
   mark(path: string): Promise<void>;
@@ -121,6 +123,7 @@ export async function fileOrigin(
 /** Copies the file into a fresh folder, marks the copy and makes it read-only. Opens nothing; throws when any step fails. */
 export async function markedCopyOf(copies: MarkedCopies, source: string): Promise<string> {
   let folder: string | undefined;
+  let created: string | undefined;
   try {
     for (const path of [dirname(copies.folder), copies.folder]) {
       await mkdir(path, { recursive: true, mode: 0o700 });
@@ -129,37 +132,56 @@ export async function markedCopyOf(copies: MarkedCopies, source: string): Promis
     folder = await mkdtemp(join(copies.folder, "open-"));
     const target = join(folder, basename(source));
     await copies.copy(source, target);
+    created = target;
     // Mark first: neither system writes the mark to a read-only file.
     await copies.mark(target);
     await chmod(target, 0o444);
     return target;
   } catch (error) {
-    if (folder) await rm(folder, { recursive: true, force: true }).catch(() => undefined);
+    if (created) await unlink(created).catch(() => undefined);
+    if (folder) await rmdir(folder).catch(() => undefined);
     throw new MarkedCopyError(error);
   }
 }
 
+// A Save As dialog can leave anything beside a copy, even another read-only
+// file. Only a lone read-only file is still the copy we made.
+async function removeCopy(folder: string) {
+  if (!(await isRealFolder(folder))) return;
+  const names = await readdir(folder);
+  if (names.length === 1) {
+    const file = join(folder, names[0]!);
+    const info = await lstat(file);
+    if (info.isFile() && info.nlink === 1 && (info.mode & 0o222) === 0) await unlink(file);
+  }
+  await rmdir(folder);
+}
+
+async function removeRun(run: string) {
+  if (!(await isRealFolder(dirname(run))) || !(await isRealFolder(run))) return;
+  for (const name of await readdir(run)) {
+    if (/^open-[a-zA-Z0-9]{6}$/u.test(name))
+      await removeCopy(join(run, name)).catch(() => undefined);
+  }
+  await rmdir(run).catch(() => undefined);
+}
+
 /** At quit: this run's folder only. A copy another program holds open stays for the next start. */
 export async function removeMarkedCopies(copies: MarkedCopies): Promise<void> {
-  if ((await isRealFolder(dirname(copies.folder))) && (await isRealFolder(copies.folder))) {
-    await rm(copies.folder, { recursive: true, force: true });
-  }
+  await removeRun(copies.folder);
 }
 
 /** At start, after the instance lock: what earlier runs left, never this run's copies. */
 export async function removeEarlierMarkedCopies(copies: MarkedCopies): Promise<void> {
   const root = dirname(copies.folder);
   if (!(await isRealFolder(root))) return;
-  const names = await readdir(root).catch(() => []);
-  await Promise.all(
-    names
-      .filter((name) => name !== basename(copies.folder))
-      .map(async (name) => {
-        const path = join(root, name);
-        // Only a real folder is emptied. A link is removed itself.
-        await rm(path, { recursive: await isRealFolder(path), force: true }).catch(() => undefined);
-      }),
-  );
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (entry.name === basename(copies.folder)) continue;
+    const path = join(root, entry.name);
+    if (entry.isSymbolicLink()) await unlink(path).catch(() => undefined);
+    else await removeRun(path).catch(() => undefined);
+  }
 }
 
 // A link here would lead outside, so dohc works only through a real folder.
