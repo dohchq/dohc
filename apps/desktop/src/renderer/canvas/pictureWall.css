@@ -190,13 +190,13 @@
     color: var(--dohc-muted);
     font-size: 12px;
     & kbd { margin-left: 10px; color: var(--dohc-ink); font-family: inherit; font-weight: 600; }
+    & kbd:first-child { margin-left: 0; }
   }
 }
 
 @container (width < 660px) {
   .pw-wall header { flex-wrap: wrap; padding: 8px 12px; }
   .pw-wall .pw-heading { flex-basis: 100%; }
-  .pw-wall .pw-heading small { display: inline; margin-left: 8px; }
   .pw-wall .pw-choices { gap: 4px; padding-inline: 8px; }
   .pw-wall .pw-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

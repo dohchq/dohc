@@ -466,13 +466,11 @@ function Compare({
             setMode(value);
           }}
         />
-        <p id={help}>
-          {!solo && !split && !beside && "Matching colors appear black at this zoom"}
-          <span className="sr-only">
-            Use A or B to toggle a single image. Plus and minus zoom both. Zero fits both. Arrows
-            move the split. Shift and arrows pan when zoomed.
-          </span>
-        </p>
+        <p>{!solo && !split && !beside && "Matching colors appear black at this zoom"}</p>
+        <span className="sr-only" id={help}>
+          Use A or B to toggle a single image. Plus and minus zoom both. Zero fits both. Arrows move
+          the split. Shift and arrows pan when zoomed.
+        </span>
         <div role="group" aria-label="Image zoom" className="flex items-center">
           <IconButton
             className="size-8"

@@ -54,7 +54,6 @@
     & small {display:flex;gap:5px;align-items:center;font-size:12px;color:var(--cv-muted);font-weight:430}
     & label small {margin-top:5px}
     & label small svg {flex:none}
-    & section > small {padding:5px 4px}
   }
   & .cv-table-count .cv-btn {min-height:24px;color:var(--cv-accent);padding:3px 6px;font-size:12px}
 }

@@ -201,6 +201,7 @@ export function PaperSlips(props: Props) {
             <h3>Bring back the order</h3>
             <p>
               Choose <strong>Save order</strong> in the browser, then open the .order.txt file here.
+              Don’t edit the note until then.
             </p>
             {saved && !error && (
               <p role="status" className="mt-4">

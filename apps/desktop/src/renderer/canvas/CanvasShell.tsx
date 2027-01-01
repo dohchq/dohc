@@ -2979,6 +2979,7 @@ function Desk({
       {
         id: "duplicate",
         label: "Duplicate layout",
+        description: "Linked widgets edit the originals.",
         icon: <Copy size={15} />,
         disabled: creating || !!pendingPlan,
         onSelect: () => void create({ source: record.layout }),

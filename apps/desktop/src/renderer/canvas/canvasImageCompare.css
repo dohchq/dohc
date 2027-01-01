@@ -239,6 +239,7 @@
 @container (width < 800px) {
   .ic-compare > footer { flex-wrap: wrap; }
   .ic-compare > footer p, .ic-compare .ic-copied { order: 4; width: 100%; }
+  .ic-compare > footer p:empty { display: none; }
 }
 @container (width < 610px) {
   .ic-compare > footer:has(.ic-copy) { justify-content: center; }

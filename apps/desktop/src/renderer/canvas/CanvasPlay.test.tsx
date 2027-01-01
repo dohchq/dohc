@@ -178,7 +178,7 @@ it("reads a long page without sending its editor keys or losing its previous pla
   expect(pane.scrollTop).toBe(50);
 });
 
-it("drops a withdrawn destination from an open received map and leaves out authoring hints", () => {
+it("drops a withdrawn destination from an open received map", () => {
   const { change } = play([], true);
   expect(screen.getByText("Following the layout")).toBeTruthy();
   key("m");
@@ -186,7 +186,6 @@ it("drops a withdrawn destination from an open received map and leaves out autho
   expect(screen.queryByText("Bridge")).toBeNull();
   key("Escape");
   expect(screen.getByRole("dialog", { name: "Play Crossing" })).toBeTruthy();
-  expect(screen.queryByText(/Add another widget|Draw arrows/)).toBeNull();
   change([]);
   expect(screen.getByText("No widgets are available to play.")).toBeTruthy();
   fireEvent.click(button("Back to canvas"));

@@ -219,7 +219,7 @@ function Question({ hidden, source, close, addToDraft, roomShareId, questionChec
               {draft.value.preview}
             </blockquote>
             <details className="mt-1 mb-3 text-xs text-muted">
-              <summary className="cursor-pointer">Review quoted details</summary>
+              <summary className="cursor-pointer">Review what your agent receives</summary>
               <div className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap wrap-anywhere select-text">
                 {draft.value.evidence}
               </div>

@@ -51,7 +51,7 @@ test("@canvas-cutover-shares a private question can update a granted list while 
       const send = ask.getByRole("button", { name: "Ask Nova" });
       await whileOwnerOffline(async () => {
         await openQuestion();
-        await ask.getByText("Review quoted details").click();
+        await ask.getByText("Review what your agent receives").click();
         await expect(ask.locator("details[open]")).toContainText("Avoid backorders");
         await expect(ask).not.toContainText("Secret price");
         await ask.getByText(/What your agent can read/).click();

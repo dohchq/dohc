@@ -167,7 +167,8 @@ function BoardPreview({ ctx, files, choose, change, close }: Props) {
           </div>
           {checklists && (
             <div className="cv-board-hint">
-              Copies each task once. Files without tasks get one card.
+              Tasks are copied, so board edits don’t change the files. Files without tasks get one
+              card.
             </div>
           )}
           {read.error !== null ? (

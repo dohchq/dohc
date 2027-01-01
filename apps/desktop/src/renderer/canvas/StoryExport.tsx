@@ -31,7 +31,8 @@ type Props = {
 };
 
 export function StoryExport(props: Props) {
-  const { ctx, stops, edges } = props;
+  const { stops, ...rest } = props;
+  const { ctx, edges } = rest;
   const files = stops.filter(canPack);
   // Replacing a stop or changing a route must never add something to a
   // reviewed copy. Restart selection if the live canvas changes under us.
@@ -53,7 +54,7 @@ export function StoryExport(props: Props) {
   return (
     <Choose
       key={key}
-      {...props}
+      {...rest}
       files={files}
       chosen={selection.ids}
       setChosen={(ids) => setSelection({ key, ids })}
@@ -79,13 +80,16 @@ type Step = keyof typeof steps;
 
 function Choose({
   ctx,
-  stops,
   files,
   edges,
   chosen,
   setChosen,
   close,
-}: Props & { files: StoryFile[]; chosen: Set<string>; setChosen(ids: Set<string>): void }) {
+}: Omit<Props, "stops"> & {
+  files: StoryFile[];
+  chosen: Set<string>;
+  setChosen(ids: Set<string>): void;
+}) {
   const [step, setStep] = useState<Step>("files");
   const [busy, setBusy] = useState(false);
   const [title, setTitle] = useState(ctx.title);
