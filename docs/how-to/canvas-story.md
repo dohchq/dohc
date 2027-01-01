@@ -1,6 +1,6 @@
 # Tell a story with the files on your canvas
 
-These steps need desktop 0.6.0 or later. Start in a private local folder on Main. You can do all of this offline.
+These steps use the desktop development build. Start in a private local folder on Main. You can do all of this offline.
 
 ## Start with something you have
 
@@ -8,41 +8,25 @@ Open a folder and choose **Start with files**. Pick a few pictures or notes in t
 
 This places the originals on the canvas. If you change a sentence, the next person or tool to open that file sees the change. Removing a widget leaves the file alone.
 
-Starting with an empty canvas instead? Type your first sentence straight onto the paper.
+Starting with an empty canvas instead? Type your first sentence straight onto the paper. Or choose **Try a story** and slide between two shifts at a noodle shop. You can close the preview without adding anything. **Add 5 files** makes a fresh folder with two pictures and three editable notes. You can also [get the originals](../../examples/after-dark/README.md).
 
 ## Make a picture together
 
 Open **… → Compare with…** on a picture and choose the other one. You can also hold **Shift** and click the title of each picture, then choose **Compare**. With the keyboard, focus each title and press **Shift+Enter**.
 
-Drag the divider to put the two halves together. Zoom in on one detail and both sides move together. Press **A** or **B** to see one picture and press it again to return. Try **Swap sides** and **Difference**.
-
-### Try a different cover
-
-Place a few photos from a trip. Leave one more in the folder. On a photo, choose **… → Try another picture** and pick the extra shot. Press **G** for **All places** to see how it looks in each spot. Pick an arrangement and hold **Space** to see the original. **Keep change** swaps one widget’s picture. Both files stay in their folders. Undo puts the first picture back.
-
-To use the cover in another app, grab the **Drag a copy** handle on a PNG or JPEG and drop it in the other window. This also works for PDFs. The copy is read-only and includes the file’s metadata. Use **Save As** outside the temporary folder to keep edits. If you need to pan first, click the handle to pin it at the edge of the canvas. Click the pinned file to return to its widget or press **Esc** to release it.
+Drag the divider to put the two halves together. Zoom in on one detail and both sides move together. Press **A** or **B** to see one picture and press it again to return. Try **Swap sides** and **Difference**. If you started with the story, use pictures 02 and 03 and look closely at the tiles.
 
 ## Try two endings
 
 From a note’s **…** menu, choose **Try another version**. Write the other ending in the new note. The original and the new note are separate Markdown files.
 
-Choose **Compare with…** on either note. Pick a side for each change, or press **+** to keep both. Check **Preview**, then **Create new note**. Both earlier drafts stay where they were.
+Choose **Compare with…** on either note. Pick a side for each change, or press **+** to keep both. Check **Preview**, then **Create new note**. Both earlier drafts stay where they were. The story has two endings ready to mix in notes 04 and 05.
 
 To keep a quotation while you work, drag a paragraph by its handle or select words and drag them onto blank paper. You can also select text and press **Ctrl+Shift+C** (**Cmd+Shift+C** on Mac). The new note links back to the original. Undo removes the placement and keeps both files. This works on a private local canvas without a drawing or custom background.
 
 To play with the order of a single note, choose **… → Pull apart**. Drag a numbered edge or use **Alt+↑** or **Alt+↓** (**Option** on Mac). Press **Enter** in a paragraph to split it. **Gather** applies the result to the note in one edit. Undo in the editor to take the whole edit back.
 
 If a line you want is in an earlier save, open **Time lens**. Choose the page, move through its saves and select the line in the earlier text. Drag it by the handle onto the canvas or choose **Recover selection as note**. This creates a separate note and leaves the current page as it is.
-
-### Edit with scissors
-
-Try a copy of [At six](../../apps/desktop/e2e/fixtures/at-six.md). The phone rings twice. What changes if you start with the second ring?
-
-1. Wait for the note to save. Open **… → Pull apart → Paper slips** before editing any slips. Choose **Save HTML**. Keep the file private. It contains the whole note body.
-2. Open the file in a browser. Tap **4, 5, 6, 1, 2, 3** in that order. Or choose **Print slips**, cut along the dashes and arrange the slips in that order. Photograph a single upright column with all the squares on the left. Use **Choose photo** on the same browser page.
-3. Choose **Save order**. In the unchanged note, choose **Pull apart → Paper slips → Open order** and pick the downloaded `.order.txt`. Only the order comes back. Check where each ring went before choosing **Gather**. Undo in the editor restores the first reading.
-
-For your own story, use at least two nonempty paragraphs or headings. Leave out lists, pictures and tables. If you change the note after printing, save a fresh set.
 
 ## Lend a paragraph
 
@@ -68,16 +52,7 @@ Someone who opens a received canvas in dohc on desktop can play the work they ha
 
 On a private local canvas in Main, place two notes describing possible steps and the files they link to. Try [Piano by sea](../../examples/piano-by-sea/README.md). Choose **Play canvas → Find a path**, pick the two notes and choose **Compare links**. Choose a start and a destination. **Only together** means you need steps from both notes to get there.
 
-### Keep this path or save a copy
-
-Choose **Play path** and follow a crossing. At the last stop, decide what you want to keep.
-
-- **Keep this path** makes an editable page on your canvas. Check the links and reasons under **Show Markdown**, name the page and choose **Create page**. You can pair that page with another route note in **Find a path**.
-- **Save this path** offers the stops you visited in order for an offline reader. Choose which files to include and check the copy. The two route notes and their instructions stay behind.
-
-In Piano by sea, choose **Keep this path** for the trip out. Pair that page with the crew’s note to [catch the last tug home](../../examples/piano-by-sea/README.md#catch-the-last-tug).
-
-The back arrow beside the map leaves the path and returns to normal Play.
+Choose **Play path** and follow a crossing. At the last stop, **Save this path** offers just the stops you visited, in order. Choose which files to include and check the copy. The route notes and their instructions stay behind. The back arrow beside the map leaves the path and returns to normal Play.
 
 ## Get an answer from someone without dohc
 
@@ -107,7 +82,5 @@ On a private local canvas in Main, open the **dohc** menu and choose **Next roun
 - **Leave out** keeps the widget on the old canvas only.
 
 The new Room starts empty. Browser widgets and private threads stay behind. If a source changes while you review, refresh the preview and check it again. To keep every note linked, use **Duplicate layout** instead.
-
-To find the old prep note from the new canvas, open **Home map**. Under **Across canvases**, choose the stock list. The map shows where you use that list. Jump to its widget on last Saturday’s canvas, read the prep note, then use **Back** to return to this Saturday.
 
 If dohc stops between notes, choose **Recover partial canvas** in the **dohc** menu. It opens the finished widgets. Check **Files** for any other notes that made it to disk. Your earlier canvas is still there.
