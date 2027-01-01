@@ -4,12 +4,20 @@ import { dialogPanel, Overlay } from "../Overlay";
 import { IconButton, PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { comparePaths, type PlayPath } from "./canvasPlayPaths";
+import type { PlayEdge } from "./canvasPlayModel";
+import { comparePaths } from "./canvasPlayPaths";
 import { NoteUnavailable } from "./canvasTakeNotes";
 import { readPlayPaths } from "./playRouteNotes";
 import type { StoryFile } from "./storyFiles";
 import { ownedPage } from "./timeLens";
 import type { CanvasContext, Placement } from "./types";
+
+export type PlayPath = {
+  sources: [string, string];
+  from: string;
+  destination: string;
+  edges: PlayEdge[];
+};
 
 type Props = {
   ctx: CanvasContext;

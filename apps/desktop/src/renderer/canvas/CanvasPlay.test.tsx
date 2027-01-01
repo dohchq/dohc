@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-import type { VisibilityPolicyRule } from "@dohc/security-contract/visibility-policy";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import boats from "../../../../../examples/piano-by-sea/Boats.md?raw";
@@ -10,12 +9,10 @@ import { CanvasPlay } from "./CanvasPlay";
 import type { CanvasPosition, CanvasStageHandle } from "./CanvasStage";
 import { canvasContext } from "./canvasContext.testSupport";
 import type { PlayEdge } from "./canvasPlayModel";
-import { endTypeAhead, isTypingAhead } from "./typeAhead";
 import type { CanvasContext, Placement } from "./types";
 
 afterEach(() => {
   cleanup();
-  endTypeAhead();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -57,16 +54,10 @@ function play(edges: PlayEdge[], received = false, initial = cards, home?: Canva
   const restore = vi.fn((view: CanvasPosition | null) => (position.current = view));
   const stage = { current: { restore, moving: () => false } as unknown as CanvasStageHandle };
   const focus = vi.fn();
-  function Canvas({
-    placements,
-    workspace = "home",
-  }: {
-    placements: Placement[];
-    workspace?: string;
-  }) {
+  function Canvas({ placements }: { placements: Placement[] }) {
     const [open, setOpen] = useState(false);
     return (
-      <WorkspaceSessionProvider workspaceId={workspace}>
+      <WorkspaceSessionProvider workspaceId="home">
         <button type="button" onClick={() => setOpen(true)}>
           Play canvas
         </button>
@@ -97,8 +88,7 @@ function play(edges: PlayEdge[], received = false, initial = cards, home?: Canva
     origin,
     position,
     entry,
-    change: (placements: Placement[], workspace?: string) =>
-      rerender(<Canvas placements={placements} workspace={workspace} />),
+    change: (placements: Placement[]) => rerender(<Canvas placements={placements} />),
   };
 }
 
@@ -191,10 +181,9 @@ it("drops a withdrawn destination from an open received map and leaves out autho
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-function crossing(received = false, rules: VisibilityPolicyRule[] = []) {
+function crossing(received = false, rules: { path: string; export: "excluded" }[] = []) {
   const ctx = canvasContext({ folder: "canvas-1", directOpen: true });
   ctx.channel = { ...ctx.channel, id: "room", fileLinks: { kind: "any" } };
-  const room = { ...ctx.channel };
   const stops = ["Piano", "Fish Market", "Shipyard", "Lighthouse", "Vans", "Boats"].map((name, i) =>
     widget(name, i * 500),
   );
@@ -202,24 +191,16 @@ function crossing(received = false, rules: VisibilityPolicyRule[] = []) {
     text: relativePath === "Vans.md" ? vans : boats,
   }));
   const versions = { activeVersionId: "main" };
-  const files = stops.map((s) => ({ kind: "file", path: s.id + ".md" }));
-  const folders: string[] = [];
-  const listWorkspaceVersions = vi.fn(async () => versions);
-  const createWorkspaceFile = vi.fn(async ({ relativePath }: { relativePath: string }) => ({
-    path: relativePath,
-  }));
   vi.stubGlobal("dohcDesktop", {
     platform: "win32",
-    createWorkspaceFile,
     readWorkspaceText,
     retryEngineYDocSave: async () => "settled",
     listWorkspaceFiles: async () => ({
-      files,
-      folders,
-      visibility: { status: "ready", rules: [...rules], ignoresCase: false },
+      files: stops.map((s) => s.source),
+      visibility: { status: "ready", rules, ignoresCase: false },
     }),
-    listChatChannels: async () => ({ channels: [room] }),
-    listWorkspaceVersions,
+    listChatChannels: async () => ({ channels: [ctx.channel] }),
+    listWorkspaceVersions: async () => versions,
     describeWorkReferences: async () => ({
       links: stops.map((s) => ({
         reference: s.reference,
@@ -229,13 +210,6 @@ function crossing(received = false, rules: VisibilityPolicyRule[] = []) {
   });
   return {
     ...play([{ from: "Piano", to: "Lighthouse" }], received, stops, ctx),
-    ctx,
-    room,
-    files,
-    folders,
-    rules,
-    listWorkspaceVersions,
-    createWorkspaceFile,
     stops,
     versions,
     readWorkspaceText,
@@ -273,7 +247,6 @@ it("joins the two sample notes without using a shortcut in ink, then plays eithe
   pick("Destination", "Lighthouse");
   fireEvent.click(button("Play path"));
   expect(screen.queryByRole("button", { name: "Save playable copy" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Keep this path" })).toBeNull();
   fireEvent.click(button("Go to Vans · The van has a tail lift. · Fish Market"));
   expect(focus).toHaveBeenLastCalledWith("Fish Market");
   fireEvent.click(button("Next Boats · Jo’s ferry takes 300 kg. · Lighthouse"));
@@ -286,181 +259,14 @@ it("joins the two sample notes without using a shortcut in ink, then plays eithe
   expect(button("Next Lighthouse")).toBeTruthy();
 });
 
-async function arrive(home = crossing()) {
-  await suggest();
-  fireEvent.click(button("Compare links"));
-  await screen.findByText("Only together");
-  fireEvent.click(button("Play path"));
-  key("1");
-  key("ArrowRight");
-  fireEvent.click(button("Keep this path"));
-  await screen.findByRole("textbox", { name: "Page title" });
-  return home;
-}
-
-it("keeps just the reviewed crossing after changing the fork and title", async () => {
-  const { ctx, createWorkspaceFile, readWorkspaceText } = await arrive();
-  expect(screen.getByText("The van has a tail lift.")).toBeTruthy();
-  fireEvent.click(button("Back to Play"));
-  fireEvent.click(button("Try another path"));
-  key("2");
-  key("ArrowRight");
-  fireEvent.click(button("Keep this path"));
-  const field = await screen.findByRole("textbox", { name: "Page title" });
-  const markdown = () =>
-    screen.getByRole("dialog", { name: "Keep this path" }).querySelector("pre")!.textContent;
-  const reviewed = markdown();
-  expect(reviewed).toContain(
-    "[[/Piano.md|Piano]] → [[/Shipyard.md|Shipyard]] — The flatbed fits the gate.",
-  );
-  expect(reviewed).toContain(
-    "[[/Shipyard.md|Shipyard]] → [[/Lighthouse.md|Lighthouse]] — The tug has a deck crane.",
-  );
-  expect(reviewed).not.toMatch(/Boats|Vans|Fish Market|tail lift/);
-  fireEvent.change(field, { target: { value: "Late crossing" } });
-  expect(markdown()).toBe(reviewed);
-  expect(createWorkspaceFile).not.toHaveBeenCalled();
-  const create = button("Create page");
-  fireEvent.click(create);
-  fireEvent.click(create);
-  await waitFor(() => expect(ctx.open).toHaveBeenCalledOnce());
-  const path = "canvas-1/Late crossing.md";
-  expect(createWorkspaceFile).toHaveBeenCalledExactlyOnceWith({
-    workspaceId: "home",
-    relativePath: path,
-    expectedVersionId: "main",
-    exclusive: true,
-    initialText: reviewed,
-  });
-  expect(ctx.open).toHaveBeenCalledWith(
-    { kind: "file", path },
-    undefined,
-    "edit",
-    expect.anything(),
-  );
-  expect(readWorkspaceText).toHaveBeenCalledTimes(2);
-  expect(screen.queryByRole("dialog")).toBeNull();
-});
-
-it("rechecks Main and sharing after preview and refuses a late second placement", async () => {
-  const { room, change, stops, versions, createWorkspaceFile } = await arrive();
-  versions.activeVersionId = "draft";
-  fireEvent.click(button("Create page"));
-  await screen.findByRole("alert");
-  expect(createWorkspaceFile).not.toHaveBeenCalled();
-  versions.activeVersionId = "main";
-  room.roomShared = true;
-  fireEvent.click(button("Create page"));
-  await screen.findByRole("alert");
-  expect(createWorkspaceFile).not.toHaveBeenCalled();
-  delete room.roomShared;
-  change([...stops, { ...stops[1]!, id: "market again" }]);
-  expect((await screen.findByRole("alert")).textContent).toMatch(/repeated cards/);
-  expect(button("Create page").hasAttribute("disabled")).toBe(true);
-  expect(createWorkspaceFile).not.toHaveBeenCalled();
-  change(stops.filter((stop) => stop.id !== "Fish Market"));
-  expect(screen.queryByRole("dialog", { name: "Keep this path" })).toBeNull();
-  expect(button("Next Lighthouse")).toBeTruthy();
-});
-
-it("never retries a lost reply or opens a page that might not have been created", async () => {
-  const { ctx, createWorkspaceFile } = await arrive();
-  createWorkspaceFile.mockRejectedValueOnce(new Error("The request timed out."));
-  fireEvent.click(button("Create page"));
-  expect((await screen.findByRole("alert")).textContent).toMatch(/Check Files/);
-  expect(button("Create page").hasAttribute("disabled")).toBe(true);
-  fireEvent.click(button("Back to Play"));
-  expect(createWorkspaceFile).toHaveBeenCalledOnce();
-  expect(ctx.open).not.toHaveBeenCalled();
-});
-
-it("keeps a private route out of an unrestricted page, even when the rule changes during review", async () => {
-  const { rules, createWorkspaceFile } = await arrive();
-  rules.push({ path: "Vans.md", export: "redacted" });
-  fireEvent.click(button("Create page"));
-  expect((await screen.findByRole("alert")).textContent).toMatch(/out of exports/);
-  expect(createWorkspaceFile).not.toHaveBeenCalled();
-  rules.length = 0;
-  rules.push({ path: "canvas-1/**", visibility: "hidden" });
-  fireEvent.click(button("Create page"));
-  await screen.findByText(/hides that filename/i);
-  expect(createWorkspaceFile).not.toHaveBeenCalled();
-});
-
-it("retires the reviewed path when the workspace changes before the last check returns", async () => {
-  const { ctx, change, stops, createWorkspaceFile, versions, listWorkspaceVersions } =
-    await arrive();
-  const check = Promise.withResolvers<typeof versions>();
-  listWorkspaceVersions.mockReturnValueOnce(check.promise);
-  fireEvent.click(button("Create page"));
-  change(stops, "another");
-  await act(async () => check.resolve(versions));
-  expect(screen.queryByRole("dialog", { name: "Keep this path" })).toBeNull();
-  expect(screen.queryByText(/tail lift/)).toBeNull();
-  change(stops);
-  expect(createWorkspaceFile).not.toHaveBeenCalled();
-  expect(ctx.open).not.toHaveBeenCalled();
-  expect(ctx.refresh).not.toHaveBeenCalled();
-});
-
-it("does not place a newly created page or steal typing if its home closed during creation", async () => {
-  const { ctx, change, stops, createWorkspaceFile } = await arrive();
-  const reply = Promise.withResolvers<{ path: string }>();
-  createWorkspaceFile.mockReturnValueOnce(reply.promise);
-  fireEvent.click(button("Create page"));
-  await waitFor(() => expect(createWorkspaceFile).toHaveBeenCalledOnce());
-  change(stops, "another");
-  await act(async () =>
-    reply.resolve({ path: createWorkspaceFile.mock.calls[0]![0].relativePath }),
-  );
-  expect(ctx.open).not.toHaveBeenCalled();
-  expect(ctx.refresh).not.toHaveBeenCalled();
-  expect(ctx.notice).not.toHaveBeenCalled();
-  expect(isTypingAhead()).toBe(false);
-});
-
-it("shows the available filename and never silently changes it after review", async () => {
-  const home = crossing();
-  home.files.push({ kind: "file", path: "canvas-1/Crossing.md" });
-  home.folders.push("canvas-1/Crossing 2.md");
-  const { files, ctx, createWorkspaceFile } = await arrive(home);
-  const title = screen.getByRole("textbox", { name: "Page title" });
-  fireEvent.change(title, { target: { value: "crossing" } });
-  expect(screen.getByText("crossing 3.md")).toBeTruthy();
-  files.push({ kind: "file", path: "canvas-1/crossing 3.md" });
-  fireEvent.click(button("Create page"));
-  await screen.findByText(/name is taken/);
-  expect(createWorkspaceFile).not.toHaveBeenCalled();
-  fireEvent.change(title, { target: { value: "Late" } });
-  createWorkspaceFile.mockRejectedValueOnce(Object.assign(new Error("Taken"), { code: "EEXIST" }));
-  fireEvent.click(button("Create page"));
-  await screen.findByText(/name is taken/);
-  expect(createWorkspaceFile).toHaveBeenCalledOnce();
-  expect(ctx.open).not.toHaveBeenCalled();
-  fireEvent.change(title, { target: { value: "Night" } });
-  fireEvent.click(button("Create page"));
-  await waitFor(() => expect(ctx.open).toHaveBeenCalledOnce());
-  expect(createWorkspaceFile.mock.calls[1]![0].relativePath).toBe("canvas-1/Night.md");
-});
-
-it("plays a local-only stop but keeps it out of an exportable path", async () => {
-  const { createWorkspaceFile } = crossing(false, [
-    { path: "Shipyard.md", export: "excluded" },
-    { path: "canvas-1/Private*.md", export: "excluded" },
-  ]);
+it("plays a local-only stop but keeps it out of a saved path", async () => {
+  crossing(false, [{ path: "Shipyard.md", export: "excluded" }]);
   await suggest();
   fireEvent.click(button("Compare links"));
   await screen.findByText("Only together");
   fireEvent.click(button("Play path"));
   key("2");
   key("ArrowRight");
-  fireEvent.click(button("Keep this path"));
-  const field = await screen.findByRole("textbox", { name: "Page title" });
-  expect(button("Create page").hasAttribute("disabled")).toBe(true);
-  fireEvent.change(field, { target: { value: "Private crossing" } });
-  expect(button("Create page").hasAttribute("disabled")).toBe(false);
-  fireEvent.click(button("Back to Play"));
-  expect(createWorkspaceFile).not.toHaveBeenCalled();
   fireEvent.click(button("Save this path"));
   await screen.findByText("Select all");
   expect(screen.getAllByRole("checkbox")).toHaveLength(3);

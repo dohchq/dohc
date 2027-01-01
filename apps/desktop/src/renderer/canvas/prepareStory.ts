@@ -91,8 +91,7 @@ export async function verifyStoryFiles(
         throw Error("A file moved or became unavailable. Check the canvas and choose again.");
     }
   }
-  // Keep uses this same listing to check the new page's name and privacy.
-  return { present, policy: visible, folders: listing.folders ?? ctx.folders };
+  return present;
 }
 
 // A local note can be seeded again from its Markdown on the next launch.

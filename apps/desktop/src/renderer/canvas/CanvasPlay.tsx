@@ -3,7 +3,6 @@ import {
   ArrowRight,
   CornerUpLeft,
   Download,
-  FilePlus2,
   GitFork,
   RotateCcw,
   Route,
@@ -21,10 +20,10 @@ import {
 import { dialogPanel, Overlay } from "../Overlay";
 import { preloadableDialog } from "../DialogBoundary";
 import { isComposingKey } from "../ui/keys";
-import { useShownWorkspaceId } from "../workspace/workspaceSession";
 import type { CanvasPosition, CanvasStageHandle } from "./CanvasStage";
 import { playRoute, readingOrder, type PlayEdge, type PlayRoute } from "./canvasPlayModel";
-import { pathChoices, type PlayPath } from "./canvasPlayPaths";
+import { pathChoices } from "./canvasPlayPaths";
+import type { PlayPath } from "./FindPlayPath";
 import { enclosingBounds, viewport } from "./stageGeometry";
 import { canPack } from "./storyFiles";
 import { ownedPage } from "./timeLens";
@@ -39,11 +38,6 @@ const ExportDialog = preloadableDialog(
 const PathDialog = preloadableDialog(
   () => import("./FindPlayPath").then((m) => m.FindPlayPath),
   "Find a path",
-);
-
-const KeepDialog = preloadableDialog(
-  () => import("./KeepPlayPath").then((m) => m.KeepPlayPath),
-  "Keep this path",
 );
 
 type Props = {
@@ -193,15 +187,12 @@ export function CanvasPlay(props: Props) {
   const [showMap, setShowMap] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [finding, setFinding] = useState(false);
-  const [keeping, setKeeping] = useState(false);
   const [guided, setGuided] = useState<{ key: string; path: PlayPath; forks: number[] }>();
   const files = useMemo(
     () => (!props.received && props.exportFrom ? ordinary.stops.filter(canPack) : []),
     [props.received, props.exportFrom, ordinary],
   );
-  const shown = useShownWorkspaceId();
-  const home =
-    files.length && props.exportFrom?.workspaceId === shown ? props.exportFrom : undefined;
+  const home = files.length ? props.exportFrom : undefined;
   // A note suggests steps between these specific cards for this visit only.
   // Never play its snapshot against a replacement or include it in a copy.
   const canFind =
@@ -213,7 +204,6 @@ export function CanvasPlay(props: Props) {
     home && canFind && (finding || guided)
       ? JSON.stringify([
           home.workspaceId,
-          home.folder,
           home.channel.id,
           home.versionEpoch,
           files.map((p) => [p.id, p.reference, p.source.path, p.source.expectedObjectId]),
@@ -224,7 +214,6 @@ export function CanvasPlay(props: Props) {
     setGuided(undefined);
     setHistory([]);
     setExporting(false);
-    setKeeping(false);
   }
   if (finding && !canFind) setFinding(false);
   const route = useMemo(
@@ -238,7 +227,6 @@ export function CanvasPlay(props: Props) {
   if (!trail.length && start) trail.push(path?.from ?? start.id);
   const at = (id: string) => stops[index.get(id)!]!;
   const current = trail.length ? at(trail.at(-1)!) : undefined;
-  const arrived = path && current?.id === path.destination;
   const map = showMap && !!current;
   const visited = new Set(trail);
   const exits = current ? (paths.get(current.id) ?? []) : [];
@@ -345,7 +333,7 @@ export function CanvasPlay(props: Props) {
           "aria-description":
             "Use the arrow keys to move. Choose a path by number. Page Up and Page Down scroll a note. Escape goes back to the canvas.",
           className: path ? "cv-play cv-play-guided" : "cv-play",
-          onKeyDown: (exporting && home) || finding || keeping ? undefined : keyDown,
+          onKeyDown: (exporting && home) || finding ? undefined : keyDown,
         }}
         onClose={map ? toggleMap : exit}
       >
@@ -394,7 +382,7 @@ export function CanvasPlay(props: Props) {
               <Route size={16} /> <span>Find a path</span>
             </button>
           )}
-          {home && (!path || arrived) && (
+          {home && (!path || current?.id === path.destination) && (
             <button
               type="button"
               className={path ? "cv-btn cv-play-find" : "cv-icon"}
@@ -537,18 +525,6 @@ export function CanvasPlay(props: Props) {
                       </button>
                     );
                   })}
-                  {arrived && (
-                    <button
-                      type="button"
-                      data-play-step=""
-                      className="cv-btn"
-                      aria-haspopup="dialog"
-                      title="Preview this path as an editable page on this canvas"
-                      onClick={() => setKeeping(true)}
-                    >
-                      <FilePlus2 size={16} /> Keep this path
-                    </button>
-                  )}
                   {lastFork >= 0 && (
                     <button
                       type="button"
@@ -576,15 +552,6 @@ export function CanvasPlay(props: Props) {
           stops={path ? trail.map(at) : stops}
           edges={path ? [] : edges}
           close={() => setExporting(false)}
-        />
-      )}
-      {keeping && path && arrived && home && (
-        <KeepDialog
-          ctx={home}
-          walk={{ path, trail, cards: placements.filter(canPack) }}
-          title={title}
-          close={() => setKeeping(false)}
-          done={exit}
         />
       )}
       {finding && home && pathKey && (
