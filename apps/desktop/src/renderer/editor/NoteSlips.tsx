@@ -5,6 +5,7 @@ import { useEditorState } from "@tiptap/react";
 import { ArrowDown, ArrowUp, GripVertical, Mail, MailOpen, Printer, Scissors } from "lucide-react";
 import { memo, useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type * as Y from "yjs";
+import { useExtraTools } from "../extraTools";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useInWidget, WidgetMenuItems } from "../canvas/WidgetSettings";
 import { basenameOf } from "../path";
@@ -148,7 +149,7 @@ function paperProblem(slips: Slip[]) {
 }
 
 function Desk(session: Session & SlipDesk) {
-  const { editor, history, state, first, origin, lending, paused, close } = session;
+  const { editor, history, state, first, origin, paused, close } = session;
   const { doc: original } = state;
   const { path } = origin;
   const visible = useContext(CanvasVisible);
@@ -164,6 +165,9 @@ function Desk(session: Session & SlipDesk) {
   const nextId = useRef(original.childCount);
   const paper = useContext(PrivatePaper);
   const [exchange, setExchange] = useState<File | number | "paper" | null>(null);
+  // Turning Extra tools off leaves what is open to finish.
+  const extra = useExtraTools() || exchange !== null;
+  const lending = extra ? session.lending : undefined;
   const picker = useRef<HTMLInputElement>(null);
   const focus = useRef<{ index: number; caret?: number } | null>({ index: first });
   const instructions = useId();

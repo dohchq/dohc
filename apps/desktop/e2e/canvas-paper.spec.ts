@@ -8,6 +8,7 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
+  showExtraTools,
   placeCanvasFile,
   widgetMenu,
   writeWorkspaceFiles,
@@ -38,6 +39,7 @@ test("@canvas-paper bring a photograph of two identical lines back into a real n
     let { page } = desktop;
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     const { workspaceId } = await openWorkspaceFromFirstRun(page, workspace);
+    await showExtraTools(page);
     await button("New canvas").click();
     let note = await placeCanvasFile(page, path);
     let editor = note.getByTestId("markdown-editor");
@@ -167,6 +169,7 @@ test("@canvas-paper print an untouched Windows note without changing its bytes",
     desktop = await launchDesktopApp({ workspace, env: { DOHC_TEST_SAVE_PATH: copy } });
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, workspace);
+    await showExtraTools(page);
     await page.getByRole("button", { name: "New canvas", exact: true }).click();
     const note = await placeCanvasFile(page, path);
     await expect(note.getByTestId("markdown-editor")).toHaveAttribute("data-note-format", "2");

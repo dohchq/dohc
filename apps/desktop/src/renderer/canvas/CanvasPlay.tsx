@@ -18,6 +18,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
+import { useExtraTools } from "../extraTools";
 import { dialogPanel, Overlay } from "../Overlay";
 import { preloadableDialog } from "../DialogBoundary";
 import { isComposingKey } from "../ui/keys";
@@ -200,6 +201,7 @@ export function CanvasPlay(props: Props) {
     files.length && props.exportFrom?.workspaceId === shown ? props.exportFrom : undefined;
   // A note suggests steps between these specific cards for this visit only.
   // Never play its snapshot against a replacement or include it in a copy.
+  const extra = useExtraTools();
   const canFind =
     home?.directOpen &&
     !home.openVersion &&
@@ -378,7 +380,7 @@ export function CanvasPlay(props: Props) {
             <strong dir="auto">{map || !current ? ctx.title : title(current)}</strong>
             {!map && fork && <span className="sr-only">Choose from {choices.length} paths.</span>}
           </div>
-          {canFind && (
+          {canFind && extra && (
             <button
               type="button"
               className="cv-btn cv-play-find"

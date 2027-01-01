@@ -125,6 +125,7 @@ import { isUntitledPage } from "../workbench/new-file-name";
 import { type HeadingTarget, type PageEditor, type ScrollTarget } from "../MarkdownView";
 import { basenameOf, isDatasetDescriptor, isHtmlPath } from "../path";
 import { refuse } from "../reducedMotion";
+import { setExtraToolsOn, useExtraTools } from "../extraTools";
 import { playSound, setSoundOn, soundOn } from "../sound";
 import { isWorkspaceVisibilityPolicyPath, MAX_MISSING_WIDGETS } from "../../ipc/bridgeContract";
 import { missingFileNote } from "./largeFileSyncWords";
@@ -945,6 +946,23 @@ export function CanvasListFilter<T extends { title: string }>({
   );
 }
 
+function ExtraToolsChoice() {
+  const on = useExtraTools();
+  return (
+    <label
+      className="cv-choice"
+      title="Paper slips, Lend a paragraph, Copy for…, Line up files and Find a path"
+    >
+      <span>Extra tools</span>
+      <input
+        type="checkbox"
+        checked={on}
+        onChange={(event) => setExtraToolsOn(event.currentTarget.checked)}
+      />
+    </label>
+  );
+}
+
 function SoundChoice() {
   const [on, setOn] = useState(soundOn);
   return (
@@ -1387,6 +1405,7 @@ function Desk({
     setDrawing(undefined);
   }, [id]);
   const [sheet, setSheet] = useState<Sheet | null>(null);
+  const extraTools = useExtraTools();
   const canMap = drawHere && !workspace.sync && !versionMoves && !runtime.openVersion;
   const mapShortcut = canMap && records.length > 0 && !drawing;
   if (sheet === "map" && !canMap) setSheet(null);
@@ -4654,7 +4673,12 @@ function Desk({
               <StartWithFiles
                 files={starterFiles}
                 titles={canvasTitles}
-                offerSets={!workspace.sync && isMain(versionId) && (!current || canAskFor(current))}
+                offerSets={
+                  extraTools &&
+                  !workspace.sync &&
+                  isMain(versionId) &&
+                  (!current || canAskFor(current))
+                }
                 start={(paths, sets) => {
                   close();
                   if (ctx && id) {
@@ -5003,6 +5027,7 @@ function Desk({
                     />
                   </label>
                   <SoundChoice />
+                  <ExtraToolsChoice />
                   {SETTINGS_ROWS.map(({ page, label, Icon }) => (
                     <button
                       key={page}
