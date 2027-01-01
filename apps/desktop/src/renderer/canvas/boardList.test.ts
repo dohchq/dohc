@@ -13,6 +13,7 @@ const nowhere = async () => false;
 let revision = 1;
 let generation = 1;
 let archived = false;
+let apps: unknown[] = [];
 let fails: string | undefined;
 const dataset = vi.fn(async ({ action }: { action: string }) => {
   if (action === fails) throw Error("offline");
@@ -21,7 +22,8 @@ const dataset = vi.fn(async ({ action }: { action: string }) => {
       kind: "delete-preview",
       cursor: { revision },
       reviewToken: `${revision}:${generation}`,
-      apps: [],
+      archived,
+      apps,
     };
   archived = action === "archive";
   generation++;
@@ -30,6 +32,7 @@ const dataset = vi.fn(async ({ action }: { action: string }) => {
 beforeEach(() => {
   revision = generation = 1;
   archived = false;
+  apps = [];
   fails = undefined;
   vi.stubGlobal("window", { dohcDesktop: { dataset } });
 });
@@ -66,15 +69,49 @@ it("keeps a list another widget uses", async () => {
   expect(archived).toBe(false);
 });
 
-it("restores a list edited just before it was archived", async () => {
+it("keeps a list another window started using just before it was archived", async () => {
+  const list = await track();
+  expect(await list.archive(async () => archived)).toBe(false);
+  expect(archived).toBe(false);
+});
+
+it.each([
+  ["edited", () => void revision++],
+  ["connected to an app", () => void (apps = [{ appId: "shop" }])],
+])("restores a list %s just before it was archived", async (_, change) => {
   const list = await track();
   const answer = dataset.getMockImplementation()!;
   dataset.mockImplementationOnce(answer).mockImplementationOnce((input) => {
-    revision++;
+    change();
     return answer(input);
   });
   expect(await list.archive(nowhere)).toBe(false);
   expect(archived).toBe(false);
+});
+
+it("restores a list it archived without hearing back, then leaves it alone", async () => {
+  const list = await track();
+  const answer = dataset.getMockImplementation()!;
+  dataset.mockImplementationOnce(answer).mockImplementationOnce(async (input) => {
+    await answer(input);
+    throw Error("offline");
+  });
+  await expect(list.archive(nowhere)).rejects.toThrow("offline");
+  expect(archived).toBe(true);
+  await list.restore();
+  expect(archived).toBe(false);
+  expect(await list.archive(nowhere)).toBe(false);
+});
+
+it("never archives an edited list after a failed restore", async () => {
+  const list = await track();
+  fails = "restore";
+  let asked = 0;
+  await expect(list.archive(async () => asked++ > 0)).rejects.toThrow("offline");
+  fails = undefined;
+  await list.restore();
+  expect(archived).toBe(false);
+  expect(await list.archive(nowhere)).toBe(false);
 });
 
 it("keeps a list that changed while it was archived", async () => {

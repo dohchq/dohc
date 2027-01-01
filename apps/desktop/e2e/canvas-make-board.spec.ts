@@ -311,6 +311,63 @@ test("drop files on an empty canvas and make a board from just two piles", async
   }
 });
 
+test("taking a board back from other canvases keeps its list and its choices", async () => {
+  test.setTimeout(90_000);
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [{ path: "Crossing.md", contents: "- [ ] Ferry\n" }]);
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const said = (text: string) =>
+      page.getByTestId("workspace-shell-notice").filter({ hasText: text });
+    const undo = () => page.keyboard.press("ControlOrMeta+z");
+    const canvas = page.locator("[data-current-canvas]");
+    await openWorkspaceFromFirstRun(page, workspace);
+    await button("Start with files").click();
+    await button("Crossing.md").click();
+    await button("Start with 1 file").click();
+    const first = (await canvas.getAttribute("aria-label"))!;
+    await button("Make a board").click();
+    const board = canvasWidget(page, "File board");
+    await expect(board).toContainText("Ferry");
+    // Its list goes on a second canvas and comes off again.
+    const second = await createCanvas(page);
+    await button("Add").click();
+    await button("Board").click();
+    await button("Add File board, table, File board").click();
+    await expect(board).toContainText("Ferry");
+    await widgetMenu(board, "Remove from canvas");
+    await expect(board).toHaveCount(0);
+    await button(first).click();
+    await expect(board).toContainText("Ferry");
+    await undo();
+    await expect(board).toHaveCount(0);
+    await expect(said("File board is archived.")).toBeVisible();
+    // Undo on the second canvas brings its widget back, and the list with it.
+    await button(second).click();
+    await undo();
+    await expect(board.getByRole("list", { name: "To do", exact: true })).toContainText("Ferry");
+    await expect(board.getByRole("button", { name: /^Restore/ })).toHaveCount(0);
+    // Change… reopens the choices on a canvas that has gone to sleep since.
+    await button(first).click();
+    await button("Make a board").click();
+    const notice = said("Board added");
+    await expect(notice).toBeVisible();
+    await createCanvas(page);
+    await createCanvas(page);
+    await notice.getByRole("button", { name: "Change…" }).click();
+    await expect(canvas).toHaveAccessibleName(first);
+    await expect(page.getByRole("dialog", { name: "Make a board" })).toContainText(
+      "1 card selected",
+    );
+    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
 test("rehearse a change to a paired board and return to the untouched list", async () => {
   test.setTimeout(90_000);
   const workspace = await createTempWorkspace();

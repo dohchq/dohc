@@ -30,7 +30,7 @@ function setup(ids = ["a", "b"]) {
         failed: [],
       }),
     ),
-    settleList: vi.fn((_: Step, _to: string) => undefined),
+    settleLists: vi.fn((_c: string, _: Step, _to: string) => undefined),
     refuse: vi.fn(),
     show: vi.fn(),
   };
@@ -479,7 +479,7 @@ it("takes a board's list with it on Undo and brings it back on Redo", async () =
   const { desk, does, back, forward, elsewhere, layout } = setup();
   const list = { datasetId: "list" } as Step["list"];
   const step = does((l) => ({ ...l, cards: [...l.cards, card("board", 900)] }), { list });
-  const sides = () => desk.settleList.mock.calls.map(([, to]) => to);
+  const sides = () => desk.settleLists.mock.calls.map(([, , to]) => to);
   back(step);
   expect(layout().cards.map((c) => c.id)).toEqual(["a", "b"]);
   forward();

@@ -305,19 +305,7 @@ export async function loadHome(workspaceId: string, signal?: AbortSignal) {
   const reading = new AbortController();
   const onAbort = () => reading.abort(signal?.reason);
   signal?.addEventListener("abort", onAbort, { once: true });
-  const canvases = bridge()
-    .listChatChannels({ workspaceId, localOnly: true, omitFileThreads: true })
-    .then(({ channels }) => {
-      const ids = new Set<string>();
-      for (const c of channels) {
-        if (isRoom(c) && c.folderPath && isCanvasFolder(c.folderPath))
-          ids.add(c.folderPath.slice("canvas-".length));
-      }
-      return readCanvases(workspaceId, [...ids], channels, reading.signal).then((read) => ({
-        ...read,
-        ids,
-      }));
-    });
+  const canvases = readAllCanvases(workspaceId, reading.signal);
   const listing = bridge().listWorkspaceFiles({ workspaceId, allowCached: true });
   try {
     const [files, read] = await Promise.all([listing, canvases]);
@@ -339,6 +327,21 @@ export async function loadHome(workspaceId: string, signal?: AbortSignal) {
     signal?.removeEventListener("abort", onAbort);
     reading.abort();
   }
+}
+
+/** Every canvas whose Room is in this home, as saved now. */
+export async function readAllCanvases(workspaceId: string, signal?: AbortSignal) {
+  const { channels } = await bridge().listChatChannels({
+    workspaceId,
+    localOnly: true,
+    omitFileThreads: true,
+  });
+  const ids = new Set<string>();
+  for (const c of channels) {
+    if (isRoom(c) && c.folderPath && isCanvasFolder(c.folderPath))
+      ids.add(c.folderPath.slice("canvas-".length));
+  }
+  return { ...(await readCanvases(workspaceId, [...ids], channels, signal)), ids };
 }
 
 const CANVAS_READS = 16;

@@ -218,6 +218,7 @@ import { CanvasZoom } from "./CanvasZoom";
 import { CanvasUpdates } from "./CanvasUpdates";
 import { isPlayable, type PlayEdge } from "./canvasPlayModel";
 import { canPack, type PlacedFile } from "./storyFiles";
+import type { BoardList } from "./boardList";
 import { ownedPage } from "./timeLens";
 import { canCompareImages } from "./canvasImageCompareModel";
 import { isWallPicture, replacePicture } from "./pictureWall";
@@ -979,6 +980,7 @@ function Desk({
   const runningApps = useMemo(() => running.filter((v) => v.kind === "app"), [running]);
   const {
     records: allRecords,
+    settledLayouts,
     setDeleted,
     edit,
     insert,
@@ -1267,48 +1269,66 @@ function Desk({
     if (!places.length || places.some((place) => overlaps(place, view))) return;
     stage.current?.reveal(enclosingBounds(places));
   }
-  async function settleList({ list, cards }: Step, to: Side) {
-    if (!list) return;
+  // Whether these widgets show any of the lists, or one of their records.
+  async function listsIn(cards: readonly Card[]) {
+    const { sources, missed } = await resolveCardsReporting(workspaceId, [
+      ...new Set(workReferences(cards)),
+    ]);
+    const ids = new Set<string>();
+    for (const source of sources.values()) if (source.kind === "table") ids.add(source.datasetId);
+    return { ids, missed };
+  }
+  async function archiveList(canvas: string, list: BoardList) {
     const { startOver } = list;
     list.startOver = undefined;
-    // Any other widget of this list or one of its records, on any canvas. One that can't be read may be.
+    undo.lists.add(list);
+    // A canvas or widget that can't be read may use it.
     const usedElsewhere = async () => {
-      if (unavailableIds.length) return true;
-      const own = new Set(cards.map((card) => card.id));
-      const others = allRecords.flatMap((r) => r.layout.cards.filter((card) => !own.has(card.id)));
-      const { sources, missed } = await resolveCardsReporting(workspaceId, [
-        ...new Set(workReferences(others)),
-      ]);
-      return (
-        missed ||
-        [...sources.values()].some(
-          (source) => source.kind === "table" && source.datasetId === list.datasetId,
-        )
-      );
+      const layouts = await settledLayouts();
+      if (!layouts || unavailableIds.length) return true;
+      const { ids, missed } = await listsIn(layouts.flatMap((layout) => layout.cards));
+      return !!missed || ids.has(list.datasetId);
     };
+    let said: string | undefined;
     try {
-      if (to === "after") await list.restore();
-      else {
-        const archived = await list.archive(usedElsewhere);
-        if (live.current && !archived) notice(list.name + " is still in your Library.");
-        else if (live.current && !startOver)
-          notice(
-            list.name + " is archived. Redo brings it back, or open it in Files to restore it.",
-          );
-      }
+      said = (await list.archive(usedElsewhere))
+        ? list.name + " is archived. Redo brings it back, or open it in Files to restore it."
+        : list.name + " is still in your Library.";
     } catch (cause) {
       if (live.current)
-        report(
-          to === "after"
-            ? "Couldn’t restore " + list.name + ". Open it in Files to restore it."
-            : "The board is off the canvas. Couldn’t archive " + list.name + ".",
-          cause,
-        );
+        report("The board is off the canvas. Couldn’t archive " + list.name + ".", cause);
     }
     if (!live.current) return;
     void refresh();
-    startOver?.();
+    const again = startOver && selected.current === canvas;
+    if (said && !again) notice(said);
+    if (again) startOver();
   }
+  async function restoreLists(step: Step, to: Side) {
+    const back = step.cards.flatMap((card) => {
+      const now = card[to]?.();
+      return now && !card[to === "before" ? "after" : "before"] ? [now] : [];
+    });
+    if (!back.length || !undo.lists.size) return;
+    const { ids, missed } = await listsIn(back);
+    await Promise.all(
+      [...undo.lists].map(async (list) => {
+        if (list !== step.list && !missed && !ids.has(list.datasetId)) return;
+        try {
+          await list.restore();
+        } catch (cause) {
+          if (live.current)
+            report("Couldn’t restore " + list.name + ". Open it in Files to restore it.", cause);
+        }
+      }),
+    );
+    if (live.current) void refresh();
+  }
+  const [boardAgain, setBoardAgain] = useState<{
+    canvas: string;
+    files: readonly PlacedFile[];
+  } | null>(null);
+  if (boardAgain && boardAgain.canvas !== id) setBoardAgain(null);
   undo.desk = {
     edit: (canvas, change) =>
       flushSync(() =>
@@ -1324,7 +1344,10 @@ function Desk({
     isOpen,
     saveThreads,
     show: showStep,
-    settleList: (step, to) => void settleList(step, to),
+    settleLists: (canvas, step, to) => {
+      if (to === "before" && step.list) void archiveList(canvas, step.list);
+      else void restoreLists(step, to);
+    },
     refuse: (canvas, step) => {
       if (step.list) step.list.startOver = undefined;
       refuseOn(canvas, [
@@ -4072,6 +4095,7 @@ function Desk({
     workspaceSync: !!workspace.sync,
     stage,
     setNames,
+    setBoardAgain,
   };
   const layerDeskRef = useRef<LayerDeskBridge>(layerDesk);
   layerDeskRef.current = layerDesk;
@@ -4266,6 +4290,7 @@ function Desk({
               focusFileHere={visible ? focusFile : undefined}
               sheetOpenHere={visible ? !!sheet : false}
               landingHere={visible ? landing : null}
+              boardAgain={visible && boardAgain?.canvas === canvas ? boardAgain.files : undefined}
               opening={opening}
               lookupError={lookup.error !== null}
               lookupUnread={lookup.value?.unread}
@@ -5263,6 +5288,8 @@ interface LayerDeskBridge {
   workspaceSync: boolean;
   stage: RefObject<CanvasStageHandle | null>;
   setNames: Dispatch<SetStateAction<Record<string, string>>>;
+  // Opens a board's choices once its canvas is ready for them.
+  setBoardAgain: (again: { canvas: string; files: readonly PlacedFile[] } | null) => void;
 }
 
 type CanvasLayerProps = {
@@ -5310,6 +5337,7 @@ type CanvasLayerProps = {
   focusFileHere: string | undefined;
   sheetOpenHere: boolean;
   landingHere: { card: string; heading?: HeadingTarget; match?: ScrollTarget } | null;
+  boardAgain: readonly PlacedFile[] | undefined;
   opening: boolean;
   lookupError: boolean;
   lookupUnread: ReadonlySet<string> | undefined;
@@ -5374,6 +5402,7 @@ const CanvasLayer = memo(function CanvasLayer({
   focusFileHere,
   sheetOpenHere,
   landingHere,
+  boardAgain,
   opening,
   lookupError,
   lookupUnread,
@@ -5608,6 +5637,11 @@ const CanvasLayer = memo(function CanvasLayer({
     [setTool],
   );
   const closeTool = useCallback(() => setOpened(null), []);
+  useEffect(() => {
+    if (!boardAgain || !canUseFiles || sheetOpenHere) return;
+    setTool({ action: "board", files: boardAgain, choose: true });
+    deskRef.current.setBoardAgain(null);
+  }, [boardAgain, canUseFiles, sheetOpenHere, setTool, deskRef]);
   const ink = useMemo(
     () =>
       warmHere && drawHere && (inkHere || drew)
@@ -6320,7 +6354,7 @@ const CanvasLayer = memo(function CanvasLayer({
           ctx={contextForCard}
           files={batch.files}
           choose={batch.choose}
-          change={() => setTool({ ...batch, choose: true })}
+          change={() => deskRef.current.setBoardAgain({ canvas, files: batch.files })}
           close={closeTool}
         />
       )}
