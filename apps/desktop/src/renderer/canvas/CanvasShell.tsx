@@ -1306,7 +1306,7 @@ function Desk({
         );
     }
     if (!live.current) return;
-    refresh();
+    void refresh();
     startOver?.();
   }
   undo.desk = {
