@@ -34,10 +34,6 @@ export const LazyStoryExport = preloadableDialog(
   () => import("./StoryExport").then((mod) => mod.StoryExport),
   "Save playable copy",
 );
-export const LazyCanvasStory = preloadableDialog(
-  () => import("./CanvasStory").then((mod) => mod.CanvasStory),
-  "Table for Two",
-);
 export const LazyCanvasTimeLens = preloadableDialog(
   () => import("./CanvasTimeLens").then((mod) => mod.CanvasTimeLens),
   "Time lens",
