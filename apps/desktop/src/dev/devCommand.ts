@@ -6,9 +6,9 @@ import { isAppSourcePath, nameByteLength } from "@dohc/workspace-contracts/names
 import { isInside } from "../security/pathContainment";
 import { writeAppTypes, type KitTypes } from "./appTypes";
 import {
+  checkApp,
   DEV_DEFAULT_PORT,
   removeLeftStores,
-  runFixedBuild,
   watchApp,
   type DevCall,
   type DevEvent,
@@ -20,8 +20,8 @@ import type { AppCollection } from "./operationTypes";
 export const DEV_HELP = `Usage: dohc-dev [app folder] [options]
 
 Runs a dohc app without dohc. It builds the app, sets up its Data Collections,
-and opens it at a link on this computer. When you run one app, saving a file
-rebuilds the app and reloads the open page.
+and opens it at a link on this computer. Saving a file rebuilds the app, and the
+open page reloads.
 
 The app folder needs an app.publish.json. Without a folder, dohc-dev uses this one.
 
@@ -30,15 +30,10 @@ The app folder needs an app.publish.json. Without a folder, dohc-dev uses this o
   --root <folder>        The workspace folder that paths in app.publish.json start
                          at. Default: the workspace around the app folder, or
                          the folder that holds it.
-  --with <app folder>    Run two existing apps on the same temporary records.
-                         Both must use a common Collection under the same root.
-                         Separate local links, no internet. Restart to rebuild
-                         both and reset the records. --port, --call and --migration
-                         apply to the first app.
   --call <name[=json]>   Run an operation after the first build, for example
                          --call 'addItem={"name":"Tea"}'. Repeat it to run more, in
                          order. With several Collections, use alias.name.
-  --check                Build once, load each page, run each --call, then exit.
+  --check                Build once, load the page, run each --call, then exit.
                          Exits 1 if anything failed. It does not run the page's code.
   --migration <Collection=file.sql>
                          The SQL that changes a private copy's records to fit new
@@ -52,8 +47,8 @@ The app folder needs an app.publish.json. Without a folder, dohc-dev uses this o
 
 Records are temporary. Each run starts with empty Collections. In a private copy
 that dohc copy create made, it starts with the copy's records, and never changes
-them there. With one app, changing a Collection's tables or migration starts
-the records over and runs each --call again.
+them there. A change to a Collection's tables or migration starts the records
+over and runs each --call again.
 `;
 
 export class DevUsageError extends Error {}
@@ -66,7 +61,6 @@ export function parseDevArgs(argv: readonly string[]) {
       allowPositionals: true,
       options: {
         root: { type: "string" },
-        with: { type: "string", multiple: true },
         call: { type: "string", multiple: true },
         check: { type: "boolean" },
         new: { type: "boolean" },
@@ -83,12 +77,6 @@ export function parseDevArgs(argv: readonly string[]) {
     throw new DevUsageError((error as Error).message.split(". ")[0]!.replace(/\.?$/, "."));
   }
   const { values, positionals } = parsed;
-  if (values.with && (values.with.length !== 1 || !values.with[0]))
-    throw new DevUsageError("--with needs one companion app folder.");
-  if (values.with && values.new)
-    throw new DevUsageError("--with runs two existing apps. Create the new app first.");
-  if (values.with && values["allow-network"])
-    throw new DevUsageError("--with keeps both apps offline. Leave out --allow-network.");
   if (positionals.length > 1)
     throw new DevUsageError(`Choose one app folder, not ${positionals.length}.`);
   if (values.new && !positionals.length)
@@ -125,7 +113,6 @@ export function parseDevArgs(argv: readonly string[]) {
     throw new DevUsageError("--empty leaves no records to change, so it takes no --migration.");
   return {
     folder: positionals[0] ?? ".",
-    companion: values.with?.[0],
     root: values.root,
     port,
     calls,
@@ -153,18 +140,6 @@ export function describeDevEvent(event: DevEvent): string {
     case "created":
       return plain(`Wrote a new app to ${event.folder}. Start with src/App.tsx.`);
     case "ready":
-      if (event.companion) {
-        const { companion } = event;
-        return plain(
-          [
-            `Built both apps in ${seconds(event.ms)}.`,
-            ...(event.records.length ? [`Using a private copy of ${from(event.records)}.`] : []),
-            `\n  ${event.appRoot} · ${listed(event.operations)}\n  ${event.url}`,
-            `\n  ${companion.appRoot} · ${listed(companion.operations)}\n  ${companion.url}`,
-            "\nPress Ctrl+C to discard the temporary records. Run again to rebuild both and start over.",
-          ].join("\n"),
-        );
-      }
       return plain(
         `Built in ${seconds(event.ms)}. Operations: ${listed(event.operations)}.${event.records.length ? `\nRecords from this private copy: ${from(event.records)}.` : ""}\n\n  ${event.url}\n\nSave a file to rebuild. Press Ctrl+C to stop.`,
       );
@@ -191,23 +166,17 @@ export function describeDevEvent(event: DevEvent): string {
           : `${event.operation} failed: ${event.message}`,
       );
     case "refused":
-      return plain(
-        `${event.appRoot ?? "The page"} called ${event.operation}, which failed: ${event.message}`,
-      );
+      return plain(`The page called ${event.operation}, which failed: ${event.message}`);
     case "crashed":
-      return plain(`${event.appRoot ?? "The page"} stopped working: ${event.message}`);
+      return plain(`The page stopped working: ${event.message}`);
     case "warning":
       return plain(`Warning: ${event.message}`);
-    case "checked": {
-      if (!event.ok) return `Check failed after ${seconds(event.ms)}.`;
-      const result = event.companion
-        ? `Both apps built and their pages loaded in ${seconds(event.ms)}. Neither page's code was run.`
-        : `Checked in ${seconds(event.ms)}: the app builds and its page loads. The page's code was not run.`;
-      return plain(
-        result +
-          (event.records.length ? ` Records from this private copy: ${from(event.records)}.` : ""),
-      );
-    }
+    case "checked":
+      return event.ok
+        ? plain(
+            `Checked in ${seconds(event.ms)}: the app builds and its page loads. The page's code was not run.${event.records.length ? ` Records from this private copy: ${from(event.records)}.` : ""}`,
+          )
+        : `Check failed after ${seconds(event.ms)}.`;
   }
 }
 
@@ -321,14 +290,6 @@ export async function runDevCommand(
       io.print(args.json ? JSON.stringify(event) : describeDevEvent(event));
     const { needsRoot, ...folders } = await devFolders(io.cwd, args);
     const { folder, root } = folders;
-    let companion: string | undefined;
-    if (args.companion) {
-      const other = await devFolders(io.cwd, { folder: args.companion, root, create: false });
-      if (other.folder === folder) throw new DevUsageError("--with needs a different app folder.");
-      if (other.workspace !== folders.workspace)
-        throw new DevUsageError("--with needs both app folders in the same workspace.");
-      companion = other.folder;
-    }
     if (args.create) {
       await createApp(folder, root, needsRoot);
       report({ event: "created", folder });
@@ -336,15 +297,14 @@ export async function runDevCommand(
     const { types } = io;
     const writeTypes =
       types &&
-      ((folder: string, collections?: readonly AppCollection[]) =>
+      ((collections?: readonly AppCollection[]) =>
         writeAppTypes(folder, types, collections).catch((error: unknown) =>
           report({
             event: "warning",
             message: `Could not write the app's types: ${error instanceof Error ? error.message : String(error)}`,
           }),
         ));
-    await writeTypes?.(folder);
-    if (companion) await writeTypes?.(companion);
+    await writeTypes?.();
     const options = {
       ...folders,
       calls: args.calls,
@@ -357,10 +317,7 @@ export async function runDevCommand(
       signal: io.signal,
     };
     await removeLeftStores();
-    if (args.check || companion)
-      return (await runFixedBuild({ ...options, companion, check: args.check, port: args.port }))
-        ? 0
-        : 1;
+    if (args.check) return (await checkApp(options)) ? 0 : 1;
     await watchApp({ ...options, port: args.port });
     return 0;
   } catch (error) {
