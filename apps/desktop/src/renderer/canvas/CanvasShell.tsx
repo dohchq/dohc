@@ -46,7 +46,6 @@ import {
   LayoutGrid,
   FileQuestion,
   FileText,
-  GitFork,
   MessageCircle,
   Moon,
   PenLine,
@@ -228,8 +227,6 @@ import { IntakeDeliveryMonitor } from "./intakeDeliveryMonitor";
 import {
   LazyCanvasAdd,
   LazyCanvasNextRound,
-  LazyCanvasRehearsal,
-  LazyRehearsalReview,
   LazyCanvasTablePaste,
   LazyCanvasAgents,
   LazyCanvasData,
@@ -248,7 +245,6 @@ import {
   LazyWorkspaceWebhooksSettings,
 } from "./lazyModals";
 import type { Round } from "./nextRound";
-import { Rehearsal, rehearsalKey } from "./rehearsalLink";
 import {
   canvasFolder,
   createCanvas,
@@ -374,8 +370,6 @@ const SETTINGS_ROWS = [
 type Sheet =
   | "start-with-files"
   | "next-round"
-  | "rehearse"
-  | "review-rehearsal"
   | "link-thread"
   | "new-thread"
   | {
@@ -1313,30 +1307,7 @@ function Desk({
     opensDirectly(current) &&
     canLinkInRoom(current.channel) &&
     current.layout.cards.some((card) => isWorkCard(card) && card.reference !== "room");
-  const rehearsal = useMemo(
-    () => (id ? readLocal(rehearsalKey(workspaceId, id), Rehearsal) : undefined),
-    [workspaceId, id],
-  );
-  const draftHere =
-    rehearsal &&
-    current &&
-    !versionMoves &&
-    opensDirectly(current) &&
-    canLinkInRoom(current.channel)
-      ? rehearsal
-      : undefined;
-  const original = draftHere && records.find((r) => r.layout.id === draftHere.origin);
-  const canCompare =
-    original && original !== current && opensDirectly(original) && canLinkInRoom(original.channel);
-  const outsideDraft = useMemo(() => {
-    if (!draftHere || !current) return 0;
-    const copies = new Set(draftHere.pairs.map((pair) => pair.to));
-    return current.layout.cards.filter(
-      (card) => card.reference !== "room" && !copies.has(card.reference),
-    ).length;
-  }, [draftHere, current]);
-  if ((sheet === "next-round" || sheet === "rehearse") && !canStartRound) setSheet(null);
-  if (sheet === "review-rehearsal" && !canCompare) setSheet(null);
+  if (sheet === "next-round" && !canStartRound) setSheet(null);
   // A remounted overlay takes focus. Wait for sign-in or review to close before restoring Sync.
   if (!sheet && runtime.syncSettings && !runtime.syncSettings.covered) setSheet("settings");
   const [settingsPage, setSettingsPage] = useState<
@@ -2602,8 +2573,8 @@ function Desk({
           JSON.stringify(sourceId || creation.remaining ? creation : plan),
         );
       }
-      // Checkpoint only approved links and confirmed copies. Never store
-      // preview text or substitute the original for an interrupted copy.
+      // A round first checkpoints the approved links, then each new note.
+      // Never store preview text or substitute a link to last week's note.
       if (!round) remember();
       const result = await createCanvas(
         workspaceId,
@@ -2628,7 +2599,7 @@ function Desk({
       if (creation.remaining) {
         const count = creation.remaining;
         notice(
-          `Recovered “${plan.title}” with the finished widgets. ${count} ${count === 1 ? "copy was" : "copies were"} interrupted. Check Files and the Library for saved work.`,
+          `Recovered “${plan.title}” with the finished widgets. ${count} ${count === 1 ? "note was" : "notes were"} interrupted. Check Files for any saved copies.`,
           undefined,
           { warning: true, identity: "partial-round-" + plan.id },
         );
@@ -2668,7 +2639,7 @@ function Desk({
         setPending(creation);
         report(
           creation.remaining
-            ? `Stopped creating “${plan.title}”. Recover the partial canvas to open the finished widgets. Check Files and the Library for any other notes or incomplete lists.`
+            ? `Stopped creating “${plan.title}”. Recover the partial canvas to open the finished widgets. Check Files for any other saved notes.`
             : "Couldn’t create " + plan.title + ".",
           cause,
           () => {
@@ -2840,14 +2811,6 @@ function Desk({
   }
   const roundActions: MenuEntry[] = canStartRound
     ? [
-        {
-          id: "rehearse",
-          label: "Rehearse changes…",
-          description: "Save current edits and preview separate copies of notes and lists.",
-          icon: <GitFork size={15} />,
-          disabled: creating || !!pendingPlan,
-          onSelect: () => show("rehearse"),
-        },
         {
           id: "next-round",
           label: "Next round…",
@@ -4293,39 +4256,6 @@ function Desk({
             </button>
           </div>
         )}
-        {draftHere && !lookingAtSettled && (
-          <div className="cv-version" aria-label="Rehearsal" role="group">
-            <GitFork size={15} aria-hidden />
-            <span title={outsideDraft ? "Other widgets may edit originals" : undefined}>
-              {outsideDraft
-                ? `Draft · ${outsideDraft} other ${outsideDraft === 1 ? "widget" : "widgets"}`
-                : "Draft"}
-            </span>
-            {original ? (
-              <>
-                <button
-                  className="cv-btn"
-                  disabled={!canCompare}
-                  title={
-                    canCompare ? "Compare copied notes and lists" : "Both canvases must be private"
-                  }
-                  onClick={() => show("review-rehearsal")}
-                >
-                  Compare
-                </button>
-                <button
-                  className="cv-btn"
-                  title={original.layout.title}
-                  onClick={() => selectTab(original.layout.id)}
-                >
-                  <ArrowLeft size={14} aria-hidden /> Original
-                </button>
-              </>
-            ) : (
-              <span>Original unavailable</span>
-            )}
-          </div>
-        )}
         {lookingAtSettled && current && (
           <div
             className="cv-version"
@@ -4513,36 +4443,6 @@ function Desk({
               />
             </Panel>
           )}
-          {sheet === "rehearse" && sheetOwner === id && canStartRound && current && ctx && (
-            <LazyCanvasRehearsal
-              key={ctx.versionEpoch}
-              ctx={ctx}
-              layout={current.layout}
-              visibility={listed.visibility}
-              deletedFolders={deletedFolders}
-              create={(round) => create({ round })}
-              close={close}
-            />
-          )}
-          {sheet === "review-rehearsal" &&
-            sheetOwner === id &&
-            current &&
-            ctx &&
-            draftHere &&
-            canCompare &&
-            original && (
-              <LazyRehearsalReview
-                key={ctx.versionEpoch}
-                ctx={ctx}
-                layout={current.layout}
-                visibility={listed.visibility}
-                deletedFolders={deletedFolders}
-                book={draftHere}
-                original={original}
-                go={select}
-                close={close}
-              />
-            )}
           {sheet === "next-round" && sheetOwner === id && canStartRound && current && ctx && (
             <LazyCanvasNextRound
               key={ctx.versionEpoch}
