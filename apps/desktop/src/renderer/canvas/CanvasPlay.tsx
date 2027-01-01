@@ -380,7 +380,7 @@ export function CanvasPlay(props: Props) {
             <strong dir="auto">{map || !current ? ctx.title : title(current)}</strong>
             {!map && fork && <span className="sr-only">Choose from {choices.length} paths.</span>}
           </div>
-          {canFind && (extra || path) && (
+          {canFind && extra && (
             <button
               type="button"
               className="cv-btn cv-play-find"
