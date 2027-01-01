@@ -255,7 +255,7 @@ export function PageIdentity(props: PageIdentityProps) {
   }, [body, ydoc, ydocRevision]);
 
   const title = displayFrontmatterValue(meta.title);
-  useReportNoteName("title", title);
+  useReportNoteName("title", title.trim());
   const liveOpensWithH1 = useLiveOpensWithH1(ydoc);
   const localOpensWithH1 = useLocalOpensWithH1(ydoc ? null : body);
   const [editRefused, setEditRefused] = useState(false);

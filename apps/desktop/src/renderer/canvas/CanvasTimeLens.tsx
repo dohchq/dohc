@@ -336,7 +336,6 @@ function Lens({ ctx, placements, camera, title, activeId, close }: Props) {
                 revision={revision}
                 ctx={ctx}
                 page={page}
-                name={title(page)}
                 camera={camera}
                 glass={{ field, center, left, offPage: !!offPage }}
                 recovery={recovery}
@@ -359,7 +358,6 @@ type Reading = {
   revision: number;
   ctx: CanvasContext;
   page: LensPage;
-  name: string;
   camera: Camera;
   glass: Glass;
   recovery: ReturnType<typeof useLensRecovery>;
@@ -522,8 +520,7 @@ function keepText(input: HTMLTextAreaElement | null) {
 }
 
 function Comparison(props: ComparisonProps) {
-  const { past, latest, save, index, end, glass, recovery, page, name, camera, range, select } =
-    props;
+  const { past, latest, save, index, end, glass, recovery, page, camera, range, select } = props;
   const { passages, large } = useMemo(() => compareSaves(past, latest), [past, latest]);
   // Edits to the latest page can split or merge a diff. Anchor a selection
   // to the saved page, falling back to full text when the diff no longer
