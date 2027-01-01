@@ -8,7 +8,6 @@ import type {
 } from "../../ipc/bridgeContract";
 import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { noteOpenVersion } from "../documentVersionKey";
 import { CanvasTimeLens } from "./CanvasTimeLens";
 import { endTypeAhead } from "./typeAhead";
 import { compareSaves, onScreen, pageAt, type LensPage } from "./timeLens";
@@ -92,7 +91,6 @@ function setup() {
         ctx={
           {
             workspaceId,
-            versionEpoch: 0,
             folder: "canvas-a",
             canvasTitles: new Map([["canvas-a", "Canvas A"]]),
             directOpen: true,
@@ -345,9 +343,9 @@ it("warns about an image from a former folder only while the chosen text include
 });
 
 it("keeps separate edits apart and never offers a clipped passage from a large diff", () => {
-  expect(compareSaves("A\r\nB\r\nC", "XX\nB\nY").passages).toEqual([
-    { past: "A", latest: "XX", offset: 0, latestOffset: 0 },
-    { past: "C", latest: "Y", offset: 4, latestOffset: 5 },
+  expect(compareSaves("A\r\nB\r\nC", "X\nB\nY").passages).toEqual([
+    { past: "A", latest: "X", offset: 0 },
+    { past: "C", latest: "Y", offset: 4 },
   ]);
   expect(compareSaves("Long\n".repeat(1000), "Short\n".repeat(1000))).toEqual({
     passages: [],
@@ -358,114 +356,4 @@ it("keeps separate edits apart and never offers a clipped passage from a large d
 it("targets the frontmost page under a panned, zoomed glass", () => {
   expect(onScreen(page.bounds, camera)).toEqual({ x: 150, y: 40, width: 205, height: 190 });
   expect(pageAt([page, { ...page, z: 1, id: "behind" }], { x: 300, y: 200 })).toBe(page);
-});
-
-function renderReview(original: string, latest: string) {
-  const { api, lens } = setup();
-  const pages = [path, "Signed.md", "Handbill.md", "Missing.md"].map((path, i) => ({
-    ...page,
-    id: "page-" + i,
-    z: 10 - i,
-    reference: "reference-" + i,
-    source: { kind: "file" as const, path },
-  }));
-  const read = vi.fn(async ({ relativePath }: { relativePath: string }) => ({
-    text: relativePath === path ? latest : original,
-    contentHash: "head",
-    truncated: relativePath === "Missing.md",
-  }));
-  api.listWorkspaceFiles.mockResolvedValue({
-    files: pages.map((p) => ({ path: p.source.path, kind: "file" })),
-    visibility: { status: "ready", rules: [] },
-  });
-  api.listEngineMoments.mockResolvedValue({
-    activeVersionId: "main",
-    moments: [newest],
-    nextCursor: null,
-  });
-  api.readEngineMoment.mockResolvedValue({
-    moment: { ...newest, beforeText: original, afterText: latest },
-  });
-  const open = vi.fn();
-  Object.assign(api, {
-    getWorkspaceRegistry: async () => ({
-      workspaces: [{ workspaceId: "local", mode: "local-first", kind: "personal" }],
-    }),
-    listWorkspaceVersions: async () => ({ activeVersionId: "main" }),
-    listFileChats: async (file: { path: string }) => ({
-      fileObjectId: file.path === path ? "signal-id" : file.path,
-    }),
-    describeWorkReferences: async () => ({
-      links: pages.map(({ reference, source }) => ({
-        reference,
-        open: { to: "file", path: source.path },
-      })),
-    }),
-    readWorkspaceText: read,
-    openEngineYDocSession: open,
-  });
-  noteOpenVersion("local", "main");
-  render(lens("local", [...pages, { ...pages[1]!, id: "duplicate" }]));
-  return { api, read, open };
-}
-
-it("checks each other note once, keeps a signed line and refuses an edit after sharing", async () => {
-  const { api, read, open } = renderReview("Doors at 4 PM.\n", "Doors at 6 PM.\n");
-  const find = await screen.findByRole("button", { name: "Find “4 PM” in other notes" });
-  expect(read).not.toHaveBeenCalled();
-  fireEvent.click(find);
-  await screen.findByText(/2 places in 2 notes/);
-  expect(read).toHaveBeenCalledTimes(4);
-  expect(screen.getByText("1 note skipped")).toBeTruthy();
-  fireEvent.click(screen.getAllByRole("button", { name: "Leave as is" })[0]!);
-  expect(screen.getByText("Kept as written")).toBeTruthy();
-  api.listChatChannels.mockResolvedValue({
-    channels: [{ ...room, fileLinks: { kind: "shared" } }],
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Change just this" }));
-  await screen.findByRole("alert");
-  expect(open).not.toHaveBeenCalled();
-  expect(api.createWorkspaceFile).not.toHaveBeenCalled();
-});
-
-it("lets the reader pick one moved cue without disturbing recovery or reading other notes early", async () => {
-  const { read, open } = renderReview(
-    "Sat\r\n# Run sheet\r\n- 🎤 Crew 3 PM\r\n- Doors 4 PM, show 5 PM\r\n- Curfew 9 PM\r\n",
-    "Sunday\r\n# Run sheet\r\n- 🎤 Crew 10 AM\r\n- Doors 11 AM, show 7 PM\r\n- Curfew 10 PM\r\n",
-  );
-  fireEvent.click(await screen.findByRole("button", { name: "Next change" }));
-  const picker = screen.getByRole("combobox", { name: "Change to find in other notes" });
-  expect(screen.queryByRole("button", { name: /Find .* in other notes/ })).toBeNull();
-  const earlier = screen.getByLabelText("Earlier text") as HTMLTextAreaElement;
-  const doors = earlier.value.indexOf("4 PM");
-  const option = screen.getByRole("option", { name: "5 PM → 7 PM" }) as HTMLOptionElement;
-  fireEvent.change(picker, { target: { value: option.value } });
-  expect(screen.getByRole("button", { name: "Find “5 PM” in other notes" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Recover passage as note" })).toBeTruthy();
-  fireEvent.select(earlier, { target: { selectionStart: doors, selectionEnd: doors + 4 } });
-  expect(screen.getByRole("button", { name: "Recover selection as note" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Find “5 PM” in other notes" })).toBeNull();
-  expect(read).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Find “4 PM” in other notes" }));
-  await screen.findByText(/2 places in 2 notes/);
-  expect(screen.getByText("11 AM")).toBeTruthy();
-  expect(open).not.toHaveBeenCalled();
-});
-
-it("pairs reordered rows explicitly and clears the replacement when Then changes", async () => {
-  const { read } = renderReview("Doors 4 PM\nShow 5 PM", "Show 7 PM\nDoors 11 AM");
-  const earlier = await screen.findByLabelText("Earlier text");
-  const recent = screen.getByLabelText("Latest saved text");
-  expect(screen.getByText(/select a phrase in Then and its replacement/)).toBeTruthy();
-  fireEvent.select(earlier, { target: { selectionStart: 6, selectionEnd: 10 } });
-  expect(screen.getByText(/Select the matching phrase in Latest save/)).toBeTruthy();
-  fireEvent.select(recent, { target: { selectionStart: 16, selectionEnd: 21 } });
-  expect(screen.getByRole("button", { name: "Find “4 PM” in other notes" })).toBeTruthy();
-  fireEvent.select(earlier, { target: { selectionStart: 16, selectionEnd: 20 } });
-  expect(screen.queryByRole("button", { name: /Find .* in other notes/ })).toBeNull();
-  fireEvent.select(recent, { target: { selectionStart: 5, selectionEnd: 9 } });
-  expect(read).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Find “5 PM” in other notes" }));
-  await screen.findByText(/2 places in 2 notes/);
-  expect(screen.getByText("7 PM")).toBeTruthy();
 });

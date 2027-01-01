@@ -82,7 +82,7 @@ export function savedText(save: Save, detail: EngineMomentDetailRecord | null) {
   return detail.afterBinary ? null : detail.afterText;
 }
 
-export type Passage = { past: string; latest: string; offset: number; latestOffset: number };
+export type Passage = { past: string; latest: string; offset: number };
 
 // Keep the two sides of one edit together. Recoverable text must be a real,
 // contiguous passage. Never copy a diff's omission markers or treat the first
@@ -95,12 +95,10 @@ export function compareSaves(past: string, latest: string) {
   let added: string[] = [];
   // Textarea offsets count UTF-16 units with every line ending normalized to LF.
   let offset = 0;
-  let latestOffset = 0;
   function flush() {
-    const passage = { past: removed.join("\n"), latest: added.join("\n"), offset, latestOffset };
+    const passage = { past: removed.join("\n"), latest: added.join("\n"), offset };
     if (passage.past.trim() || passage.latest.trim()) passages.push(passage);
     if (removed.length) offset += passage.past.length + 1;
-    if (added.length) latestOffset += passage.latest.length + 1;
     removed = [];
     added = [];
   }
@@ -110,7 +108,6 @@ export function compareSaves(past: string, latest: string) {
     else {
       flush();
       offset += line.text.length + 1;
-      latestOffset += line.text.length + 1;
     }
   }
   flush();
