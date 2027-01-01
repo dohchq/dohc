@@ -1,9 +1,7 @@
-import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
+import { verifyCanvasFiles } from "./verifyCanvasFiles";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { CURRENT_READING, markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import { isMain } from "../../canvasLayout";
 import { bridge } from "../bridge";
-import { canLinkInRoom } from "./CanvasRoom";
 import { playRoute, type PlayEdge } from "./canvasPlayModel";
 import { readTakeNotes, sections } from "./canvasTakeNotes";
 import type { PortableStory, StoryStop } from "./portableStory";
@@ -35,64 +33,9 @@ export async function verifyStoryFiles(
   signal: AbortSignal,
   purpose: "play" | "export" = "export",
 ) {
-  if (
-    !ctx.directOpen ||
-    ctx.openVersion ||
-    !canLinkInRoom(ctx.channel) ||
-    !files.length ||
-    !files.every(canPack)
-  )
+  if (!files.every(canPack))
     throw Error("Choose notes or pictures on a private local canvas in Main.");
-  const { workspaceId } = ctx;
-  const [listing, { channels }, { activeVersionId }] = await Promise.all([
-    bridge().listWorkspaceFiles({ workspaceId }),
-    bridge().listChatChannels({ workspaceId, localOnly: true, omitFileThreads: true }),
-    bridge().listWorkspaceVersions({ workspaceId }),
-  ]);
-  signal.throwIfAborted();
-  const room = channels.find((entry) => entry.id === ctx.channel.id);
-  const { visibility } = listing;
-  if (activeVersionId !== "main" || !room || !canLinkInRoom(room) || visibility.status !== "ready")
-    throw Error("Couldn’t confirm this canvas is private and available. Open it again to check.");
-  const visible = prepareVisibilityPolicy(visibility.rules, visibility.ignoresCase);
-  const present = new Set(
-    listing.files
-      .filter((f) => f.kind === "file" && visible(f.path).visibility === "visible")
-      .map((f) => f.path),
-  );
-  for (let i = 0; i < files.length; i += 16) {
-    signal.throwIfAborted();
-    const batch = files.slice(i, i + 16);
-    const { links } = await bridge().describeWorkReferences({
-      workspaceId,
-      references: batch.map((p) => p.reference),
-    });
-    signal.throwIfAborted();
-    for (const {
-      reference,
-      source: { path },
-    } of batch) {
-      const link = links.find((l) => l.reference === reference);
-      const policy = visible(path);
-      if (policy.visibility !== "visible")
-        throw Error("A file is no longer visible. Check the canvas and choose again.");
-      if (purpose === "export" && policy.export !== "included")
-        throw Error(
-          "This home leaves “" +
-            fileDisplayName(path) +
-            "” out of exports. Deselect it and try again.",
-        );
-      if (
-        !present.has(path) ||
-        link?.open?.to !== "file" ||
-        link.open.path !== path ||
-        !isMain(link.versionId)
-      )
-        throw Error("A file moved or became unavailable. Check the canvas and choose again.");
-    }
-  }
-  // Keep uses this same listing to check the new page's name and privacy.
-  return { present, policy: visible, folders: listing.folders ?? ctx.folders };
+  return verifyCanvasFiles(ctx, files, signal, purpose);
 }
 
 // A local note can be seeded again from its Markdown on the next launch.

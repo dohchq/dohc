@@ -127,6 +127,7 @@ async function trial(count = 2, failAfterCopy?: "failCommit" | "failBookmark") {
   ]);
   const sheet: Sheet = {
     name: "Dinner",
+    fieldIds: ["id", "dish"],
     columns: [{ name: "Dish", type: "text", required: false, unique: false }],
     standardColumns: 1,
     rows: pairs.map(([key]) => ({ key, cells: ["Soup"] })),

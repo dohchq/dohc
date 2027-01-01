@@ -27,7 +27,8 @@ import { retainedOrphanedDraftPaths } from "../orphanedDrafts";
 import { refuseWidget } from "../reducedMotion";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
-import { basenameOf } from "../path";
+import { basenameOf, isDatasetDescriptor } from "../path";
+import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { PreloadableFallback } from "../preloadableLazy";
 import { preloadableDialog } from "../DialogBoundary";
 import { AccountGate } from "../AccountGate";
@@ -39,6 +40,7 @@ import { KeepTablesHere, useKeepTablesHere } from "./keepTablesHere";
 import { LazyOwnerAppReviewDialog } from "./lazyModals";
 import { useReviewStatus } from "./useReviewStatus";
 import { useRoomAgentId } from "./CanvasRoom";
+import { CanvasListLinks } from "./CanvasListLinks";
 import type { DateChoice } from "../collections/calendarDateChoice";
 import { isMain } from "../../canvasLayout";
 import { appVersion, savedView, tableView } from "./canvasPlacement";
@@ -535,6 +537,40 @@ function CanvasApp({
     site.value?.authority?.kind === "workspace" &&
     site.value.root === appRoot &&
     site.value.declaredCollections?.datasetPaths.length === 1;
+  const hint =
+    visible && focused && canCopy && !review && source?.status !== "changed" && !view.liveIssue;
+  const {
+    value: matches,
+    pending: checkingMatches,
+    error: matchesError,
+    retry: checkMatches,
+  } = useWorkspaceQuery(useWorkspaceSession(), {
+    key: JSON.stringify([ctx.versionEpoch, appRoot, hint, approvals, launch]),
+    manual: !hint,
+    load: async (signal) => {
+      const { findMatches } = await import("./UseWithList");
+      signal.throwIfAborted();
+      return findMatches(workspaceId, appRoot, signal);
+    },
+  });
+  useEffect(() => {
+    if (!hint) return;
+    // A list can be created or its fields edited while the app stays focused.
+    // Row edits don't change which lists the app can use.
+    const changes = createActivityCoalescer(() => void checkMatches());
+    const stopFiles = bridge().onWorkspaceActivity((event) => {
+      if (event.workspaceId && event.workspaceId !== workspaceId) return;
+      if (!event.paths || event.paths.some(isDatasetDescriptor)) changes.schedule();
+    });
+    const stopRules = bridge().onCollectionRulesChanged((event) => {
+      if (event.workspaceId === workspaceId) changes.schedule();
+    });
+    return () => {
+      stopFiles();
+      stopRules();
+      changes.cancel();
+    };
+  }, [hint, workspaceId, checkMatches]);
   // A copy belongs to the private canvas and Main session that started it.
   useLayoutEffect(() => {
     setReview((active) => (active === "current" ? active : null));
@@ -610,6 +646,28 @@ function CanvasApp({
             <mark.Icon size={13} aria-hidden />
           </span>,
           head,
+        )}
+      {hint &&
+        !checkingMatches &&
+        matchesError === null &&
+        matches &&
+        matches.length > 0 &&
+        head?.parentElement &&
+        createPortal(
+          <button
+            className="cv-list-matches"
+            type="button"
+            title={
+              "Check whether you can use a copy with " +
+              matches.slice(0, 3).join(", ") +
+              (matches.length > 3 ? "…" : "")
+            }
+            onClick={() => setReview("choose")}
+          >
+            <CopyPlus size={15} aria-hidden /> {matches.length} matching{" "}
+            {matches.length === 1 ? "list" : "lists"}
+          </button>,
+          head.parentElement,
         )}
       {visitorLabel && (
         <div
@@ -740,7 +798,21 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
       compactFor(a) === compactFor(b) &&
       a.offerHistory === b.offerHistory &&
       a.claimFirstRow === b.claimFirstRow &&
-      same(["workspaceId", "report", "notice", "refresh", "open", "openSettings", "changeView"])
+      same([
+        "workspaceId",
+        "files",
+        "canvasTitles",
+        "report",
+        "notice",
+        "refresh",
+        "open",
+        "openSettings",
+        "changeView",
+        "channel",
+        "directOpen",
+        "versionEpoch",
+        "openVersion",
+      ])
     );
   return x === y;
 };
@@ -777,6 +849,11 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
             value: tableView(placement.id, JSON.parse(viewKey || "null") ?? undefined),
             change: (view: CollectionTableView, defer?: DateChoice) =>
               changeView?.(placement.id, savedView(view), defer),
+            openBeside:
+              changeView && !ctx.openVersion
+                ? (view: CollectionTableView) =>
+                    open({ ...list, view: savedView(view) }, undefined, { beside: placement.id })
+                : undefined,
           }
         : undefined,
     [
@@ -787,6 +864,7 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
       placement.id,
       viewKey,
       changeView,
+      ctx.openVersion,
       props.offerHistory,
       props.claimFirstRow,
     ],
@@ -822,28 +900,30 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
         };
   return (
     <div className="cv-live cv-live-table">
-      <AccountGate pending={<p role="status">Loading…</p>}>
-        <PreloadableFallback fallback={<p role="status">Loading…</p>}>
-          <LazyTransactionalCollection
-            key={JSON.stringify([source.recordId])}
-            workspaceId={ctx.workspaceId}
-            datasetPath={source.path}
-            expectedDatasetId={source.datasetId}
-            onKeepCollections={busy ? undefined : keep}
-            tableId={source.tableId}
-            placementView={placementView}
-            canvasRecord={record}
-            directFieldChanges={!record}
-            onError={onListError}
-            onTitle={record ? undefined : onTitle}
-            onNotice={ctx.notice}
-            onLifecycleChanged={ctx.refresh}
-            onOpenFile={onOpenFile}
-            onFormCreated={onFormCreated}
-            onOpenScheduleSettings={onOpenScheduleSettings}
-          />
-        </PreloadableFallback>
-      </AccountGate>
+      <CanvasListLinks ctx={ctx}>
+        <AccountGate pending={<p role="status">Loading…</p>}>
+          <PreloadableFallback fallback={<p role="status">Loading…</p>}>
+            <LazyTransactionalCollection
+              key={JSON.stringify([source.recordId])}
+              workspaceId={ctx.workspaceId}
+              datasetPath={source.path}
+              expectedDatasetId={source.datasetId}
+              onKeepCollections={busy ? undefined : keep}
+              tableId={source.tableId}
+              placementView={placementView}
+              canvasRecord={record}
+              directFieldChanges={!record}
+              onError={onListError}
+              onTitle={record ? undefined : onTitle}
+              onNotice={ctx.notice}
+              onLifecycleChanged={ctx.refresh}
+              onOpenFile={onOpenFile}
+              onFormCreated={onFormCreated}
+              onOpenScheduleSettings={onOpenScheduleSettings}
+            />
+          </PreloadableFallback>
+        </AccountGate>
+      </CanvasListLinks>
     </div>
   );
 }, sameLive);

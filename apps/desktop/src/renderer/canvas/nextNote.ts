@@ -22,8 +22,8 @@ const parser = unified()
   .freeze();
 const wikilink = /!?\[\[([^[\]|\n]+)(?:\|([^[\]\n]*))?\]\]/g;
 
-/** The preview and the new file use the same Markdown, independent of either folder. */
-export function nextNote(markdown: string, mode: "carry" | "repeat" = "carry"): string {
+// Both the next round and a board use only visible words in real GFM tasks.
+function outline(markdown: string, mode: "carry" | "repeat") {
   const body = markdownEditorBody(markdown.replace(/^\uFEFF/, ""));
   const writtenLines = body.split(/\r\n?|\n/);
   const source = (node: Nodes) =>
@@ -60,11 +60,13 @@ export function nextNote(markdown: string, mode: "carry" | "repeat" = "carry"): 
     const text = node.children.map((child) => words(child, indent)).join("");
     // A list paragraph can absorb unrelated prose on the following line.
     const title = node.type === "paragraph" ? text.split(/[\r\n]/, 1)[0]! : text;
+    return title.trim().replace(/\s+/g, " ");
+  }
+
+  function quote(title: string) {
     // This is a single line already inside a heading or checkbox. Keep
     // ordinary punctuation readable while quoting markup and autolinks.
     const plain = title
-      .trim()
-      .replace(/\s+/g, " ")
       .replace(/[\\`*_{}[\]<>#|~&@]|:(?=\/\/)|(?<=www)\./gi, "\\$&")
       .replace(/^(?:[-+=]|\d+[.)])(?= |$)/, (prefix) => prefix.slice(0, -1) + "\\" + prefix.at(-1));
     return plain.indexOf("$") === plain.lastIndexOf("$") ? plain : plain.replaceAll("$", "\\$");
@@ -96,18 +98,19 @@ export function nextNote(markdown: string, mode: "carry" | "repeat" = "carry"): 
         const marker = /^(?:[-+*]|\d+[.)])[ \t]+/.exec(source(node))?.[0] ?? "- ";
         const indent = node.position!.start.column - 1 + marker.length;
         const title = !open && /^\[[ xX]\]$/.test(source(first).trim()) ? "" : label(first, indent);
-        if (title) items.set(node, (open ? "- [ ] " : "- ") + title);
+        if (title) items.set(node, title);
       }
     }
     return true;
   }
 
   const lines: string[] = [];
+  const tasks: { title: string; done: boolean }[] = [];
   function visit(node: Nodes, indent: string) {
     if (node.type === "heading") {
       const title = label(node);
       if (!title) return;
-      const heading = indent + "#".repeat(node.depth) + " " + title;
+      const heading = indent + "#".repeat(node.depth) + " " + quote(title);
       if (indent) lines.push(heading);
       else lines.push("", heading, "");
     } else if (
@@ -117,7 +120,11 @@ export function nextNote(markdown: string, mode: "carry" | "repeat" = "carry"): 
       node.type === "listItem"
     ) {
       const item = node.type === "listItem" && items.get(node);
-      if (item) lines.push(indent + item);
+      if (item && node.type === "listItem") {
+        const task = typeof node.checked === "boolean";
+        if (task) tasks.push({ title: item, done: node.checked === true });
+        lines.push(indent + (task ? "- [ ] " : "- ") + quote(item));
+      }
       for (const child of node.children) visit(child, item ? indent + "  " : indent);
     }
   }
@@ -125,8 +132,17 @@ export function nextNote(markdown: string, mode: "carry" | "repeat" = "carry"): 
   const root = parser.parse(body);
   select(root);
   visit(root, "");
-  const note = lines
-    .join("\n")
+  return { lines, tasks };
+}
+
+export function checklistItems(markdown: string) {
+  return outline(markdown, "repeat").tasks;
+}
+
+/** The preview and the new file use the same Markdown, independent of either folder. */
+export function nextNote(markdown: string, mode: "carry" | "repeat" = "carry"): string {
+  const note = outline(markdown, mode)
+    .lines.join("\n")
     .trim()
     .replace(/\n{3,}/g, "\n\n");
   return note ? note + "\n" : "";

@@ -62,7 +62,14 @@ export interface CanvasContext {
     source: Source | Source[],
     at?: Point,
     // "background" places a widget without taking focus from the one that asked.
-    intent?: "reference" | "edit" | "background" | "openApp",
+    intent?:
+      | "reference"
+      | "edit"
+      | "background"
+      | "openApp"
+      | "newBoard"
+      | { beside: string }
+      | { original: string },
     // A new note's held typing, which its editor takes once ready.
     hold?: TypeAheadHold,
     // The section of a Page to land on, from a section link: MarkdownView's HeadingTarget, written

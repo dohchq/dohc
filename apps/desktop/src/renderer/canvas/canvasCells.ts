@@ -12,6 +12,7 @@ import {
   type CsvTable,
 } from "../datasetCsv";
 import { planList } from "./canvasNewList";
+import type { TransactionalFieldDraft } from "../collections/datasetDefinitionFromDrafts";
 
 export const cellTypes = {
   text: "Text",
@@ -130,12 +131,13 @@ export function prepareTable(
   platform: string,
   name: string,
   taken: (name: string) => boolean,
-  columns: Column[],
+  columns: Pick<TransactionalFieldDraft, "name" | "type" | "options">[],
   rows: string[][],
   header: boolean,
+  kind: "table" | "board" = "table",
 ) {
   const list = planList(
-    "table",
+    kind,
     name,
     taken,
     platform,

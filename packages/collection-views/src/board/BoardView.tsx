@@ -1,4 +1,13 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import type { Range } from "@tanstack/react-virtual";
 import { DragDropProvider, DragOverlay, useDraggable, useDroppable } from "@dnd-kit/react";
@@ -16,6 +25,7 @@ import type {
 import { deriveColumns } from "../columns";
 import { OptionColorPicker } from "../colorPicker";
 import { asText, FieldValue, fieldDisplayText } from "../table/cells";
+import { TextValueLink } from "../textLink";
 import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
 import {
   NO_STATUSES,
@@ -373,6 +383,7 @@ function BoardCardBody({
     if (Array.isArray(indexed?.value) && indexed.value.length === 0) return [];
     return [{ field, indexed }];
   });
+  const renderLink = useContext(TextValueLink);
   const lines = shown.filter(({ field }) => field.type === "text");
   const chips = shown.filter(({ field }) => field.type !== "text");
   return (
@@ -416,16 +427,26 @@ function BoardCardBody({
           <Maximize2 size={13} strokeWidth={1.9} aria-hidden />
         </button>
       ) : null}
-      {lines.map(({ field, indexed }) => (
-        <p
-          key={field.name}
-          title={fieldLabel?.(field.name) ?? field.name}
-          className="m-0 line-clamp-2 break-words text-[12px] leading-4 text-muted"
-        >
-          <FieldTypeIcon type="text" size={12} className="mr-1 inline align-[-2px] text-subtle" />
-          {fieldDisplayText(field, indexed, personLabel)}
-        </p>
-      ))}
+      {lines.map(({ field, indexed }) => {
+        const text = fieldDisplayText(field, indexed, personLabel);
+        const link = renderLink?.(text, "board");
+        if (link)
+          return (
+            <div key={field.name} className="flex min-w-0" inert={!interactive}>
+              {link}
+            </div>
+          );
+        return (
+          <p
+            key={field.name}
+            title={fieldLabel?.(field.name) ?? field.name}
+            className="m-0 line-clamp-2 break-words text-[12px] leading-4 text-muted"
+          >
+            <FieldTypeIcon type="text" size={12} className="mr-1 inline align-[-2px] text-subtle" />
+            {text}
+          </p>
+        );
+      })}
       {chips.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2">
           {chips.map(({ field, indexed }) => (
@@ -810,6 +831,7 @@ export function BoardView({
   }, [columns]);
 
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const strip = useRef<HTMLDivElement>(null);
   // The column a card stood in when it was picked up. It can move under the pointer.
   const openedOn = useOpenedOn(draggingId, () => {
     const record = draggingId === null ? undefined : cardIndex.get(draggingId)?.record;
@@ -819,9 +841,16 @@ export function BoardView({
   });
   const handleDragStart = (event: DragStartEvent) => {
     const id = event.operation.source?.id;
+    // On a canvas the columns flex to fill the widget. Adding the empty
+    // drop target must not squeeze the column under the pointer sideways.
+    // Computed width is in layout pixels even when the canvas is zoomed.
+    const first = strip.current?.firstElementChild;
+    if (hideEmptyNoValue && first && typeof id === "string")
+      strip.current?.style.setProperty("--board-drag-width", getComputedStyle(first).width);
     setDraggingId(typeof id === "string" ? id : null);
   };
   const handleDragEnd = (event: DragEndEvent) => {
+    strip.current?.style.removeProperty("--board-drag-width");
     setDraggingId(null);
     if (!onCellChange || event.canceled) return;
     const { source, target } = event.operation;
@@ -851,7 +880,7 @@ export function BoardView({
   const options = groupField?.type === "select" ? new Set(groupField.options) : null;
   return (
     <DragDropProvider onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
-      <div className="flex h-full items-start gap-3 overflow-x-auto px-5 pb-4 pt-3">
+      <div ref={strip} className="flex h-full items-start gap-3 overflow-x-auto px-5 pb-4 pt-3">
         {columns.map((column, index) => {
           const group = column.groupIndex === null ? null : (groups[column.groupIndex] ?? null);
           const option =

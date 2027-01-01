@@ -6,7 +6,15 @@ import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import type { WorkspaceListingVisibility } from "../../ipc/bridgeContract";
-import { Layout, canvasFolder, marker, print, widgetSource, isWorkCard } from "../../canvasLayout";
+import {
+  Layout,
+  canvasFolder,
+  isMain,
+  marker,
+  print,
+  widgetSource,
+  isWorkCard,
+} from "../../canvasLayout";
 export {
   Layout,
   canvasFolder,
@@ -372,7 +380,35 @@ export async function threadsOn(workspaceId: string, canvasId: string) {
   return (await bridge().listCanvasThreads({ workspaceId, canvasId })) ?? [];
 }
 
-export async function referenceFor(workspaceId: string, source: Source) {
+export async function referenceFor(workspaceId: string, source: Source, retained?: string) {
+  // Another device or version can have a different reference to the same work.
+  // Resolve the one we were given again so a replacement at the path can't take its place.
+  if (retained !== undefined) {
+    const { links } = await bridge().describeWorkReferences({
+      workspaceId,
+      references: [retained],
+    });
+    const link = links.find((entry) => entry.reference === retained);
+    const here =
+      link && isMain(link.versionId) ? widgetSource(link.open, link.versionId) : undefined;
+    if (source.kind === "file" && here?.kind === "file" && here.path === source.path)
+      return retained;
+    if (
+      source.kind === "table" &&
+      source.recordId === undefined &&
+      here?.kind === "table" &&
+      here.recordId === undefined &&
+      here.path === source.path &&
+      here.datasetId === source.datasetId &&
+      here.tableId === source.tableId
+    )
+      return retained;
+    throw Error(
+      source.kind === "file"
+        ? "This file moved or is unavailable. Open the link again to find the original."
+        : "This list changed or is unavailable. Open its menu again.",
+    );
+  }
   if (source.kind === "room" || source.kind === "browser") return source.kind;
   return bridge().makeWorkReference({
     workspaceId,

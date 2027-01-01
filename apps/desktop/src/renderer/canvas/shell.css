@@ -115,6 +115,17 @@
 .cv-bar button.cv-brand {padding:0 4px}
 .cv-tools {margin-left:auto;gap:2px;color:var(--cv-muted);padding:5px 7px;flex:none;-webkit-app-region:no-drag}
 .cv-tools .cv-icon {width:35px;min-height:34px}
+.cv-tools .cv-board-start {
+  min-height:32px;padding:0 10px;gap:6px;margin-right:4px;
+  color:var(--cv-accent);font-size:13px;font-weight:550;border-radius:12px;
+  background:color-mix(in srgb,var(--cv-accent) 8%,transparent);
+  & small {font-size:12px;opacity:.8;font-variant-numeric:tabular-nums}
+  &[data-quiet]:not(:hover,:focus-visible) {color:var(--cv-muted);background:transparent}
+}
+@media (max-width:920px) {
+  .cv-tools .cv-board-start {padding:0 6px; margin-right:0}
+  .cv-tools .cv-board-start :is(span,small) {display:none}
+}
 :is(.cv-tools,.cv-dock) .cv-icon:is(:hover,[aria-pressed=true],[aria-expanded=true]):enabled {color:var(--cv-ink)}
 
 @media(max-width:690px){

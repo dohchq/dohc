@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { useCanvasListLinks } from "./CanvasListLinks";
 import { listNames } from "./canvasNewList";
 import { NoteUnavailable } from "./canvasTakeNotes";
 import { nextTitle, type Round, type RoundItem, type RoundSource } from "./nextRound";
@@ -22,15 +23,33 @@ type Props = RoundSource & {
   close(): void;
 };
 
-export function cell(value: Row["cells"][number]) {
-  if (value === null) return <em>Empty</em>;
-  if (value === "") return <em>Blank text</em>;
-  if (typeof value === "boolean") return value ? "Yes" : "No";
-  return typeof value === "object" ? JSON.stringify(value) : String(value);
+// A rehearsal compares the stored values. Two links can have the same name,
+// so let the reader inspect either value without leaving the comparison.
+export function useRehearsalCell(ctx: RoundSource["ctx"]) {
+  const link = useCanvasListLinks(ctx);
+  return (value: Row["cells"][number]) => {
+    if (value === null) return <em>Empty</em>;
+    if (value === "") return <em>Blank text</em>;
+    if (typeof value === "boolean") return value ? "Yes" : "No";
+    if (typeof value === "string") {
+      const name = link(value, "label");
+      if (!name) return value;
+      return (
+        <details key={value}>
+          <summary>{name}</summary>
+          <code>{value}</code>
+        </details>
+      );
+    }
+    return typeof value === "object" ? JSON.stringify(value) : String(value);
+  };
 }
 
 // A large table costs no DOM nodes while someone names the draft.
-function Preview({ material }: Pick<Piece, "material">) {
+function Preview({
+  material,
+  cell,
+}: Pick<Piece, "material"> & { cell: ReturnType<typeof useRehearsalCell> }) {
   const [open, setOpen] = useState(false);
   const [limit, setLimit] = useState(50);
   return (
@@ -81,6 +100,7 @@ function Preview({ material }: Pick<Piece, "material">) {
 
 export function CanvasRehearsal(props: Props) {
   const { ctx, close } = props;
+  const cell = useRehearsalCell(ctx);
   const key = sideKey(props);
   const session = useWorkspaceSession();
   const lists = listNames(ctx, session);
@@ -236,7 +256,7 @@ export function CanvasRehearsal(props: Props) {
                       <bdi>{ownerFields.map((field) => field.name).join(", ")}</bdi>
                     </p>
                   )}
-                  <Preview material={material} />
+                  <Preview material={material} cell={cell} />
                 </section>
               );
             })}
@@ -271,13 +291,13 @@ export function CanvasRehearsal(props: Props) {
         )}
       </div>
       <small>
-        Copies live in this home. The new Room starts empty. Links in notes may break or open
-        originals.
+        Copies live in this home. The new Room starts empty. Links in notes and lists may open
+        originals or become unavailable.
         {names.size > 0 && (
           <>
             {" "}
-            Checking a list copies every saved row, including filtered rows. The new table keeps the
-            same field restrictions. Record pins, apps and sharing stay behind.
+            Checking a list copies every saved row, including filtered rows. Views keep their
+            settings and the same field restrictions. Record pins, apps and sharing stay behind.
           </>
         )}
       </small>

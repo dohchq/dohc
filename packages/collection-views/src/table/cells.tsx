@@ -1,4 +1,13 @@
-import { useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import {
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import { TextValueLink } from "../textLink";
 import { CircleAlert, Link2, Pencil } from "lucide-react";
 import { isRecordId } from "@dohc/workspace-contracts";
 import type {
@@ -563,6 +572,7 @@ export function FieldCell({
   emptyText,
   wrap = false,
 }: FieldCellProps) {
+  const renderLink = useContext(TextValueLink);
   // In the table the grid is the Tab stop, and its keys act on the selected cell.
   const stop = tabStop ? undefined : -1;
   // A Tab stop that edits stretches over its row, which shows its focus.
@@ -591,6 +601,26 @@ export function FieldCell({
         onToggle={onChange}
       />,
     );
+  }
+
+  if (field.type === "text" && reason === null && typeof value === "string") {
+    const link = renderLink?.(value, tabStop ? "record" : "grid");
+    if (link)
+      return (
+        <span className="group/url flex w-full min-w-0 items-center gap-1 text-[13px]">
+          <span data-row-above={tabStop ? "" : undefined} className="inline-flex min-w-0">
+            {link}
+          </span>
+          {editable && (
+            <EditCellButton
+              label={label}
+              tabIndex={stop}
+              targetClass={target}
+              hoverClass="group-hover/url:opacity-100"
+            />
+          )}
+        </span>
+      );
   }
 
   // A valid url opens from its text. The rest of the cell still edits it.

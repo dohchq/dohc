@@ -1,6 +1,31 @@
 import { markdownVerdict } from "@dohc/ydoc-projection/lossy-markdown";
 import { expect, it } from "vitest";
-import { nextNote } from "./nextNote";
+import { checklistItems, nextNote } from "./nextNote";
+
+it("makes cards from visible task labels and keeps completion even in nested lists", () => {
+  const note = [
+    "# The trip",
+    "- Travel",
+    "  - [x] Book the [ferry](private/booking.md)",
+    "  - [ ] Pack ~~lunch~~ **snacks** <!-- allergic -->",
+    "  - [ ] ~~Old plan~~",
+    "",
+    "<!--",
+    "- [x] Ignore this",
+    "-->",
+    "",
+    "```",
+    "- [ ] Example",
+    "```",
+    "",
+    "- [ ] Call [[team/Mae.md|the driver]]",
+  ].join("\n");
+  expect(checklistItems(note)).toEqual([
+    { title: "Book the ferry", done: true },
+    { title: "Pack snacks", done: false },
+    { title: "Call the driver", done: false },
+  ]);
+});
 
 it("handles supplier URLs whose auto-linked parts have no source positions", () => {
   const task = '- [ ] Order from "www.flour.com" today';
