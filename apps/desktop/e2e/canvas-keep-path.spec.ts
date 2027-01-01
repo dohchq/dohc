@@ -11,6 +11,7 @@ import {
   createCanvas,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
+  showExtraTools,
   placeCanvasFile,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
@@ -59,6 +60,7 @@ test("@canvas-keep-path edit a lantern repair and use it after restart to put on
       await expect(finder.getByText(steps + " steps")).toBeVisible();
     }
     await openWorkspaceFromFirstRun(page, workspace);
+    await showExtraTools(page);
     await button("Start with files").click();
     for (const file of files) await button(file.path).click();
     await button("Start with 6 files").click();

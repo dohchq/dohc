@@ -8,6 +8,7 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
+  showExtraTools,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
@@ -31,6 +32,9 @@ test("line up file sets after choosing one complete folder with unrelated filena
     await matching.getByRole("button", { name: /^East/ }).click();
     await button("Start with 2 files").click();
     await expect(page.locator('[data-current-canvas] [data-cv-kind="file"]')).toHaveCount(2);
+    await expect(button("Make a board")).toBeVisible();
+    await expect(button("Line up 1 set by folder")).toHaveCount(0);
+    await showExtraTools(page);
     await button("Line up 1 set by folder").click();
     const sets = page.getByRole("group", { name: "File sets" });
     await sets.getByRole("combobox", { name: "Follow file type" }).selectOption("Text");
@@ -50,6 +54,7 @@ test("line up file sets, fill a middle gap and undo both choices", async () => {
     const { page } = desktop;
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await openWorkspaceFromFirstRun(page, workspace);
+    await showExtraTools(page);
     await button("Start with files").click();
     await button("3 sets by name").click();
     await button("Pick 6 files").click();
@@ -209,6 +214,7 @@ test("line up file sets from Gaps only and find a counterpart outside the filter
     const { page } = desktop;
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await openWorkspaceFromFirstRun(page, workspace);
+    await showExtraTools(page);
     await button("Start with files").click();
     await page.getByRole("searchbox", { name: "Find files" }).fill("Trip/");
     await button("3 sets by name · 1 gap").click();
@@ -274,6 +280,7 @@ test("line up file sets across folders and drag off an outlined Place to cancel"
     const { page } = desktop;
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await openWorkspaceFromFirstRun(page, workspace);
+    await showExtraTools(page);
     await button("Start with files").click();
     for (const { path } of files) if (path !== counterpart) await button(path).click();
     await button("Start with 8 files").click();

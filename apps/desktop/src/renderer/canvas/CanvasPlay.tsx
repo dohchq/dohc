@@ -18,6 +18,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
+import { useExtraTools } from "../extraTools";
 import { dialogPanel, Overlay } from "../Overlay";
 import { preloadableDialog } from "../DialogBoundary";
 import { isComposingKey } from "../ui/keys";
@@ -200,7 +201,9 @@ export function CanvasPlay(props: Props) {
     files.length && props.exportFrom?.workspaceId === shown ? props.exportFrom : undefined;
   // A note suggests steps between these specific cards for this visit only.
   // Never play its snapshot against a replacement or include it in a copy.
+  const extra = useExtraTools();
   const canFind =
+    extra &&
     home?.directOpen &&
     !home.openVersion &&
     files.length >= 4 &&

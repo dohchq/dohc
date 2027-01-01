@@ -5,6 +5,7 @@ import { useEditorState } from "@tiptap/react";
 import { ArrowDown, ArrowUp, GripVertical, Mail, MailOpen, Printer, Scissors } from "lucide-react";
 import { memo, useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type * as Y from "yjs";
+import { useExtraTools } from "../extraTools";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useInWidget, WidgetMenuItems } from "../canvas/WidgetSettings";
 import { basenameOf } from "../path";
@@ -148,7 +149,8 @@ function paperProblem(slips: Slip[]) {
 }
 
 function Desk(session: Session & SlipDesk) {
-  const { editor, history, state, first, origin, lending, paused, close } = session;
+  const { editor, history, state, first, origin, paused, close } = session;
+  const lending = useExtraTools() ? session.lending : undefined;
   const { doc: original } = state;
   const { path } = origin;
   const visible = useContext(CanvasVisible);

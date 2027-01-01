@@ -124,6 +124,7 @@ import { openExistingFolder } from "../NewWorkspaceCard";
 import { type HeadingTarget, type PageEditor, type ScrollTarget } from "../MarkdownView";
 import { basenameOf, isDatasetDescriptor, isHtmlPath } from "../path";
 import { refuse } from "../reducedMotion";
+import { setExtraToolsOn, useExtraTools } from "../extraTools";
 import { playSound, setSoundOn, soundOn } from "../sound";
 import { isWorkspaceVisibilityPolicyPath, MAX_MISSING_WIDGETS } from "../../ipc/bridgeContract";
 import { missingFileNote } from "./largeFileSyncWords";
@@ -928,6 +929,23 @@ export function CanvasListFilter<T extends { title: string }>({
         {needle && !filtered.length && <p role="status">No matching canvases</p>}
       </section>
     </>
+  );
+}
+
+function ExtraToolsChoice() {
+  const on = useExtraTools();
+  return (
+    <label
+      className="cv-choice"
+      title="Paper slips, Lend a paragraph, Copy for…, Line up files and Find a path"
+    >
+      <span>Extra tools</span>
+      <input
+        type="checkbox"
+        checked={on}
+        onChange={(event) => setExtraToolsOn(event.currentTarget.checked)}
+      />
+    </label>
   );
 }
 
@@ -4988,6 +5006,7 @@ function Desk({
                     />
                   </label>
                   <SoundChoice />
+                  <ExtraToolsChoice />
                   {SETTINGS_ROWS.map(({ page, label, Icon }) => (
                     <button
                       key={page}

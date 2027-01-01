@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight, Columns3, Maximize, Plus, ScanLine, X } from "lucide-react";
 import { useLayoutEffect, useMemo, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { useExtraTools } from "../extraTools";
 import type { Layout, Source } from "../../canvasLayout";
 import type { CanvasStageHandle } from "./CanvasStage";
 import { gapCount, setCount } from "./FileSetPicker";
@@ -54,9 +55,10 @@ export function CanvasFileSets({
   slot: HTMLSpanElement;
   arrange: (plan: LineUp) => boolean;
 }) {
+  const extra = useExtraTools();
   const { hidden, picked, arranged, cursor = { key: "", type: "" } } = view;
   const plan = useMemo(() => {
-    if (!sources || (!picked && !arranged && layout.cards.length < 2)) return null;
+    if (!extra || !sources || (!picked && !arranged && layout.cards.length < 2)) return null;
     const files = [];
     for (const { id, reference, bounds } of layout.cards) {
       const source = sources.get(reference);
@@ -64,7 +66,7 @@ export function CanvasFileSets({
       files.push({ id, path: source.path, bounds });
     }
     return lineUp(files, picked, arranged);
-  }, [layout.cards, sources, picked, arranged]);
+  }, [extra, layout.cards, sources, picked, arranged]);
   if (suppressed || !plan) return null;
   if (hidden)
     return createPortal(

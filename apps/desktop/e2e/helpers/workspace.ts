@@ -313,6 +313,13 @@ export async function openCanvasSettings(page: Page): Promise<Locator> {
   return dialog;
 }
 
+/** Turns on the specialist tools this device hides by default, as a person does. */
+export async function showExtraTools(page: Page): Promise<void> {
+  const settings = await openCanvasSettings(page);
+  await settings.getByRole("checkbox", { name: "Extra tools", exact: true }).check();
+  await closeSettingsIfOpen(page);
+}
+
 export async function openShareFromFirstRun(
   page: Page,
   code: string,

@@ -2,7 +2,8 @@
 import type { VisibilityPolicyRule } from "@dohc/security-contract/visibility-policy";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setExtraToolsOn } from "../extraTools";
 import boats from "../../../../../examples/piano-by-sea/Boats.md?raw";
 import vans from "../../../../../examples/piano-by-sea/Vans.md?raw";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -13,8 +14,10 @@ import type { PlayEdge } from "./canvasPlayModel";
 import { endTypeAhead, isTypingAhead } from "./typeAhead";
 import type { CanvasContext, Placement } from "./types";
 
+beforeEach(() => setExtraToolsOn(true));
 afterEach(() => {
   cleanup();
+  setExtraToolsOn(false);
   endTypeAhead();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -509,6 +512,14 @@ it("ignores examples, missing cards and web links even when the link text names 
   await screen.findByText(/No usable steps/);
   expect(screen.queryByRole("button", { name: "Play path" })).toBeNull();
   expect(readWorkspaceText).toHaveBeenCalledTimes(2);
+});
+
+it("shows Find a path only with Extra tools on", () => {
+  setExtraToolsOn(false);
+  crossing();
+  expect(screen.queryByRole("button", { name: "Find a path" })).toBeNull();
+  act(() => setExtraToolsOn(true));
+  expect(button("Find a path")).toBeTruthy();
 });
 
 it("keeps route notes out of received Play even if handed a local context", () => {

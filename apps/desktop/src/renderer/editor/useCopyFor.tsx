@@ -3,6 +3,7 @@ import type { EditorState } from "@tiptap/pm/state";
 import { ClipboardList } from "lucide-react";
 import { lazy, Suspense, useContext, useState } from "react";
 import { WidgetMenuItems } from "../canvas/WidgetSettings";
+import { useExtraTools } from "../extraTools";
 import { CanvasVisible } from "../ui/CanvasTopLayer";
 import type { BodySequenceModules } from "./collaborationExtensions";
 import { CopyProject } from "./copyForProject";
@@ -19,8 +20,10 @@ export function useCopyFor(
 ) {
   const project = useContext(CopyProject);
   const visible = useContext(CanvasVisible);
+  const extra = useExtraTools();
   const [request, setRequest] = useState<{ key: string; editor: Editor; state: EditorState }>();
   if (
+    !extra ||
     !visible ||
     project?.workspaceId !== workspaceId ||
     project.path !== path ||

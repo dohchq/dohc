@@ -2,11 +2,12 @@
 import type { TiptapEditorHTMLElement } from "@tiptap/core";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
 import { PortalOverlays } from "../Overlay";
 import { WidgetFrame } from "../canvas/WidgetSettings";
 import { canvasContext } from "../canvas/canvasContext.testSupport";
+import { setExtraToolsOn } from "../extraTools";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { CopyForProject } from "./copyForProject";
@@ -17,8 +18,10 @@ import { liveNote } from "./liveNote.testSupport";
 const source = { path: "canvas-a/Show.md", objectId: "page-1" };
 const receiptPath = "canvas-a/Copies of Show.md";
 const notes: ReturnType<typeof liveNote>[] = [];
+beforeEach(() => setExtraToolsOn(true));
 afterEach(() => {
   cleanup();
+  setExtraToolsOn(false);
   for (const note of notes.splice(0)) note.destroy();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();

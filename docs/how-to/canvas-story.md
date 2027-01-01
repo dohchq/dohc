@@ -58,7 +58,7 @@ If a line you want is in an earlier save, open **Time lens**. Choose the page, m
 
 Try a copy of [At six](../../apps/desktop/e2e/fixtures/at-six.md). The phone rings twice. What changes if you start with the second ring?
 
-1. Wait for the note to save. Open **… → Pull apart → Paper slips** before editing any slips. Choose **Save HTML**. Keep the file private. It contains the whole note body.
+1. Turn on **Extra tools** in **Settings** first. Wait for the note to save. Open **… → Pull apart → Paper slips** before editing any slips. Choose **Save HTML**. Keep the file private. It contains the whole note body.
 2. Open the file in a browser. Tap **4, 5, 6, 1, 2, 3** in that order. Or choose **Print slips**, cut along the dashes and arrange the slips in that order. Photograph a single upright column with all the squares on the left. Use **Choose photo** on the same browser page.
 3. Choose **Save order**. In the unchanged note, choose **Pull apart → Paper slips → Open order** and pick the downloaded `.order.txt`. Only the order comes back. Check where each ring went before choosing **Gather**. Undo in the editor restores the first reading.
 
@@ -68,7 +68,7 @@ For your own story, use at least two nonempty paragraphs or headings. Leave out 
 
 Ask someone to rewrite one memory in a speech while you keep the surprise ending to yourself.
 
-1. Open **Pull apart** on your own note. Before changing the draft, choose a plain paragraph that appears only once. Choose **Lend a paragraph**, or press **Alt+Enter** (**Option+Enter** on Mac) on that slip.
+1. Turn on **Extra tools** in **Settings** first. Open **Pull apart** on your own note. Before changing the draft, choose a plain paragraph that appears only once. Choose **Lend a paragraph**, or press **Alt+Enter** (**Option+Enter** on Mac) on that slip.
 2. Read the words in the preview. Choose **Save HTML** and send the file yourself. Anyone who has it can read the paragraph. Your friend can open it offline in a browser, edit the text, choose **Save reply** and return the JSON file.
 3. In the same note and version, choose **Pull apart → Bring back**. Check the changes in context. **Keep reply** replaces the paragraph. If you rearranged the slips, **Gather with reply** applies that draft too. One Undo takes the whole edit back.
 
@@ -86,7 +86,7 @@ Someone who opens a received canvas in dohc on desktop can play the work they ha
 
 ### Follow links from two notes
 
-On a private local canvas in Main, place two notes describing possible steps and the files they link to. Try [Piano by sea](../../examples/piano-by-sea/README.md). Choose **Play canvas → Find a path**, pick the two notes and choose **Compare links**. Choose a start and a destination. **Only together** means you need steps from both notes to get there.
+On a private local canvas in Main, place two notes describing possible steps and the files they link to. Try [Piano by sea](../../examples/piano-by-sea/README.md). Turn on **Extra tools** in **Settings**. Choose **Play canvas → Find a path**, pick the two notes and choose **Compare links**. Choose a start and a destination. **Only together** means you need steps from both notes to get there.
 
 ### Keep this path or save a copy
 
