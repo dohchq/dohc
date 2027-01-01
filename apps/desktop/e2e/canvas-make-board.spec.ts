@@ -100,14 +100,17 @@ test("bring a weekend trip into a board and keep its original files", async () =
     );
     for (const file of files)
       expect(await readFile(join(workspace.rootPath, file.path), "utf8")).toEqual(file.contents);
-    const picture = board.getByRole("link", { name: "Open original Beach.svg" }).locator("img");
+    const beach = board.getByRole("link", { name: "Open original Beach.svg" });
+    const picture = beach.locator("img");
     await expect(picture).toHaveJSProperty("naturalWidth", 384);
     await widgetMenu(canvasWidget(page, "Beach.svg"), "Remove from canvas");
+    await beach.focus();
     await writeFile(
       join(workspace.rootPath, "Beach.svg"),
       fileSetTrip[1]!.contents.replace('width="384"', 'width="192"'),
     );
     await expect(picture).toHaveJSProperty("naturalWidth", 192);
+    await expect(beach).toBeFocused();
     await page.evaluate(async () => {
       const api = window.dohcDesktop!;
       const { workspaceId } = (await api.getWorkspaceRegistry()).workspaces[0]!;

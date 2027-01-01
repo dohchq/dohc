@@ -105,7 +105,7 @@ export function createWorkReferenceLinks(
   let currentRevision: FileRevision | undefined;
   const views = new Map<string, { view: LinkView; at: number }>();
   const queued = new Set<string>();
-  const asking = new Set<string>();
+  const asking = new Map<string, string[]>();
   const listeners = new Set<() => void>();
   // The newest read of each link, so an older answer cannot replace a newer one.
   const newest = new Map<string, number>();
@@ -150,12 +150,14 @@ export function createWorkReferenceLinks(
     queued.clear();
     for (let at = 0; at < references.length && !disposed; at += BATCH) {
       const batch = references.slice(at, at + BATCH);
-      for (const reference of batch) asking.add(reference);
+      for (const reference of batch) asking.set(reference, batch);
       // A failed read leaves the link as it was; a link that still shows asks again.
       void read(batch)
         .catch(() => {})
         .finally(() => {
-          for (const reference of batch) asking.delete(reference);
+          // A move during the read can already have started a newer batch.
+          for (const reference of batch)
+            if (asking.get(reference) === batch) asking.delete(reference);
         });
     }
   }

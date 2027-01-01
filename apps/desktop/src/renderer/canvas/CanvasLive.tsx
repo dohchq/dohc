@@ -541,6 +541,7 @@ function CanvasApp({
     visible && focused && canCopy && !review && source?.status !== "changed" && !view.liveIssue;
   const {
     value: matches,
+    pending: checkingMatches,
     error: matchesError,
     retry: checkMatches,
   } = useWorkspaceQuery(useWorkspaceSession(), {
@@ -647,6 +648,7 @@ function CanvasApp({
           head,
         )}
       {hint &&
+        !checkingMatches &&
         matchesError === null &&
         matches &&
         matches.length > 0 &&

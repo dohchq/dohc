@@ -172,11 +172,12 @@ it("keeps a visible file link on its original when two paths trade places during
   const first = photo("Sun.png");
   const second = photo("Sea.png");
   const reading = deferred<WorkReferenceView[]>();
+  const retry = deferred<WorkReferenceView[]>();
   const describe = vi
     .fn()
     .mockResolvedValueOnce([first])
     .mockReturnValueOnce(reading.promise)
-    .mockResolvedValue([second]);
+    .mockReturnValue(retry.promise);
   const links = createWorkReferenceLinks("home", handlers(), describe);
   function Name() {
     return <span>{useWorkReferenceView(links, reference)?.label ?? "Checking"}</span>;
@@ -189,7 +190,13 @@ it("keeps a visible file link on its original when two paths trade places during
   await waitFor(() => expect(describe).toHaveBeenCalledTimes(2));
   act(() => links.updateFiles(() => "3"));
   reading.resolve([first]);
+  await waitFor(() => expect(describe).toHaveBeenCalledTimes(3));
+  // A second placement now asks for the same image while the retry is still pending.
+  links.want(reference);
+  await Promise.resolve();
+  retry.resolve([second]);
   await findByText("Sea.png");
+  expect(describe).toHaveBeenCalledTimes(3);
   expect(links.view(reference)?.fileRevision).toBe("3");
   links.dispose();
 });
