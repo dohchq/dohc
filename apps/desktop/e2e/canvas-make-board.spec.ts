@@ -10,7 +10,6 @@ import {
   cleanupDesktopWorkspace,
   createCanvas,
   createTempWorkspace,
-  openHomeFile,
   openWorkspaceFromFirstRun,
   placeCanvasFile,
   widgetMenu,
@@ -44,27 +43,11 @@ test("bring a weekend trip into a board and keep its original files", async () =
     await cameraStill(page);
     await page.screenshot({ path: test.info().outputPath("start.png"), scale: "css" });
     await button("Make a board").click();
-    // One click makes the board from every task. Change starts over with the choices open.
-    const first = canvasWidget(page, "File board");
-    await expect(first.getByRole("list", { name: "To do", exact: true })).toContainText(
-      "Pack fruit",
-    );
-    await expect(first.getByRole("list", { name: "Done", exact: true })).toContainText(
-      "Book the ferry",
-    );
-    const notice = page.getByTestId("workspace-shell-notice").filter({ hasText: "Board added" });
-    await expect(notice).toContainText("Board added with 4 copied tasks and 1 file.");
-    await cameraStill(page);
-    await page.screenshot({ path: test.info().outputPath("one-click.png"), scale: "css" });
-    await notice.getByRole("button", { name: "Change…" }).click();
     const review = page.getByRole("dialog", { name: "Make a board" });
-    await expect(review.getByText("5 cards selected")).toBeVisible();
-    await expect(first).toHaveCount(0);
+    await expect(review.getByText("3 cards selected")).toBeVisible();
     const checklists = review.getByRole("button", { name: "Checklist items" });
     const byFile = review.getByRole("button", { name: "Files", exact: true });
     const include = (name: string) => review.getByRole("checkbox", { name: "Include " + name });
-    await byFile.click();
-    await expect(review.getByText("3 cards selected")).toBeVisible();
     await include("Picnic").uncheck();
     await checklists.click();
     await expect(review.getByText("3 cards selected")).toBeVisible();
@@ -195,9 +178,9 @@ test("a board skips a restricted checklist and suggests a usable name", async ()
     await placeCanvasFile(page, "Quiet.md");
     await button("Make a board").click();
     const review = page.getByRole("dialog", { name: "Make a board" });
-    // A note it can't copy from opens the choices, with the reason.
-    await expect(review.getByRole("alert")).toContainText("Quiet");
     const name = await review.getByRole("textbox", { name: "Board name" }).inputValue();
+    await button("Checklist items").click();
+    await expect(review.getByRole("alert")).toContainText("Quiet");
     await expect(review).not.toContainText("Private cost");
     await button("Files").click();
     await review.getByRole("checkbox", { name: "Include Quiet" }).uncheck();
@@ -244,9 +227,6 @@ test("drop files on an empty canvas and make a board from just two piles", async
     }
     await page.screenshot({ path: test.info().outputPath("piles.png"), scale: "css" });
     await button("Make a board").click();
-    const notice = page.getByTestId("workspace-shell-notice").filter({ hasText: "Board added" });
-    await expect(notice).toContainText("Board added with 2 files.");
-    await notice.getByRole("button", { name: "Change…" }).click();
     const review = page.getByRole("dialog", { name: "Make a board" });
     await expect(review.getByText("2 cards selected")).toBeVisible();
     await expect(review.getByRole("checkbox", { name: "Include Notes" })).toHaveCount(0);
@@ -259,110 +239,14 @@ test("drop files on an empty canvas and make a board from just two piles", async
     await expect(board.getByRole("list", { name: "Visit" })).toContainText("Harbour");
     await expect(board.getByRole("list", { name: "Seen" })).toContainText("Station");
     await expect(board.getByText("Notes")).toHaveCount(0);
+    const notice = page.getByTestId("workspace-shell-notice").filter({ hasText: "Board added" });
     await notice.getByRole("button", { name: "Undo" }).click();
     await expect(board).toHaveCount(0);
     await expect(canvas.locator('[data-cv-kind="file"]')).toHaveCount(3);
-    const said = (text: string) =>
-      page.getByTestId("workspace-shell-notice").filter({ hasText: text });
-    await expect(said("Location scout is archived.")).toBeVisible();
-    await page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+z" : "Control+y");
+    await button("Add").click();
+    await button("Board").click();
+    await button("Add Location scout, table, Location scout").click();
     await expect(board.getByRole("list", { name: "Visit" })).toContainText("Harbour");
-    await page.keyboard.press("ControlOrMeta+z");
-    await expect(board).toHaveCount(0);
-    await expect(said("Location scout is archived.")).toBeVisible();
-    // A board someone worked on outlives Undo.
-    await button("Make a board").click();
-    const worked = canvasWidget(page, "File board 2");
-    const card = worked.getByText("Harbour", { exact: true });
-    await expect(card).toBeVisible();
-    await cameraStill(page);
-    const doing = worked.locator('section[aria-label="Doing"]');
-    await card.hover();
-    const target = (await doing.boundingBox())!;
-    await page.mouse.down();
-    await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 16 });
-    await page.mouse.up();
-    await expect(doing).toContainText("Harbour");
-    await notice.getByRole("button", { name: "Undo" }).click();
-    await expect(worked).toHaveCount(0);
-    await expect(said("File board 2 is still in your Library.")).toBeVisible();
-    await button("Add").click();
-    await button("Board").click();
-    await expect(button("Add Location scout, table, Location scout")).toHaveCount(0);
-    await button("Add File board 2, table, File board 2").click();
-    await expect(doing).toContainText("Harbour");
-    // So does one with a card placed on its own.
-    await button("Make a board").click();
-    const pinned = canvasWidget(page, "File board 3");
-    await pinned.getByText("Station", { exact: true }).click();
-    await button("Add to canvas").click();
-    const record = page.getByTestId("canvas-record");
-    await expect(record).toContainText("Station");
-    await notice.getByRole("button", { name: "Undo" }).click();
-    await expect(said("File board 3 is still in your Library.")).toBeVisible();
-    await expect(record).toContainText("Station");
-    // An archived list can come back from Files at any time.
-    const archived = await openHomeFile(page, "Location scout/dataset.json");
-    await archived.getByRole("button", { name: /^Restore/ }).click();
-    await expect(archived).toContainText("Harbour");
-    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
-  } finally {
-    await cleanupDesktopWorkspace(desktop, workspace);
-  }
-});
-
-test("taking a board back from other canvases keeps its list and its choices", async () => {
-  test.setTimeout(90_000);
-  const workspace = await createTempWorkspace();
-  let desktop: LaunchedDesktopApp | null = null;
-  try {
-    await writeWorkspaceFiles(workspace, [{ path: "Crossing.md", contents: "- [ ] Ferry\n" }]);
-    desktop = await launchDesktopApp({ workspace });
-    const { page } = desktop;
-    const button = (name: string) => page.getByRole("button", { name, exact: true });
-    const said = (text: string) =>
-      page.getByTestId("workspace-shell-notice").filter({ hasText: text });
-    const undo = () => page.keyboard.press("ControlOrMeta+z");
-    const canvas = page.locator("[data-current-canvas]");
-    await openWorkspaceFromFirstRun(page, workspace);
-    await button("Start with files").click();
-    await button("Crossing.md").click();
-    await button("Start with 1 file").click();
-    const first = (await canvas.getAttribute("aria-label"))!;
-    await button("Make a board").click();
-    const board = canvasWidget(page, "File board");
-    await expect(board).toContainText("Ferry");
-    // Its list goes on a second canvas and comes off again.
-    const second = await createCanvas(page);
-    await button("Add").click();
-    await button("Board").click();
-    await button("Add File board, table, File board").click();
-    await expect(board).toContainText("Ferry");
-    await widgetMenu(board, "Remove from canvas");
-    await expect(board).toHaveCount(0);
-    await button(first).click();
-    await expect(board).toContainText("Ferry");
-    await undo();
-    await expect(board).toHaveCount(0);
-    await expect(said("File board is archived.")).toBeVisible();
-    // Undo on the second canvas brings its widget back, and the list with it.
-    await button(second).click();
-    await undo();
-    await expect(board.getByRole("list", { name: "To do", exact: true })).toContainText("Ferry");
-    await expect(board.getByRole("button", { name: /^Restore/ })).toHaveCount(0);
-    // Change… reopens the choices on a canvas that has gone to sleep since.
-    await button(first).click();
-    await button("Make a board").click();
-    const notice = said("Board added");
-    await expect(notice).toBeVisible();
-    await createCanvas(page);
-    await createCanvas(page);
-    await notice.getByRole("button", { name: "Change…" }).click();
-    await expect(canvas).toHaveAccessibleName(first);
-    await expect(page.getByRole("dialog", { name: "Make a board" })).toContainText(
-      "1 card selected",
-    );
-    await expect(said("File board 2 is archived.")).toBeVisible();
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
@@ -384,7 +268,10 @@ test("rehearse a change to a paired board and return to the untouched list", asy
     await button("Crossing.md").click();
     await button("Start with 1 file").click();
     await button("Make a board").click();
-    await widgetMenu(canvasWidget(page, "File board"), "Show table beside board");
+    await button("Checklist items").click();
+    await page.getByRole("textbox", { name: "Board name" }).fill("Saturday");
+    await button("Create board").click();
+    await widgetMenu(canvasWidget(page, "Saturday"), "Show table beside board");
     const widgets = canvas.locator('[data-cv-kind="table"]');
     const board = widgets.filter({ has: page.getByRole("list", { name: "Doing", exact: true }) });
     const table = widgets.filter({ has: page.getByRole("grid") });
@@ -393,7 +280,7 @@ test("rehearse a change to a paired board and return to the untouched list", asy
     await page.getByRole("menuitem", { name: /Rehearse changes/ }).click();
     const review = page.getByRole("dialog", { name: "Rehearse changes" });
     await review.getByRole("textbox", { name: "Draft name" }).fill("Rain plan");
-    await review.getByRole("checkbox", { name: /File board/ }).check();
+    await review.getByRole("checkbox", { name: /Saturday/ }).check();
     await review.getByText("Preview all rows & fields").click();
     await expect(review.getByRole("cell").getByText("Crossing", { exact: true })).toBeVisible();
     await button("Create draft").click();

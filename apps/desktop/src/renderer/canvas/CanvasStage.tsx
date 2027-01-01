@@ -34,7 +34,6 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { LazyCanvasMakeBoard } from "./lazyModals";
 import { canPack, isPlacedFile, type PlacedFile } from "./storyFiles";
 import type { AppViewEvent, BrowserViewEvent } from "../../ipc/bridgeContract";
 import { hasBlockingModal } from "../modalFocus";
@@ -2200,10 +2199,9 @@ function CanvasStageInner(props: Props) {
                 type="button"
                 className="cv-btn cv-board-start"
                 data-quiet={hasList && !picked.size ? "" : undefined}
+                aria-haspopup="dialog"
                 aria-label="Make a board"
                 title={`Make a board from ${boardFiles.length} ${picked.size ? "selected " : ""}${boardFiles.length === 1 ? "file" : "files"} or their checklists`}
-                onPointerEnter={() => void LazyCanvasMakeBoard.preload()}
-                onFocus={() => void LazyCanvasMakeBoard.preload()}
                 onClick={() => chooseFiles("board")}
               >
                 <Columns3 size={16} />

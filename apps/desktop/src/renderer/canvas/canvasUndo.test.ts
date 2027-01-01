@@ -30,7 +30,6 @@ function setup(ids = ["a", "b"]) {
         failed: [],
       }),
     ),
-    settleLists: vi.fn((_c: string, _: Step, _to: string) => undefined),
     refuse: vi.fn(),
     show: vi.fn(),
   };
@@ -473,21 +472,4 @@ it("forgets every step, one waiting for a save too, and takes its notice away", 
   expect(back()).toBe(false);
   expect(forward()).toBe(false);
   expect(xs()).toEqual({ a: 50, b: 400 });
-});
-
-it("takes a board's list with it on Undo and brings it back on Redo", async () => {
-  const { desk, does, back, forward, elsewhere, layout } = setup();
-  const list = { datasetId: "list" } as Step["list"];
-  const step = does((l) => ({ ...l, cards: [...l.cards, card("board", 900)] }), { list });
-  const sides = () => desk.settleLists.mock.calls.map(([, , to]) => to);
-  back(step);
-  expect(layout().cards.map((c) => c.id)).toEqual(["a", "b"]);
-  forward();
-  await vi.waitFor(() => expect(layout().cards.map((c) => c.id)).toEqual(["a", "b", "board"]));
-  expect(sides()).toEqual(["before", "after"]);
-  // A board that stays on the canvas keeps its list.
-  elsewhere((l) => moveCards(l, new Map([["board", at(2000)]])));
-  back();
-  await vi.waitFor(() => expect(desk.refuse).toHaveBeenCalled());
-  expect(sides()).toEqual(["before", "after"]);
 });

@@ -6,13 +6,14 @@ import { bridge } from "../bridge";
 import { pageFileStem } from "../workbench/new-file-name";
 import { ipcErrorMessage } from "../ipcError";
 import { useListAccount } from "../listAccount";
+import { dialogPanel, Overlay } from "../Overlay";
 import { KindGlyph } from "../ui/KindGlyph";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { BoardPicture } from "./BoardPicture";
 import { isImage } from "./canvasImageCompareModel";
 import { fileDetails } from "./fileScope";
-import { ImportList, MakingBoard } from "./ImportList";
+import { ImportList } from "./ImportList";
 import {
   boardProblem,
   boardRows,
@@ -28,14 +29,7 @@ import type { CanvasContext } from "./types";
 import { verifyCanvasFiles } from "./verifyCanvasFiles";
 import "./makeBoard.css";
 
-type Props = {
-  ctx: CanvasContext;
-  files: readonly PlacedFile[];
-  // Opens the choices instead of making the board at once.
-  choose?: boolean;
-  change(): void;
-  close(): void;
-};
+type Props = { ctx: CanvasContext; files: readonly PlacedFile[]; close(): void };
 
 export function CanvasMakeBoard(props: Props) {
   const { phase } = useListAccount();
@@ -43,7 +37,16 @@ export function CanvasMakeBoard(props: Props) {
     if (phase === "closing") props.close();
   }, [phase, props.close]);
   return (
-    <AccountGate pending={<MakingBoard stop={props.close} />}>
+    <AccountGate
+      pending={
+        <Overlay
+          onClose={props.close}
+          panelProps={{ ...dialogPanel("Make a board"), className: "cv-panel" }}
+        >
+          Opening board preview…
+        </Overlay>
+      }
+    >
       <BoardPreview {...props} />
     </AccountGate>
   );
@@ -51,11 +54,8 @@ export function CanvasMakeBoard(props: Props) {
 
 type Mode = { kind: "files" | "columns" } | { kind: "checklists"; sources: readonly PlacedFile[] };
 
-const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
-
-function BoardPreview({ ctx, files, choose, change, close }: Props) {
-  // The best first guess: each note's tasks, and one card for a file without any.
-  const [mode, setMode] = useState<Mode>({ kind: "checklists", sources: files });
+function BoardPreview({ ctx, files, close }: Props) {
+  const [mode, setMode] = useState<Mode>({ kind: "files" });
   const piles = useMemo(() => fileColumns(files), [files]);
   const [labels, setLabels] = useState(() => piles.map((_, i) => "Column " + (i + 1)));
   const [stages, setStages] = useState(statuses);
@@ -89,14 +89,6 @@ function BoardPreview({ ctx, files, choose, change, close }: Props) {
   const groups = headings.map((): BoardItem[] => []);
   for (const item of items) groups[item.column]!.push(item);
   const pending = checklists && sources.length > 0 && !read.value;
-  const tasks = chosen.filter((item) => item.key !== item.file.id).length;
-  const whole = chosen.length - tasks;
-  const message =
-    "Board added with " +
-    [tasks && count(tasks, "copied task"), whole && count(whole, "file")]
-      .filter(Boolean)
-      .join(" and ") +
-    ".";
   const initialName =
     ctx.title === "Canvas"
       ? "File board"
@@ -117,10 +109,6 @@ function BoardPreview({ ctx, files, choose, change, close }: Props) {
       ]}
       problem={problem}
       pending={pending}
-      quick={!choose}
-      stuck={read.error !== null}
-      message={message}
-      change={change}
       validate={async (signal) => {
         const sources = [...new Set(chosen.map((item) => item.file))];
         await verifyCanvasFiles(ctx, sources, signal, "board");
