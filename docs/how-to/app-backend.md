@@ -9,11 +9,9 @@ You can start in the desktop app. For the command examples, keep dohc open and r
 Try a signup form for a club. You can make and use it on your computer without an account, an agent or any code.
 
 1. Open **Add to canvas**, choose **Table**, then **New table**. Name it `Club signups` and choose **Create**. Add a field for each extra question.
-2. Choose **Create form** from the table menu. Decide which fields to show. On a list with several fields, optional fields start unchecked. Try a name in the guest preview, then choose **Preview response**. These answers stay out of the list. Choose **Create form** when you’re ready.
+2. Choose **Create form** from the table menu. Pick the fields to show, then choose **Create form**.
 3. Review what the app can do. **Approve and open** lets you run it on this computer. Sharing takes a separate step.
 4. Submit a name, then return to the **Club signups** table on your canvas. The submission is a real record. Click a cell and start typing to replace its value. Double-click to edit the existing text. Use the record's menu to delete it.
-
-**Show guest only** hides setup so you can see the form on its own. Anyone at the keyboard can return to setup. Try attachments and related records in the approved app.
 
 Already have a list? Open its Data Collection and choose **Create form**.
 The table needs a create action that allows visitors without a sign-in. The form can submit only the fields you choose.
