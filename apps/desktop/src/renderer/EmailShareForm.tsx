@@ -12,6 +12,7 @@ import {
   MAX_CANVAS_SHARE_LISTS,
   SHARE_ACCESS_VALUES,
 } from "@dohc/security-contract/share-selector";
+import { useEscapeStep } from "./Overlay";
 import { isComposingKey } from "./ui/keys";
 import type {
   CreateRelaySharePayload,
@@ -313,23 +314,19 @@ export function EmailShareForm(props: {
     }
   }
 
-  return (
-    <div className="flex flex-col gap-3">
-      <div
-        ref={form}
-        className="flex flex-col gap-3"
-        // The dialog leaves Escape to what this marks.
-        data-edit-in-place={composing && phase !== "creating" ? "" : undefined}
-        onKeyDown={(event) => {
-          // The first Escape takes back the address, and the next closes Share.
-          if (event.key !== "Escape" || !composing || phase === "creating") return;
-          if (isComposingKey(event)) return;
-          event.preventDefault();
-          event.stopPropagation();
+  // The first Escape takes back the address, and the next closes Share.
+  useEscapeStep(
+    composing && phase !== "creating"
+      ? () => {
           clearAddress();
           field.current?.focus();
-        }}
-      >
+        }
+      : null,
+  );
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div ref={form} className="flex flex-col gap-3">
         <div className="flex flex-col gap-1">
           <div
             className={`flex h-10 items-center rounded-lg border bg-bg pr-1 focus-within:border-accent ${error?.address ? "border-danger" : "border-line"}`}

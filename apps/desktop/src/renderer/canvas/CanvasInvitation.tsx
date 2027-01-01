@@ -7,9 +7,9 @@ import { dirnameOf } from "../path";
 import { ShareSettingRow } from "../shareAccess";
 import type { CanvasListsRead } from "./CanvasShareLists";
 
-// The canvas's own files with a widget that a share still leaves out: one in
-// a list's folder, or one sharing rules hide. Local files cannot prove
-// delivery. The server also remembers former list folders.
+// The canvas's own files with a widget that a share still leaves out because
+// they sit in a list's folder. Local files cannot prove delivery. The server
+// also remembers former list folders.
 function keptOut(
   paths: readonly string[],
   lists: CanvasListsRead,

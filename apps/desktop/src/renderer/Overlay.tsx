@@ -26,6 +26,24 @@ const HELD_FIELD = "[data-unsaved]";
 // A transformed canvas card clips fixed descendants to its own bounds.
 export const PortalOverlays = createContext(false);
 
+type EscapeStep = { current: () => void };
+const EscapeSteps = createContext<EscapeStep[] | null>(null);
+
+// A level inside a dialog, such as a page or a question, that Escape leaves
+// before the dialog closes, wherever focus is. Null while there is none. The
+// newest level goes first.
+export function useEscapeStep(leave: (() => void) | null): void {
+  const steps = useContext(EscapeSteps);
+  const step = useRef(() => {});
+  if (leave) step.current = leave;
+  const active = leave !== null;
+  useLayoutEffect(() => {
+    if (!active || !steps) return;
+    steps.push(step);
+    return () => void steps.splice(steps.indexOf(step), 1);
+  }, [active, steps]);
+}
+
 // Marks every dialog's backdrop, for getElementsByClassName: the browser keeps
 // that list and searches the page again only after the page changes.
 export const MODAL_CLASS = "dohc-modal";
@@ -126,6 +144,7 @@ export function Overlay(props: {
   const onCloseRef = useRef(props.onClose);
   onCloseRef.current = props.onClose;
   const idRef = useRef(Symbol("overlay"));
+  const escapeSteps = useRef<EscapeStep[]>([]).current;
 
   useEffect(() => {
     const id = idRef.current;
@@ -165,7 +184,11 @@ export function Overlay(props: {
         )
           return;
         event.stopPropagation();
-        onCloseRef.current?.();
+        const step = escapeSteps.at(-1);
+        if (step) {
+          event.preventDefault();
+          step.current();
+        } else onCloseRef.current?.();
         return;
       }
       // macOS closes a dialog with ⌘W, as it closes a window. A dialog with no
@@ -195,7 +218,7 @@ export function Overlay(props: {
       scrim={props.scrim}
       onBackdropClick={pressTopBackdrop}
     >
-      {props.children}
+      <EscapeSteps.Provider value={escapeSteps}>{props.children}</EscapeSteps.Provider>
     </OverlayFrame>
   );
   return portal && typeof document !== "undefined" ? createPortal(frame, document.body) : frame;

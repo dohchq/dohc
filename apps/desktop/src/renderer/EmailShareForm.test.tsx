@@ -135,6 +135,9 @@ describe("EmailShareForm", () => {
     expect([resting.hidden, compose.hidden]).toEqual([true, false]);
     expect(screen.getByTestId("share-create").textContent).toBe("Share");
 
+    // Words take no focus, so a press on them leaves it on the dialog.
+    await user.click(compose);
+    expect(document.activeElement).not.toBe(field);
     await user.keyboard("{Escape}");
     expect(field.value).toBe("");
     expect(document.activeElement).toBe(field);

@@ -38,7 +38,6 @@ import { ObjectGlyph } from "./ui/KindGlyph";
 import { useCopy } from "./ui/CopyButton";
 import { PendingState } from "./ui/PendingState";
 import { NameLine } from "./ui/NameLine";
-import { isComposingKey } from "./ui/keys";
 import { FolderLabel } from "./ui/PathLine";
 import { basenameOf, dirnameOf } from "./path";
 import {
@@ -429,15 +428,6 @@ export function RelayShareDialog(props: {
     <div
       data-testid="share-dialog"
       data-scrolls={scrolls ? "" : undefined}
-      // On a link's page Escape goes back, from the title bar too. The dialog leaves it to this.
-      data-edit-in-place={linkPane.settings && !linkPane.settings.busy ? "" : undefined}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || !linkPane.settings || linkPane.settings.busy) return;
-        if (isComposingKey(event)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        linkPane.settings.back();
-      }}
       className={`dohc-elevated flex w-110 max-w-[calc(100vw-2rem)] flex-col rounded-xl border border-line bg-panel ${scrolls ? "" : "gap-3 p-5"} ${DIALOG_HEIGHT_CLASS}`}
     >
       <div

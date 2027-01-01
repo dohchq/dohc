@@ -50,7 +50,7 @@ function RelayShareDialog(
 }
 
 const PLAN: RelayShareTarget = { kind: "paths", paths: ["docs/plan.md"] };
-const PRINT_FAIR: RelayShareTarget = {
+const PRINT_FAIR: Extract<RelayShareTarget, { kind: "paths" }> = {
   kind: "paths",
   paths: ["canvas-11111111-2222-4333-8444-555555555555"],
   label: "Print fair",
@@ -1509,13 +1509,19 @@ describe("people and links on one surface", () => {
     expect(screen.getByTestId("share-link-page")).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Reset" }));
-    expect(screen.getByTestId("share-link-confirmation")).toBeTruthy();
+    // Words take no focus, so a press on them leaves it on the dialog.
+    await user.click(screen.getByTestId("share-link-confirmation"));
     await user.keyboard("{Escape}");
     expect(screen.queryByTestId("share-link-confirmation")).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Reset" }));
 
-    // The page opens with focus on Back, in the title bar above it.
-    screen.getByTestId("share-link-back").focus();
+    await openSeparateLink(user);
+    await user.click(screen.getByTestId("share-link-page"));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("share-link-draft")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("share-link-new-menu"));
+
+    await user.click(screen.getByRole("heading", { name: "Link" }));
     await user.keyboard("{Escape}");
     expect(screen.queryByTestId("share-link-page")).toBeNull();
     expect(document.activeElement).toBe(screen.getByTestId("share-link-settings-kept"));
@@ -1546,6 +1552,132 @@ describe("people and links on one surface", () => {
     await act(async () => made.reject(new Error("The server is offline.")));
     expect(screen.getByTestId("share-link-error").textContent).toContain("The server is offline.");
     expect(screen.getByTestId("share-link-back")).toHaveProperty("disabled", false);
+
+    // The link ended meanwhile, so its page closes and the sheet says it.
+    bridgeMock.listRelayShareLinks.mockResolvedValue({ links: [] });
+    bridgeMock.createRelayShareLink.mockRejectedValueOnce(new Error("The server is busy."));
+    await user.click(screen.getByTestId("share-link-draft-create"));
+    await waitFor(() => expect(screen.queryByTestId("share-link-page")).toBeNull());
+    expect(screen.getByTestId("share-link-error").textContent).toContain("The server is busy.");
+  });
+
+  it("steps out of a question about a person or a comment on Escape", async () => {
+    bridgeMock.listRelayShareLinks.mockResolvedValue({
+      links: [
+        readableLink("kept", {
+          dependents: [
+            {
+              grantId: "ana",
+              generation: 1,
+              createdAtMs: CREATED_MS,
+              recipientUserId: "user-ana",
+              recipientEmail: "ana@dohc.test",
+              access: "view",
+            },
+          ],
+        }),
+      ],
+    });
+    bridgeMock.listRelayShareDiscussion.mockResolvedValue(
+      discussionPage([linkComment("note", "Looks good", "Ben")]),
+    );
+    const user = userEvent.setup();
+    const closed = vi.fn();
+    render(
+      <Overlay onClose={closed}>
+        <RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={closed} />
+      </Overlay>,
+    );
+    const question = () => screen.queryByTestId("owner-comments-confirmation");
+    const ana = await screen.findByTestId("share-dependent-ana");
+    await choosePersonOption(user, ana, "Make independent");
+    await user.click(question()!);
+    await user.keyboard("{Escape}");
+    expect(question()).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("share-person-access-ana"));
+
+    await openOwnerComments(user, "kept");
+    const note = await screen.findByTestId("share-comment-note");
+    for (const name of ["Delete comment", "Block"]) {
+      const asks = within(note).getByRole("button", { name });
+      await user.click(asks);
+      await user.click(question()!);
+      await user.keyboard("{Escape}");
+      expect(question()).toBeNull();
+      expect(document.activeElement).toBe(asks);
+    }
+    expect(screen.getByTestId("share-link-page")).toBeTruthy();
+    expect(closed).not.toHaveBeenCalled();
+  });
+
+  it("starts each link's page without the last one's new link", async () => {
+    const links = [
+      readableLink("first", { url: LINK_URL_A }),
+      readableLink("second", { createdAtMs: CREATED_MS + 1 }),
+    ];
+    bridgeMock.listRelayShareLinks.mockResolvedValue({
+      links,
+      supportedLinkAccess: ["view", "comment", "edit"],
+    });
+    bridgeMock.retuneRelayShareLink.mockResolvedValue({ outcome: "widened", url: LINK_URL_B });
+    const user = userEvent.setup();
+    render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
+    const first = await openLinkPage(user, "first");
+    await openSeparateLink(user);
+    await chooseLinkAccess(user, screen.getByTestId("share-link-draft"), "Can edit");
+    await user.click(within(first).getByTestId("share-link-access-first"));
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Can comment", hidden: true }),
+    );
+    await user.click(
+      within(await screen.findByTestId("share-link-confirmation"))
+        .getAllByRole("button")
+        .at(-1)!,
+    );
+    await waitFor(() => expect(screen.queryByTestId("share-link-page")).toBeNull());
+
+    await openLinkPage(user, "second");
+    expect(screen.queryByTestId("share-link-draft")).toBeNull();
+    await openSeparateLink(user);
+    const draft = screen.getByTestId("share-link-draft");
+    expect(within(draft).getByRole("button", { name: "Link access: Can view" })).toBeTruthy();
+
+    // Until the list has the new link, its row says what it lets people do.
+    await chooseLinkAccess(user, draft, "Can edit");
+    bridgeMock.createRelayShareLink.mockResolvedValue(linkResult(LINK_URL));
+    bridgeMock.listRelayShareLinks.mockImplementation(() => new Promise(() => {}));
+    await user.click(screen.getByTestId("share-link-draft-create"));
+    expect((await screen.findByTestId("share-link-new")).textContent).toContain("Can edit");
+  });
+
+  it("makes no link when a notice opens someone's apps during its check", async () => {
+    const id = PRINT_FAIR.canvas!.id;
+    const paths: [string] = [`canvas-${id}`];
+    bridgeMock.listRelayShareLinks.mockResolvedValue({
+      links: [readableLink("kept", { selector: { paths, versionId: null } })],
+      supportedLinkAccess: ["view", "comment", "edit"],
+    });
+    const check = Promise.withResolvers<{ stops: never[] }>();
+    const sheet = (appsFor: string | null) => (
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths, canvas: { id, appsFor } }}
+        onClose={() => {}}
+      />
+    );
+    const user = userEvent.setup();
+    const { rerender } = render(sheet(null));
+    await openLinkPage(user, "kept");
+    await openSeparateLink(user);
+    await chooseLinkAccess(user, screen.getByTestId("share-link-draft"), "Can edit");
+    bridgeMock.automationShareImpact.mockReturnValue(check.promise);
+    await user.click(screen.getByTestId("share-link-draft-create"));
+    expect(screen.getByTestId("share-link-draft-create").textContent).toBe("Checking automations…");
+
+    rerender(sheet("ana"));
+    expect(screen.queryByTestId("share-link-page")).toBeNull();
+    await act(async () => check.resolve({ stops: [] }));
+    expect(bridgeMock.createRelayShareLink).not.toHaveBeenCalled();
   });
 
   it("offers the canvas's apps once to the person just invited", async ({ onTestFinished }) => {
