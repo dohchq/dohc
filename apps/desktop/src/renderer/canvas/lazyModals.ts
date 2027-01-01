@@ -20,12 +20,20 @@ export const LazyCanvasTablePaste = preloadableDialog(
   () => import("./CanvasTablePaste").then((mod) => mod.CanvasTablePaste),
   "Paste as table",
 );
+export const LazyCanvasMakeBoard = preloadableDialog(
+  () => import("./CanvasMakeBoard").then((mod) => mod.CanvasMakeBoard),
+  "Make a board",
+);
 export const LazyCanvasHistory = preloadableDialog(() =>
   import("./CanvasHistory").then((mod) => mod.CanvasHistory),
 );
 export const LazyCanvasPlay = preloadableDialog(
   () => import("./CanvasPlay").then((mod) => mod.CanvasPlay),
   "Play canvas",
+);
+export const LazyStoryExport = preloadableDialog(
+  () => import("./StoryExport").then((mod) => mod.StoryExport),
+  "Save playable copy",
 );
 export const LazyCanvasStory = preloadableDialog(
   () => import("./CanvasStory").then((mod) => mod.CanvasStory),

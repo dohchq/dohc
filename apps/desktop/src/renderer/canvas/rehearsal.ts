@@ -1,4 +1,4 @@
-import { workReferences, type Card } from "@dohc/workspace-contracts/canvas";
+import { isWorkCard, workReferences, type Card } from "@dohc/workspace-contracts/canvas";
 import { truncateName } from "@dohc/workspace-contracts/names";
 import { bridge } from "../bridge";
 import { sha256 } from "../sha256";
@@ -10,6 +10,7 @@ import { readRoundSources, type Round, type RoundItem, type RoundSource } from "
 import { placement, planRehearsalStorage } from "./rehearsalCheckpoint";
 import type { Rehearsal } from "./rehearsalLink";
 import {
+  draftView,
   planSheet,
   readSheet,
   SheetUnavailable,
@@ -46,7 +47,14 @@ export function sideKey({ ctx, layout, visibility, deletedFolders }: RoundSource
     ctx.directOpen,
     layout.id,
     layout.title,
-    layout.cards.map((card) => [card.id, card.reference, card.bounds, card.z, card.sticky]),
+    layout.cards.map((card) => [
+      card.id,
+      card.reference,
+      card.bounds,
+      card.z,
+      card.sticky,
+      isWorkCard(card) && card.view,
+    ]),
     visibility,
     [...deletedFolders],
   ]);
@@ -169,16 +177,24 @@ export async function rehearsalRound(
   await checkRehearsalRows(chosen, signal);
   signal.throwIfAborted();
   const start = planRehearsalStorage(workspaceId, layout.id, title, chosen);
-  const jobs = chosen.map(({ item, name, material, digest }) => ({
-    item,
-    digest,
-    note: material.kind === "note" ? material.note : undefined,
-    list:
+  const jobs = chosen.map(({ item, name, material, digest }) => {
+    const list =
       material.kind === "list"
         ? planSheet(workspaceId, names.get(item.key)!, material.sheet, lists.taken)
-        : undefined,
-    name,
-  }));
+        : undefined;
+    const cards = item.cards.map((card) => ({
+      card,
+      view: list && draftView(card.view, list.fields),
+    }));
+    return {
+      item,
+      digest,
+      name,
+      list,
+      cards,
+      note: material.kind === "note" ? material.note : undefined,
+    };
+  });
   return {
     title,
     async prepare(folder, checkpoint) {
@@ -221,7 +237,7 @@ export async function rehearsalRound(
           signal.throwIfAborted();
           if (references.has(fresh)) throw Error("Couldn’t confirm a separate copy.");
           references.add(fresh);
-          for (const card of job.item.cards) placed.set(card.id, placement(card, fresh));
+          for (const { card, view } of job.cards) placed.set(card.id, placement(card, fresh, view));
           const pair = { from: job.item.key, to: fresh, base: job.digest, rowCount: rows?.length };
           remember(
             layout.cards.flatMap((card) => placed.get(card.id) ?? []),

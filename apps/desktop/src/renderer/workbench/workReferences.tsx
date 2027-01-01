@@ -81,7 +81,7 @@ const UNAVAILABLE_FRESH_MS = 10_000;
 const BATCH = 64;
 
 export interface WorkReferenceHandlers {
-  open(target: WorkReferenceOpen, openIn?: OpenIn): boolean | void;
+  open(target: WorkReferenceOpen, openIn?: OpenIn, reference?: string): boolean | void;
   failed(error: unknown, retry: () => void): void;
   isCollectionFolder?: (folder: string) => boolean;
 }
@@ -151,7 +151,7 @@ export function createWorkReferenceLinks(
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    async open(reference, ...openIn) {
+    async open(reference, openIn) {
       if (disposed) return;
       const ticket = ++latestOpen;
       let answer: WorkReferenceView[];
@@ -159,13 +159,13 @@ export function createWorkReferenceLinks(
         answer = await read([reference]);
       } catch (error) {
         if (!disposed && ticket === latestOpen)
-          handlers.failed(error, () => void links.open(reference, ...openIn));
+          handlers.failed(error, () => void links.open(reference, openIn));
         return;
       }
       const target = answer.find((view) => view.reference === reference)?.open;
       if (!disposed && ticket === latestOpen && target) {
         // A record opens in its own widget. Don't redirect a nearby table to it too.
-        handlers.open(target, ...openIn);
+        handlers.open(target, openIn, reference);
       }
     },
     openTarget(target) {
@@ -191,6 +191,9 @@ export function useWorkReferenceLinks(
   workspaceId: string,
   handlers: WorkReferenceHandlers,
   versionEpoch = 0,
+  // An open list stays mounted across renames. Retire cached labels and
+  // in-flight lookups when its stable directory listing changes.
+  fileListing?: readonly unknown[],
 ): WorkReferenceLinks {
   const latest = useRef(handlers);
   latest.current = handlers;
@@ -206,7 +209,7 @@ export function useWorkReferenceLinks(
         undefined,
         String(versionEpoch),
       ),
-    [workspaceId, versionEpoch],
+    [workspaceId, versionEpoch, fileListing],
   );
   useEffect(() => () => links.dispose(), [links]);
   return links;
@@ -538,21 +541,24 @@ export function WorkRef(props: { reference: string; interactive: boolean; testId
   return <WorkRefChip {...props} />;
 }
 
-function WorkRefChip(props: { reference: string; interactive: boolean; testId?: string }) {
-  const links = useContext(WorkReferences);
-  const workspaceId = useShownWorkspaceId();
-  const view = useSyncExternalStore(links?.subscribe ?? noLinks, () =>
-    links?.view(props.reference),
-  );
-  useEffect(() => links?.want(props.reference), [links, props.reference]);
+export function useWorkReferenceView(links: WorkReferenceLinks | null, reference: string) {
+  const view = useSyncExternalStore(links?.subscribe ?? noLinks, () => links?.view(reference));
+  useEffect(() => links?.want(reference), [links, reference]);
   // A link not yet read, or read as unavailable, is read again while it
   // shows, counted from its last answer.
   const settled = view !== undefined && view.kind !== null;
   useEffect(() => {
     if (!links || settled) return;
-    const timer = setInterval(() => links.want(props.reference), UNAVAILABLE_FRESH_MS);
+    const timer = setInterval(() => links.want(reference), UNAVAILABLE_FRESH_MS);
     return () => clearInterval(timer);
-  }, [links, props.reference, settled, view]);
+  }, [links, reference, settled, view]);
+  return view;
+}
+
+function WorkRefChip(props: { reference: string; interactive: boolean; testId?: string }) {
+  const links = useContext(WorkReferences);
+  const workspaceId = useShownWorkspaceId();
+  const view = useWorkReferenceView(links, props.reference);
   const testId = props.testId ? `${props.testId}-work-link` : undefined;
   const onOpen =
     props.interactive && links

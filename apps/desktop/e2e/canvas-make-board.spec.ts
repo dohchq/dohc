@@ -1,0 +1,247 @@
+import { expect, test } from "@playwright/test";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { createRecord } from "./helpers/dataCollection";
+import { fileSetTrip } from "./fixtures/fileSetTrip";
+import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
+import {
+  cameraStill,
+  canvasWidget,
+  cleanupDesktopWorkspace,
+  createCanvas,
+  createCanvasList,
+  createTempWorkspace,
+  openWorkspaceFromFirstRun,
+  widgetMenu,
+  writeWorkspaceFiles,
+} from "./helpers/workspace";
+
+test("bring a weekend trip into a board and keep its original files", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    const files = [
+      {
+        path: "Ferry.md",
+        contents: "# Before we sail\n\n- [x] Book the ferry\n- [ ] Collect keys\n",
+      },
+      { path: "Picnic.md", contents: "# Lunch\n\n- [ ] Pick up picnic boxes\n- [ ] Pack fruit\n" },
+      { path: "Beach.svg", contents: fileSetTrip[1]!.contents },
+    ];
+    await writeWorkspaceFiles(workspace, files);
+    desktop = await launchDesktopApp({ workspace });
+    let { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await openWorkspaceFromFirstRun(page, workspace);
+    await button("Start with files").click();
+    for (const file of files) await button(file.path).click();
+    await button("Start with 3 files").click();
+    const canvas = page.locator("[data-current-canvas]");
+    await expect(canvas.locator('[data-cv-kind="file"]')).toHaveCount(3);
+    await expect(canvas.getByText("Book the ferry", { exact: true }).first()).toBeVisible();
+    await cameraStill(page);
+    await page.screenshot({ path: test.info().outputPath("start.png"), scale: "css" });
+    await button("Make a board").click();
+    const review = page.getByRole("dialog", { name: "Make a board" });
+    await expect(review.getByText("3 cards selected")).toBeVisible();
+    const checklists = review.getByRole("button", { name: "Checklist items" });
+    const byFile = review.getByRole("button", { name: "Files", exact: true });
+    const include = (name: string) => review.getByRole("checkbox", { name: "Include " + name });
+    await include("Picnic").uncheck();
+    await checklists.click();
+    await expect(review.getByText("3 cards selected")).toBeVisible();
+    await expect(include("Pack fruit")).toHaveCount(0);
+    await include("Collect keys").uncheck();
+    await byFile.click();
+    await expect(include("Picnic")).not.toBeChecked();
+    await include("Picnic").check();
+    await checklists.click();
+    await expect(include("Collect keys")).not.toBeChecked();
+    await include("Collect keys").check();
+    await expect(review.getByText("5 cards selected")).toBeVisible();
+    await review.getByRole("textbox", { name: "Board name" }).fill("Saturday");
+    await review.screenshot({ path: test.info().outputPath("preview.png"), scale: "css" });
+    await button("Create board").click();
+    await expect(review).toBeHidden();
+    const lists = canvas.locator('[data-cv-kind="table"]');
+    const board = lists.filter({ has: page.getByRole("list", { name: "Doing", exact: true }) });
+    await expect(board.getByText("Collect keys", { exact: true })).toBeVisible();
+    await expect(board.getByRole("link", { name: "Open original Ferry" })).toHaveCount(2);
+    await expect(board.getByRole("list", { name: "Done", exact: true })).toContainText(
+      "Book the ferry",
+    );
+    await cameraStill(page);
+    await page.screenshot({ path: test.info().outputPath("board.png"), scale: "css" });
+    await widgetMenu(board, "Show table beside board");
+    const table = lists.filter({ has: page.getByRole("grid") });
+    const keysRow = table.getByRole("row").filter({ hasText: "Collect keys" });
+    await expect(keysRow).toContainText("To do");
+    await cameraStill(page);
+    const keys = board.getByText("Collect keys", { exact: true });
+    const doing = board.locator('section[aria-label="Doing"]');
+    await keys.hover();
+    const target = (await doing.boundingBox())!;
+    await page.mouse.down();
+    await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 16 });
+    await expect(board.locator('section[aria-label="No Status"]')).toBeAttached();
+    expect((await doing.boundingBox())!.x).toBeCloseTo(target.x, 0);
+    await page.screenshot({ path: test.info().outputPath("drag.png"), scale: "css" });
+    await page.mouse.up();
+    await expect(doing).toContainText("Collect keys");
+    await expect(keysRow).toContainText("Doing");
+    await expect(page.locator("[data-drag-overlay]")).toBeHidden();
+    await page.screenshot({ path: test.info().outputPath("paired.png"), scale: "css" });
+    await board.getByRole("button", { name: "Undo last edit" }).click();
+    await expect(keysRow).toContainText("To do");
+    await expect(board.getByRole("list", { name: "To do", exact: true })).toContainText(
+      "Collect keys",
+    );
+    for (const file of files)
+      expect(await readFile(join(workspace.rootPath, file.path), "utf8")).toEqual(file.contents);
+    await page.evaluate(async () => {
+      const api = window.dohcDesktop!;
+      const { workspaceId } = (await api.getWorkspaceRegistry()).workspaces[0]!;
+      await api.moveWorkspacePath({ workspaceId, fromPath: "Ferry.md", toPath: "Crossing.md" });
+    });
+    await expect(canvasWidget(page, "Crossing")).toBeVisible();
+    await expect(board.getByRole("link", { name: "Open original Crossing" })).toHaveCount(2);
+    await writeWorkspaceFiles(workspace, [{ path: "Ferry.md", contents: "A different booking." }]);
+    await expect(table.getByRole("link", { name: "Open original Crossing" })).toHaveCount(2);
+    await expect(page.locator(".cv-saving")).toBeEmpty();
+    await desktop.close();
+    desktop = null;
+    desktop = await launchDesktopApp({ workspace });
+    page = desktop.page;
+    await expect(canvasWidget(page, "Saturday")).toHaveCount(2);
+    await createCanvas(page);
+    await button("Add").click();
+    const picker = page.getByRole("dialog", { name: "Add to canvas" });
+    await picker.getByRole("button", { name: "Board", exact: true }).click();
+    await picker
+      .getByRole("button", { name: "Add Saturday, table, Saturday", exact: true })
+      .click();
+    const reused = canvasWidget(page, "Saturday");
+    const original = reused.getByRole("link", { name: "Open original Crossing" }).first();
+    await original.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect(original).toBeFocused();
+    await expect(original).toHaveCSS("outline-style", "solid");
+    await page.keyboard.press("Enter");
+    await expect(canvasWidget(page, "Crossing")).toContainText("Book the ferry");
+    await expect(canvasWidget(page, "Ferry")).toHaveCount(0);
+    await cameraStill(page);
+    await page.screenshot({ path: test.info().outputPath("reused.png"), scale: "css" });
+    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("drop files on an empty canvas and make a board from just two piles", async () => {
+  test.setTimeout(90_000);
+  const workspace = await createTempWorkspace();
+  const desktop = await launchDesktopApp({ workspace });
+  try {
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("Create folder and canvas").click();
+    const canvas = page.locator("[data-current-canvas]");
+    await expect(canvas.getByText("Start typing", { exact: false })).toBeVisible();
+    await expect(button("Make a board")).toHaveCount(0);
+    const session = await page.context().newCDPSession(page);
+    for (const [i, name] of ["Harbour", "Station", "Notes"].entries()) {
+      const file = join(workspace.baseDir, name + ".md");
+      await writeFile(file, "The " + name + " stop.");
+      for (const type of ["dragEnter", "dragOver", "drop"] as const)
+        await session.send("Input.dispatchDragEvent", {
+          type,
+          x: 180 + 430 * i,
+          y: 270,
+          data: { items: [], files: [file], dragOperationsMask: 1 },
+        });
+      await expect(canvasWidget(page, name)).toContainText("The " + name + " stop.");
+      await cameraStill(page);
+    }
+    await session.detach();
+    for (const name of ["Harbour", "Station"]) {
+      await canvasWidget(page, name).locator(".cv-heading").hover();
+      await button("Select " + name).click();
+    }
+    await page.screenshot({ path: test.info().outputPath("piles.png"), scale: "css" });
+    await button("Make a board").click();
+    const review = page.getByRole("dialog", { name: "Make a board" });
+    await expect(review.getByText("2 cards selected")).toBeVisible();
+    await expect(review.getByRole("checkbox", { name: "Include Notes" })).toHaveCount(0);
+    await button("Canvas columns").click();
+    await review.getByRole("textbox", { name: "Column 1 name" }).fill("Visit");
+    await review.getByRole("textbox", { name: "Column 2 name" }).fill("Seen");
+    await review.getByRole("textbox", { name: "Board name" }).fill("Location scout");
+    await button("Create board").click();
+    const board = canvasWidget(page, "Location scout");
+    await expect(board.getByRole("list", { name: "Visit" })).toContainText("Harbour");
+    await expect(board.getByRole("list", { name: "Seen" })).toContainText("Station");
+    await expect(board.getByText("Notes")).toHaveCount(0);
+    const notice = page.getByTestId("workspace-shell-notice").filter({ hasText: "Board added" });
+    await notice.getByRole("button", { name: "Undo" }).click();
+    await expect(board).toHaveCount(0);
+    await expect(canvas.locator('[data-cv-kind="file"]')).toHaveCount(3);
+    await button("Add").click();
+    await button("Board").click();
+    await button("Add Location scout, table, Location scout").click();
+    await expect(board.getByRole("list", { name: "Visit" })).toContainText("Harbour");
+    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("rehearse a change to a paired board and return to the untouched list", async () => {
+  test.setTimeout(90_000);
+  const workspace = await createTempWorkspace();
+  const desktop = await launchDesktopApp({ workspace });
+  try {
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const canvas = page.locator("[data-current-canvas]");
+    await openWorkspaceFromFirstRun(page, workspace);
+    await createCanvas(page);
+    const first = await createCanvasList(page, "Saturday", "Board");
+    await widgetMenu(first, "Show table beside board");
+    const widgets = canvas.locator('[data-cv-kind="table"]');
+    const board = widgets.filter({ has: page.getByRole("list", { name: "Doing", exact: true }) });
+    const table = widgets.filter({ has: page.getByRole("grid") });
+    await createRecord(table, "Ferry");
+    await page.keyboard.press("Escape");
+    await expect(board.getByText("Ferry", { exact: true })).toBeVisible();
+    await button("Canvas").click({ button: "right" });
+    await page.getByRole("menuitem", { name: /Rehearse changes/ }).click();
+    const review = page.getByRole("dialog", { name: "Rehearse changes" });
+    await review.getByRole("textbox", { name: "Draft name" }).fill("Rain plan");
+    await review.getByRole("checkbox", { name: /Saturday/ }).check();
+    await button("Create draft").click();
+    await expect(canvas).toHaveAccessibleName("Rain plan");
+    await expect(widgets).toHaveCount(2);
+    await cameraStill(page);
+    await page.screenshot({ path: test.info().outputPath("rehearsal.png"), scale: "css" });
+    await expect(board.getByText("Ferry", { exact: true })).toBeVisible();
+    await createRecord(table, "Bus");
+    await page.keyboard.press("Escape");
+    await expect(board.getByText("Bus", { exact: true })).toBeVisible();
+    await page
+      .getByRole("group", { name: "Rehearsal" })
+      .getByRole("button", { name: "Compare" })
+      .click();
+    const compare = page.getByRole("dialog", { name: "Compare rehearsal" });
+    await expect(compare).toContainText("Bus");
+    await button("Go to original").click();
+    await expect(canvas).toHaveAccessibleName("Canvas");
+    await expect(table.getByText("Ferry", { exact: true })).toBeVisible();
+    await expect(board.getByText("Ferry", { exact: true })).toBeVisible();
+    await expect(canvas.getByText("Bus", { exact: true })).toHaveCount(0);
+    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});

@@ -10,7 +10,7 @@ Use these names on the desktop canvas. The [workspace terms](#workspace-and-serv
 | **Canvas** | A named arrangement of widgets with its own Room and optional Sketch. Switch canvases along the bottom. |
 | **Draw on canvas** | Sketch across widgets on the desktop with Excalidraw’s drawing tools. An arrow attached to a widget follows that placement. The first mark creates an Excalidraw file in the canvas folder. |
 | **Play canvas** | Visit widgets in reading order or follow arrows between them. The reader can choose a path where arrows branch. |
-| **Save playable copy** | In Play on a private local canvas, save selected notes, still pictures and connecting arrows as one HTML file. The reader can open it offline and write a Markdown reply. |
+| **Save playable copy** | Select notes and still pictures on a private local canvas, or choose them in Play. Save the files and connecting arrows as one HTML file. The reader can open it offline and write a Markdown reply. |
 | **Time lens** | Look through earlier saves of a page on the canvas. Recover a passage as a new note and leave the original alone. |
 | **Compare** | Select two pictures to inspect them together, or two notes to choose passages for a new note. Each original stays intact. |
 | **Pull apart** | Rearrange the blocks of one note as slips of paper. Gather applies the changes to that note in one edit. |
@@ -21,10 +21,12 @@ Use these names on the desktop canvas. The [workspace terms](#workspace-and-serv
 | **Library** | Open **+** to browse widgets and work you can reuse. Adding an existing item keeps it linked to the original. Importing a file from a device copies it into the canvas folder. |
 | **Room** | Group chat for a canvas. Open it through **+**. Posts go to the Room by default. In an unshared Room you can ask a local agent on one message. Reopening it brings back the same conversation and draft. The underlying chat uses a Group. |
 | **List** | A named set of records, such as Requests. Show the person's list name. Keep Collection setup out of the canvas. |
+| **Make a board** | Start a Library list from files on a private local canvas in Main. Each card links to its original file. You can copy checklist items once or use gaps between groups of files to make columns. |
 | **Add to canvas** | Put one record from a list on a canvas you own. It stays linked to that record. Removing the widget leaves the record in the list. Record widgets stay out of canvas invitations. |
 | **New private canvas** | Shift-click widget titles to start a canvas with the selected work and a fresh Room. Edits to linked work show up in both places. Access stays the same. |
 | **Next round** | Start a private local canvas with the same widget positions and an empty Room. Choose which notes start fresh, which tasks to repeat and which sources stay linked. |
-| **Table / Board / Calendar** | Views of the same records. Choose **… → View as** on the widget. Board needs a grouping field and Calendar needs a date field. |
+| **Table / Board / Calendar** | Views of the same records. Use **…** to change the view or show another view beside it. Each widget keeps its own settings. Board needs a grouping field and Calendar needs a date field. |
+| **Rehearse changes** | Make a separate draft canvas from selected notes and local lists. Views of the same list use one copy in the draft. Compare the two canvases without merging edits. |
 | **Share a canvas** | Give a named person a canvas at View, Comment or Edit. They get its files, the lists the owner includes, and its Room with its history. A canvas shared by link gives its files only. Placing a widget shares nothing. |
 | **Settle / Reopen** | Put a canvas away or bring it back with its layout and Room. Settling leaves saved work and permissions intact. |
 

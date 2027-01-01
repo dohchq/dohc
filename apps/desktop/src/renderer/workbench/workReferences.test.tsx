@@ -148,7 +148,7 @@ describe("a work link in a chat message", () => {
     );
 
     await act(async () => chip.click());
-    expect(open).toHaveBeenCalledWith(recordView.open);
+    expect(open).toHaveBeenCalledWith(recordView.open, undefined, recordView.reference);
     expect(
       consumeTransactionalRecordFocus({
         workspaceId: "ws",

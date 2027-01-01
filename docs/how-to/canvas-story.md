@@ -10,6 +10,21 @@ This places the originals on the canvas. If you change a sentence, the next pers
 
 Starting with an empty canvas instead? Type your first sentence straight onto the paper. Or choose **Try a story** and slide between two shifts at a noodle shop. You can close the preview without adding anything. **Add 5 files** makes a fresh folder with two pictures and three editable notes. You can also [get the originals](../../examples/after-dark/README.md).
 
+## Turn your files into a board
+
+Drop a trip checklist, a packing note and a photo onto the canvas. Choose **Make a board** to preview one card per file. To start with fewer files, click the circles beside their titles or **Shift**-click each title first.
+
+- **Checklist items** copies the words of each task once. Finished tasks start in **Done**. A file without tasks gets one card.
+- **Canvas columns** appears when there’s a gap between groups of files from left to right. Name the columns and check the order of the cards.
+
+Uncheck anything you want to leave out, name the board and choose **Create board**. Each card links to the original file. Moving a card leaves the note’s checkboxes alone. **Undo** removes the board from the canvas. The list stays in **+** in the Library.
+
+Choose **… → Show table beside board**. Move a card to **Doing** and watch the same row change in the table. You can filter one view without changing the other.
+
+To try a rain plan, right-click the canvas tab and choose **Rehearse changes…**. Check the list and choose **Create draft**. Both views now use one separate copy, including rows hidden by filters. Links can still open the original files. Try a different route, then choose **Compare** and **Go to original**. Your draft stays on its own tab.
+
+An approved app that uses one list by field name can also show **matching lists**. Choose a match and **Copy and review access**. Check the list and operations before you allow the copy to open. The original app keeps its original list.
+
 ## Make a picture together
 
 Open **… → Compare with…** on a picture and choose the other one. You can also hold **Shift** and click the title of each picture, then choose **Compare**. With the keyboard, focus each title and press **Shift+Enter**.
@@ -81,7 +96,9 @@ The back arrow beside the map leaves the path and returns to normal Play.
 
 ## Get an answer from someone without dohc
 
-On a private local canvas in Main, put a question next to two pictures. Choose **Play canvas → Save playable copy**. Give the copy a title and select just the three files. Choose **Review copy** and check everything you are about to send, including the arrow labels and full text of the notes. A note’s links and comments travel as part of the text. The file leaves out the properties at the top of each note. Pictures become still images.
+On a private local canvas in Main, put a question next to two pictures. Select all three by their title circles and choose **Save playable copy**. Or choose **Play canvas → Save playable copy** and select the three files there.
+
+Give the copy a title. Choose **Review copy** and check everything you are about to send, including the arrow labels and full text of the notes. A note’s links and comments travel as part of the text. The file leaves out the properties at the top of each note. Pictures become still images.
 
 To tell a different story with the same files, choose **Arrange and trim** before review. Drag across cards or click them in reading order, then choose **Gather**. Slide the sun to choose the last stop. Start with a note followed by two pictures to try the reader’s sliding comparison. The copy follows your order and leaves out the arrows. The canvas stays as it was.
 

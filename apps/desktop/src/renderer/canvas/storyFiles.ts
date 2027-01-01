@@ -8,20 +8,32 @@ import {
 import type { TakeNote } from "./canvasTakesModel";
 import type { Placement } from "./types";
 
-export type StoryFile = TakeNote & { reference: string };
+export type PlacedFile = TakeNote & { reference: string };
 
-// Play can pass through a browser, list or app. A copy takes only the
-// selected ordinary notes and still pictures, in the same reading order.
-export function canPack(p: Placement): p is StoryFile {
+export function isPlacedFile(p: Placement): p is PlacedFile {
   if (!p.reference || p.source?.kind !== "file" || p.privateThread || p.decision) return false;
-  const { path } = p.source;
+  return ordinaryFile(p.source.path);
+}
+
+export function ordinaryFile(path: string) {
   return (
     isSafeRelativePath(path) &&
     !isSharedWithMePath(path) &&
     !isReservedPath(path) &&
     !path.split("/").some((segment) => segment.startsWith(".")) &&
-    classifyEngineFilePath(path).kind === "tracked" &&
-    (fileKindForPath(path).displayKind === "markdown" ||
-      /\.(?:png|jpe?g|svg|webp|avif|gif|bmp)$/i.test(path))
+    classifyEngineFilePath(path).kind === "tracked"
+  );
+}
+
+export type StoryFile = PlacedFile;
+
+// Play can pass through a browser, list or app. A copy takes only the
+// selected ordinary notes and still pictures, in the same reading order.
+export function canPack(p: Placement): p is StoryFile {
+  if (!isPlacedFile(p)) return false;
+  const { path } = p.source;
+  return (
+    fileKindForPath(path).displayKind === "markdown" ||
+    /\.(?:png|jpe?g|svg|webp|avif|gif|bmp)$/i.test(path)
   );
 }

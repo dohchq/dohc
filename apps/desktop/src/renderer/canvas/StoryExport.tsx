@@ -26,6 +26,7 @@ type Props = {
   ctx: CanvasContext;
   stops: readonly Placement[];
   edges: readonly PlayEdge[];
+  fromSelection?: boolean;
   close(): void;
 };
 
@@ -61,8 +62,15 @@ const steps = {
 };
 type Step = keyof typeof steps;
 
-function Choose({ ctx, stops, files, edges, close }: Props & { files: StoryFile[] }) {
-  const [chosen, setChosen] = useState<Set<string>>(new Set());
+function Choose({
+  ctx,
+  stops,
+  files,
+  edges,
+  fromSelection,
+  close,
+}: Props & { files: StoryFile[] }) {
+  const [chosen, setChosen] = useState(() => new Set(fromSelection ? files.map((f) => f.id) : []));
   const [step, setStep] = useState<Step>("files");
   const [busy, setBusy] = useState(false);
   const [title, setTitle] = useState(ctx.title);

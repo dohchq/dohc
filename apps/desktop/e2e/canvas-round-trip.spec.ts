@@ -105,12 +105,22 @@ test("@canvas-round-trip compare an offline reader’s reply", async ({ page: re
     const copy = page.getByRole("dialog", { name: "Save playable copy", exact: true });
     await expect(copy.getByRole("checkbox", { name: "Outtakes" })).toBeEnabled();
     await expect(copy.getByRole("checkbox", { checked: true })).toHaveCount(0);
-    for (const name of ["Postcard", "Dawn", "Dusk"]) {
-      await copy.getByRole("checkbox", { name }).check();
+    await copy.getByRole("button", { name: "Cancel" }).click();
+    await button("Exit Play").click();
+    await button("Fit to canvas").click();
+    await cameraStill(page);
+    for (const name of ["Postcard", "Dawn.png", "Dusk.png"]) {
+      await canvasWidget(page, name).locator(".cv-heading").hover();
+      await button("Select " + name).click();
     }
+    await page.screenshot({ path: test.info().outputPath("selection.png"), scale: "css" });
+    await button("Save playable copy").click();
+    await expect(copy.getByRole("checkbox", { checked: true })).toHaveCount(3);
+    await expect(copy.getByRole("checkbox", { name: "Outtakes" })).toHaveCount(0);
     await copy.getByRole("button", { name: "Review copy" }).click();
     await copy.getByRole("button", { name: "Save HTML file" }).click();
     await expect(copy).toBeHidden();
+    await expect(canvas.locator("[data-cv-selected]")).toHaveCount(0);
     const html = await readFile(copyPath, "utf8");
     for (const omitted of [
       "Outtakes",
@@ -162,7 +172,6 @@ test("@canvas-round-trip compare an offline reader’s reply", async ({ page: re
     expect(requests).toEqual([]);
     expect(errors).toEqual([]);
 
-    await page.keyboard.press("Escape");
     await button("Add").click();
     const picker = page.getByRole("dialog", { name: "Add to canvas" });
     await picker.getByRole("button", { name: "Import files" }).click();

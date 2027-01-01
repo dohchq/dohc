@@ -3,8 +3,12 @@ import type { Round } from "./nextRound";
 import type { Piece } from "./rehearsal";
 import { rehearsalKey, type Rehearsal } from "./rehearsalLink";
 
-export function placement({ bounds, z, sticky }: WorkCard, reference: string): Card {
-  return { id: crypto.randomUUID(), reference, bounds, z, sticky };
+export function placement(
+  { bounds, z, sticky }: WorkCard,
+  reference: string,
+  view?: WorkCard["view"],
+): Card {
+  return { id: crypto.randomUUID(), reference, bounds, z, sticky, ...(view && { view }) };
 }
 
 function storageError(units: number, cause: unknown) {
@@ -43,7 +47,8 @@ export function planRehearsalStorage(
   // and work references have fixed widths. Never persist placeholder cards.
   const plan = newCanvas(title);
   const pairs = chosen.map(({ item, digest, material }) => {
-    for (const card of item.cards) plan.cards.push(placement(card, item.key));
+    // Remapped field UUIDs occupy exactly as much room as the originals.
+    for (const card of item.cards) plan.cards.push(placement(card, item.key, card.view));
     const rowCount = material.kind === "list" ? material.sheet.rows.length : undefined;
     return { from: item.key, to: item.key, base: digest, rowCount };
   });

@@ -271,13 +271,13 @@ export function CanvasRehearsal(props: Props) {
         )}
       </div>
       <small>
-        Copies live in this home. The new Room starts empty. Links in notes may break or open
-        originals.
+        Copies live in this home. The new Room starts empty. Links in notes and lists may open
+        originals or become unavailable.
         {names.size > 0 && (
           <>
             {" "}
-            Checking a list copies every saved row, including filtered rows. The new table keeps the
-            same field restrictions. Record pins, apps and sharing stay behind.
+            Checking a list copies every saved row, including filtered rows. Views keep their
+            settings and the same field restrictions. Record pins, apps and sharing stay behind.
           </>
         )}
       </small>

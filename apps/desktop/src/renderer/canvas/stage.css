@@ -169,6 +169,20 @@
   }
 }
 
+.cv-head > button.cv-list-matches {
+  display:flex;gap:5px;width:auto;padding:0 7px;
+  color:var(--cv-accent);background:color-mix(in srgb,var(--cv-accent) 7%,transparent);
+  font-size:12px;font-weight:540;white-space:nowrap;
+}
+.cv-head:has(.cv-list-matches) .cv-settings {order:1}
+.cv-head > .cv-pick-file {
+  opacity:0;pointer-events:none;color:var(--cv-muted);
+  &:focus-visible, &:is([aria-pressed=true]), .cv-card:hover &, .cv-stage:has([data-cv-selected]) & {
+    opacity:1; pointer-events:auto;
+  }
+  &[aria-pressed=true] {color:var(--cv-accent)}
+}
+
 .cv-grip {
   align-self: stretch;
   flex: 1;
@@ -393,7 +407,8 @@
     gap: 4px;
     max-width: min(626px, 100% - 24px);
     & > .cv-btn {flex: 1 1 auto; min-width: 0}
-    & .cv-arrange {display: flex; align-items: center}
+    &[data-copy] {max-width: min(755px, 100% - 24px)}
+    & .cv-arrange {display: flex; align-items: center; flex-wrap:wrap}
     & .cv-arrange .cv-btn {gap: 5px; white-space: nowrap; min-height: 36px}
     & .cv-ask-room {
       background: color-mix(in srgb, var(--cv-accent) 9%, transparent);
@@ -660,7 +675,7 @@
     scrollbar-width: thin;
   }
   & section:has(> [role="list"]) {
-    flex: 1 0 160px;
+    flex: 1 0 var(--board-drag-width, 160px);
     max-width: 272px;
     border-radius: 14px;
   }

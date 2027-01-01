@@ -216,7 +216,7 @@ import {
 import { CanvasZoom } from "./CanvasZoom";
 import { CanvasUpdates } from "./CanvasUpdates";
 import { isPlayable, type PlayEdge } from "./canvasPlayModel";
-import { canPack } from "./storyFiles";
+import { canPack, type PlacedFile } from "./storyFiles";
 import { ownedPage } from "./timeLens";
 import { canCompareImages } from "./canvasImageCompareModel";
 import { isWallPicture, replacePicture } from "./pictureWall";
@@ -231,6 +231,8 @@ import {
   LazyCanvasRehearsal,
   LazyRehearsalReview,
   LazyCanvasTablePaste,
+  LazyCanvasMakeBoard,
+  LazyStoryExport,
   LazyCanvasAgents,
   LazyCanvasData,
   LazyCanvasHistory,
@@ -3131,7 +3133,7 @@ function Desk({
     const open = async (
       input: Source | Source[],
       at?: Point,
-      intent?: "reference" | "edit" | "background" | "openApp",
+      intent?: Parameters<CanvasContext["open"]>[2],
       hold?: TypeAheadHold,
       heading?: HeadingTarget,
       scrollTarget?: ScrollTarget,
@@ -3146,7 +3148,7 @@ function Desk({
     const place = async (
       input: Source | Source[],
       at: Point | undefined,
-      intent: "reference" | "edit" | "background" | "openApp" | undefined,
+      intent: Parameters<CanvasContext["open"]>[2],
       hold: TypeAheadHold | undefined,
       heading?: HeadingTarget,
       scrollTarget?: ScrollTarget,
@@ -3154,6 +3156,11 @@ function Desk({
       const fullUrls: string[] = [];
       const visit = intent === "openApp" ? ++openRequest.current : undefined;
       const departuresBefore = departures.current;
+      const alongside =
+        typeof intent === "object" && "beside" in intent ? intent.beside : undefined;
+      const original =
+        typeof intent === "object" && "original" in intent ? intent.original : undefined;
+      const paired = intent === "newBoard" || !!alongside;
       if (visit !== undefined) setOpeningApp(undefined);
       const pending = (Array.isArray(input) ? input : [input]).flatMap((source): Source[] => {
         if (source.kind !== "browser") return [source];
@@ -3166,7 +3173,9 @@ function Desk({
       });
       // A finished list whose canvas is gone, or being deleted, is still in the Library.
       const unplaced = () => {
-        const list = intent === "background" && pending.find(({ kind }) => kind === "table");
+        const list =
+          (intent === "background" || intent === "newBoard") &&
+          pending.find(({ kind }) => kind === "table");
         if (list && appEdits.live.current)
           notice(`${sourceName(list)} is ready. Add it to a canvas from the Library.`);
       };
@@ -3187,6 +3196,9 @@ function Desk({
         const results = await Promise.allSettled(
           batch.map(async (source) => {
             const reference = await referenceFor(workspaceId, source);
+            // Even a fresh link lookup can race a new file taking its old path.
+            if (original && original !== reference)
+              throw Error("This file moved. Open the link again to find the original.");
             await keepSource(reference, source);
             return reference;
           }),
@@ -3236,9 +3248,24 @@ function Desk({
         intent !== "background" &&
         (visit === undefined || visit === openRequest.current) &&
         !(slow && departures.current !== departuresBefore);
-      const { changed: placedAll, step } = change(canvas, (now) => {
+      if (
+        (paired || original) &&
+        (!inFront ||
+          selected.current !== canvas ||
+          sourcesIn.current !== openId ||
+          lastVersionEpochRef.current !== runtime.versionEpoch)
+      )
+        return unplaced();
+      const prior = paired ? { view: position.current } : {};
+      const placeHere = (now: Layout) => {
         reached = true;
-        const match = intent === "reference" ? intent : "view";
+        const match = intent === "reference" || original ? "reference" : "view";
+        const anchor = alongside
+          ? now.cards.find(
+              (card) => card.id === alongside && card.reference === items[0]?.reference,
+            )
+          : undefined;
+        if (alongside && !anchor) return now;
         // A single new card gets its own free space below. Don't shrink it to fit a stack.
         const single = selected.current === canvas && inFront && items.length === 1;
         const placed = placeCards(
@@ -3286,6 +3313,19 @@ function Desk({
           );
           setExpanded(null);
           const existing = placed.layout === now;
+          if (anchor) {
+            if (existing) {
+              stage.current?.frameWith(focus.bounds, [anchor]);
+              return now;
+            }
+            const { x, y, width } = anchor.bounds;
+            const bounds = freeSpace([...now.cards, ...threads], focus.bounds, center, size, {
+              x: x + width + 20,
+              y,
+            });
+            stage.current?.frameWith(bounds, [anchor]);
+            return { ...now, cards: [...now.cards, { ...focus, bounds }] };
+          }
           if (intent === "openApp" && focus.reference === items[0]?.reference) {
             appCard = focus.id;
             alreadyPlaced = existing;
@@ -3306,7 +3346,8 @@ function Desk({
           }
           if (!existing && items.length === 1) {
             const bounds = freeSpace([...now.cards, ...threads], focus.bounds, center, size, at);
-            stage.current?.reveal(bounds, "nearest");
+            if (intent === "newBoard") stage.current?.frameWith(bounds, now.cards);
+            else stage.current?.reveal(bounds, "nearest");
             return { ...now, cards: [...now.cards, { ...focus, bounds }] };
           }
           // Fill an empty paper in pick order. Stacking photos under one another
@@ -3326,12 +3367,21 @@ function Desk({
           const offscreenBatch =
             added.length > 0 && added.every(({ bounds }) => !overlaps(bounds, view));
           if (offscreenBatch) stage.current?.centerOn(added[0]!.bounds);
-          else if (existing) stage.current?.reveal(focus.bounds);
+          else if (existing) stage.current?.reveal(focus.bounds, original ? "read" : undefined);
         }
         return placed.layout;
-      });
+      };
+      const { changed: placedAll, step } = change(canvas, placeHere, prior);
       if (placedAll && hold && passageHolds.has(hold))
         announce("Copied text to a new note. Undo removes it from the canvas.", canvas, step);
+      if (placedAll && intent === "newBoard")
+        announce(
+          "Board added. Undo takes it off the canvas and keeps the list in your Library.",
+          canvas,
+          step,
+        );
+      if (placedAll && alongside)
+        announce("Both views use the same list. Undo removes the new view.", canvas, step);
       if (items.length && !reached) unplaced();
       if (appCard && (placedAll || alreadyPlaced) && !Array.isArray(input) && input.kind === "app")
         openApp(canvas, appCard, input.path, opensDirectly(record));
@@ -5385,7 +5435,12 @@ const CanvasLayer = memo(function CanvasLayer({
   const [drew, setDrew] = useState(drawingHere);
   if (drawingHere && !drew) setDrew(true);
   const [edges, setEdges] = useState<readonly PlayEdge[]>([]);
-  type Tool = "play" | "lens" | "story" | readonly Placement[];
+  type Tool =
+    | "play"
+    | "lens"
+    | "story"
+    | readonly Placement[]
+    | { action: "board" | "copy"; files: readonly PlacedFile[] };
   const [opened, setOpened] = useState<{ tool: Tool; epoch?: number } | null>(null);
   const [story, setStory] = useState<{ paths: string[]; endings: boolean; epoch?: number }>();
   const tool = opened?.tool;
@@ -5440,7 +5495,25 @@ const CanvasLayer = memo(function CanvasLayer({
     if (!root.current.closest("[inert], [hidden]")) firstLetter(text);
   }, [waiting, canType, tool, firstLetter]);
   // A sleeping layer stays mounted. Never resume its dialog or a draft for a replaced file.
-  const selectedFiles = tool && typeof tool !== "string" ? tool : null;
+  const canLink = visible && drawHere && !pendingPlanMatches && canLinkInRoom(record.channel);
+  const canUseFiles = toolsHere && canAsk && canLink && !storyHere && !lookupError;
+  const batch = tool && typeof tool !== "string" && "action" in tool ? tool : null;
+  const selectedFiles = tool && typeof tool !== "string" && !("action" in tool) ? tool : null;
+  const requiredFiles = batch?.files ?? selectedFiles;
+  const sameFiles = useMemo(() => {
+    if (!requiredFiles) return true;
+    const byId = new Map(placements.map((p) => [p.id, p]));
+    return requiredFiles.every((file) => {
+      const p = byId.get(file.id);
+      return (
+        p &&
+        p.reference === file.reference &&
+        p.source?.kind === "file" &&
+        file.source?.kind === "file" &&
+        p.source.path === file.source.path
+      );
+    });
+  }, [placements, requiredFiles]);
   const images = selectedFiles && canCompareImages(selectedFiles);
   const picture =
     selectedFiles?.length === 1 && isWallPicture(selectedFiles[0]) ? selectedFiles[0] : null;
@@ -5452,17 +5525,8 @@ const CanvasLayer = memo(function CanvasLayer({
     opened?.epoch === contextForCard.versionEpoch &&
     (tool !== "story" || offerStory) &&
     (!picture || canTryPicture) &&
-    (!selectedFiles ||
-      selectedFiles.every((file) =>
-        placements.some(
-          (p) =>
-            p.id === file.id &&
-            p.reference === file.reference &&
-            p.source?.kind === "file" &&
-            file.source?.kind === "file" &&
-            p.source.path === file.source.path,
-        ),
-      ));
+    (!batch || canUseFiles) &&
+    sameFiles;
   if (tool && !available) setOpened(null);
   const playing = available && tool === "play";
   const setTool = useCallback(
@@ -5470,6 +5534,10 @@ const CanvasLayer = memo(function CanvasLayer({
     [contextForCard.versionEpoch],
   );
   const tryNote = useCallback((p: Placement) => setTool([p]), [setTool]);
+  const chooseFiles = useCallback(
+    (action: "board" | "copy", files: readonly PlacedFile[]) => setTool({ action, files }),
+    [setTool],
+  );
   const closeTool = useCallback(() => setOpened(null), []);
   const ink = useMemo(
     () =>
@@ -5561,7 +5629,6 @@ const CanvasLayer = memo(function CanvasLayer({
     (ids: readonly string[]) => deskRef.current.createFromSelection(canvas, ids),
     [canvas, deskRef],
   );
-  const canLink = visible && drawHere && !pendingPlanMatches && canLinkInRoom(record.channel);
   const onAskInRoom = useCallback(
     (references: readonly string[], passage?: string) => {
       deskRef.current.closeQuestion();
@@ -6178,6 +6245,24 @@ const CanvasLayer = memo(function CanvasLayer({
           </button>
         </div>
       )}
+      {available && batch?.action === "board" && (
+        <LazyCanvasMakeBoard
+          key={toolKey}
+          ctx={contextForCard}
+          files={batch.files}
+          close={closeTool}
+        />
+      )}
+      {available && batch?.action === "copy" && (
+        <LazyStoryExport
+          key={toolKey}
+          ctx={contextForCard}
+          stops={batch.files}
+          edges={ink ? edges : []}
+          fromSelection
+          close={closeTool}
+        />
+      )}
       {available && tool === "lens" && (
         <LazyCanvasTimeLens
           key={toolKey}
@@ -6281,6 +6366,8 @@ const CanvasLayer = memo(function CanvasLayer({
             onReuse={onReuse}
             onNewCanvas={canCreate ? onNewCanvas : undefined}
             onTryNote={toolsHere ? tryNote : undefined}
+            boardSlot={canUseFiles ? updateSlot : null}
+            onUseFiles={canUseFiles ? chooseFiles : undefined}
             onCompare={toolsHere ? setTool : undefined}
             compareDetails={fileLabels}
             onAskInRoom={canLink ? onAskInRoom : undefined}
