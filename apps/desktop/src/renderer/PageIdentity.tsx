@@ -1,3 +1,4 @@
+import { useReportNoteName } from "./editor/FirstLine";
 import { isComposingKey } from "./ui/keys";
 import {
   FRONTMATTER_FIELD,
@@ -254,6 +255,7 @@ export function PageIdentity(props: PageIdentityProps) {
   }, [body, ydoc, ydocRevision]);
 
   const title = displayFrontmatterValue(meta.title);
+  useReportNoteName("title", title);
   const liveOpensWithH1 = useLiveOpensWithH1(ydoc);
   const localOpensWithH1 = useLocalOpensWithH1(ydoc ? null : body);
   const [editRefused, setEditRefused] = useState(false);

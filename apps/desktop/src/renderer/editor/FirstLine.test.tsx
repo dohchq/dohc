@@ -3,7 +3,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { TiptapEditorHTMLElement } from "@tiptap/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { stubEditorLayout } from "./editorLayout.testSupport";
-import { FirstLine } from "./FirstLine";
+import { NoteName } from "./FirstLine";
 import { liveNote } from "./liveNote.testSupport";
 import { MarkdownEditor } from "./MarkdownEditor";
 
@@ -15,8 +15,8 @@ afterEach(() => {
 
 async function open(markdown: string) {
   const heard = vi.fn();
-  render(
-    <FirstLine.Provider value={heard}>
+  const { unmount } = render(
+    <NoteName.Provider value={heard}>
       <MarkdownEditor
         value={markdown}
         onDirty={vi.fn()}
@@ -25,10 +25,10 @@ async function open(markdown: string) {
         knownFiles={[]}
         collab={{ ydoc: liveNote(markdown), status: "connected", peerCount: 0, synced: true }}
       />
-    </FirstLine.Provider>,
+    </NoteName.Provider>,
   );
   const { editor } = (await screen.findByTestId("markdown-editor")) as TiptapEditorHTMLElement;
-  return { editor: editor!, heard };
+  return { editor: editor!, heard, unmount };
 }
 
 it.each([
@@ -36,14 +36,23 @@ it.each([
   ["a task under a blank line", "\n\n- [ ] Book the *ferry*\n- [ ] Pack", "Book the ferry"],
   ["a page link", "[[plans/Launch.md|Launch plan]] on Friday", "Launch plan on Friday"],
   ["nothing", "", ""],
+  ["a line before a break", "Tide table  \nHigh at noon", "Tide table"],
+  ["the first line of code", "```\n\nnpm start\nnpm test\n```", "npm start"],
   ["a long line", "word ".repeat(40), "word ".repeat(16).trim() + "…"],
 ])("reports %s", async (_, markdown, line) => {
   const { heard } = await open(markdown);
-  await waitFor(() => expect(heard).toHaveBeenLastCalledWith(line));
+  await waitFor(() => expect(heard).toHaveBeenLastCalledWith("line", line));
 });
 
 it("follows typing", async () => {
   const { editor, heard } = await open("Milk");
   act(() => void editor.commands.insertContentAt(1, "Oat "));
-  await waitFor(() => expect(heard).toHaveBeenLastCalledWith("Oat Milk"));
+  await waitFor(() => expect(heard).toHaveBeenLastCalledWith("line", "Oat Milk"));
+});
+
+it("takes its line back when the note closes", async () => {
+  const { heard, unmount } = await open("Milk");
+  await waitFor(() => expect(heard).toHaveBeenLastCalledWith("line", "Milk"));
+  unmount();
+  expect(heard).toHaveBeenLastCalledWith("line", "");
 });

@@ -1,3 +1,4 @@
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import {
   ChevronDown,
   ChevronLeft,
@@ -602,7 +603,9 @@ function Comparison(props: ComparisonProps) {
     save.moment.automationAuthor?.name;
   const { bounds } = page;
   function recover(at: Point = { x: bounds.x + bounds.width + 20, y: bounds.y }) {
-    recovery.recover({ save, path: page.source.path, title: name, text, at, beside });
+    // The widget's title may quote today's text, which isn't what was recovered.
+    const title = fileDisplayName(page.source.path);
+    recovery.recover({ save, path: page.source.path, title, text, at, beside });
   }
   const pull = {
     camera,

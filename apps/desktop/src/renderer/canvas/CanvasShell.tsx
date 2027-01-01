@@ -434,10 +434,21 @@ function cardSource(card: Card, sources: ReadonlyMap<string, Source>): Source | 
   return card.reference === "room" ? { kind: "room" } : sources.get(card.reference);
 }
 
-function cardHeading(source: Source, running: boolean, title: string | undefined) {
-  // A note nobody named goes by its first line. Its file keeps its name.
+// A widget can point at another note later, so what a note calls itself is kept for this one alone.
+const noteKey = (key: string, path: string) => key + "/" + path;
+function cardHeading(
+  source: Source,
+  key: string,
+  running: boolean,
+  names: Readonly<Record<string, string>>,
+) {
+  // A note whose file nobody named goes by its page title or first line. The file keeps its name.
   if (source.kind === "file")
-    return (isUntitledPage(source.path) && title) || fileDisplayName(source.path);
+    return (
+      (isUntitledPage(source.path) && names[noteKey(key, source.path)]) ||
+      fileDisplayName(source.path)
+    );
+  const title = names[key];
   // Relinking keeps the card ID, so its last reported title can belong to another app.
   if (!running && source.kind === "app") return sourceName(source);
   return widgetHeading(source, !running && source.kind === "browser" ? undefined : title);
@@ -3118,8 +3129,9 @@ function Desk({
       const key = appKey(layout.id, card.id);
       const name = cardHeading(
         source,
+        key,
         source.kind === "app" && running.some((v) => v.key === key),
-        names[key],
+        names,
       );
       if (name)
         alsoOn.set(card.reference, {
@@ -5900,7 +5912,7 @@ const CanvasLayer = memo(function CanvasLayer({
                 ? Rows2
                 : Table2;
       const key = appKey(canvas, p.id);
-      const name = cardHeading(source, runningKeys.has(key), canvasNames[key]);
+      const name = cardHeading(source, key, runningKeys.has(key), canvasNames);
       const detail = source.kind === "file" && fileLabels.get(source.path);
       return (
         <span
@@ -6058,10 +6070,17 @@ const CanvasLayer = memo(function CanvasLayer({
             }
           />
         ) : null;
-      if (!d.namesFor.current.has(key))
-        d.namesFor.current.set(key, (title) =>
-          deskRef.current.setNames((old) => (old[key] === title ? old : { ...old, [key]: title })),
-        );
+      const nameFor = (key: string) => {
+        let name = d.namesFor.current.get(key);
+        if (!name) {
+          name = (title) =>
+            deskRef.current.setNames((old) =>
+              (old[key] ?? "") === title ? old : { ...old, [key]: title },
+            );
+          d.namesFor.current.set(key, name);
+        }
+        return name;
+      };
       if (source.kind === "file") {
         // A hidden canvas keeps no HTML running: its scripts and timers stop.
         if (!warmHere || (!visible && isHtmlPath(source.path))) return null;
@@ -6119,7 +6138,9 @@ const CanvasLayer = memo(function CanvasLayer({
                   inUse={activeId === p.id || expandedId === p.id}
                   showing={visible && !expandedId}
                   sync={largeFiles.get(filePath)}
-                  onFirstLine={isUntitledPage(filePath) ? d.namesFor.current.get(key) : undefined}
+                  onNoteName={
+                    isUntitledPage(filePath) ? nameFor(noteKey(key, filePath)) : undefined
+                  }
                   revision={canvasChangedFiles[filePath] ?? 0}
                   {...(landingHere?.card === p.id && landingHere.heading
                     ? { headingTarget: landingHere.heading }
@@ -6173,7 +6194,7 @@ const CanvasLayer = memo(function CanvasLayer({
               }
               return saved;
             }}
-            onTitle={d.namesFor.current.get(key)}
+            onTitle={nameFor(key)}
             takeLaunch={() => {
               const full = deskRef.current.launches.current.get(key);
               deskRef.current.launches.current.delete(key);
@@ -6192,7 +6213,7 @@ const CanvasLayer = memo(function CanvasLayer({
           expanded={expandedId === p.id}
           focused={visible && activeId === p.id}
           visible={visible && (!expandedId || expandedId === p.id)}
-          onTitle={d.namesFor.current.get(key)}
+          onTitle={nameFor(key)}
           claimFirstRow={
             visible && focusFileHere === p.id && activeId === p.id && !sheetOpenHere
               ? d.claimCreatedList
@@ -6269,7 +6290,7 @@ const CanvasLayer = memo(function CanvasLayer({
   const titleOf = (p: Placement) => {
     const key = appKey(canvas, p.id);
     if (!p.source) return threadsByKey?.get(p.id)?.title ?? "Widget";
-    const name = cardHeading(p.source, runningKeys.has(key), canvasNames[key]);
+    const name = cardHeading(p.source, key, runningKeys.has(key), canvasNames);
     const detail = p.source.kind === "file" && fileLabels.get(p.source.path);
     return detail ? name + " · " + detail : name;
   };

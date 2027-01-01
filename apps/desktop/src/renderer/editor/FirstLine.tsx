@@ -6,26 +6,42 @@ import { leafText } from "./clipboardText";
 
 const MOST = 80;
 
-/** Hears the first words of the note inside, as they change. An empty note has none. */
-export const FirstLine = createContext<((line: string) => void) | null>(null);
+/** Hears a note's own title and its first line, as they change. Both are empty once it closes. */
+export const NoteName = createContext<((part: "title" | "line", text: string) => void) | null>(
+  null,
+);
 
-function firstLine(doc: Node): string {
-  let line = "";
-  doc.descendants((node) => {
-    if (!line && node.isTextblock)
-      line = node.textBetween(0, node.content.size, "", leafText).replace(/\s+/g, " ").trim();
-    return !line && !node.isTextblock;
-  });
-  const letters = Array.from(line);
-  return letters.length > MOST ? letters.slice(0, MOST).join("").trimEnd() + "…" : line;
+export function useReportNoteName(part: "title" | "line", text: string) {
+  const report = useContext(NoteName);
+  useEffect(() => report?.(part, text), [report, part, text]);
+  useEffect(() => () => report?.(part, ""), [report, part]);
+}
+
+// This runs on every keystroke, so it reads no further than a title needs.
+function firstLine(node: Node): string {
+  let text = "";
+  for (let i = 0; i < node.childCount; i++) {
+    const child = node.child(i);
+    if (!node.isTextblock) {
+      const line = firstLine(child);
+      if (line) return line;
+      continue;
+    }
+    text = (text + (child.text?.slice(0, 4 * MOST) ?? leafText(child))).trimStart();
+    if (text.length > 2 * MOST || text.includes("\n")) break;
+  }
+  const letters = Array.from(text.split("\n", 1)[0]!.replace(/\s+/g, " ").trim());
+  return letters.length > MOST ? letters.slice(0, MOST).join("").trimEnd() + "…" : letters.join("");
 }
 
 export function ReportFirstLine({ editor }: { editor: Editor }) {
-  const report = useContext(FirstLine);
-  const line = useEditorState({
-    editor,
-    selector: ({ editor }) => (report ? firstLine(editor.state.doc) : ""),
-  });
-  useEffect(() => report?.(line), [report, line]);
+  const heard = useContext(NoteName) !== null;
+  useReportNoteName(
+    "line",
+    useEditorState({
+      editor,
+      selector: ({ editor }) => (heard ? firstLine(editor.state.doc) : ""),
+    }),
+  );
   return null;
 }

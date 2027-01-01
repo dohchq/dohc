@@ -73,8 +73,12 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe("Pick");
     await expect(card.getByTestId("page-title")).toBeHidden();
     await card.locator(".cv-grip").dblclick();
-    await expect(card.getByTestId("page-title")).toBeVisible();
+    const title = card.getByTestId("page-title");
+    await expect(title).toBeVisible();
+    await title.fill("Errands");
     await button("Back to canvas").click();
+    // A title someone typed comes first.
+    await expect(card.locator(".cv-heading")).toHaveText("Errands");
     await button("Add").click();
     await page
       .getByRole("dialog", { name: "Add to canvas" })
@@ -124,7 +128,9 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     await expect(restored.getByTestId("markdown-editor")).toContainText("on Friday");
     await expect(restored).toHaveCSS("width", first.bounds.width + "px");
     await expect(restored.getByTestId("markdown-editor")).not.toBeFocused();
-    await expect(desktop.page.getByText("Bring envelopes")).toBeVisible();
+    await expect(
+      desktop.page.getByRole("paragraph").filter({ hasText: "Bring envelopes" }),
+    ).toBeVisible();
     await expect(
       desktop.page.locator(`[data-cv-id="${browser.id}"][data-cv-kind="browser"]`),
     ).toContainText("https://example.com");
@@ -143,7 +149,9 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     desktop = await launchDesktopApp({ workspace });
     await expect(desktop.page.getByText("Pick up the prints on Friday")).toBeVisible();
     await expect(desktop.page.locator("[data-cv-id]")).toHaveCount(known);
-    await expect(desktop.page.getByText("Bring envelopes")).toBeHidden();
+    await expect(
+      desktop.page.getByRole("paragraph").filter({ hasText: "Bring envelopes" }),
+    ).toBeHidden();
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
