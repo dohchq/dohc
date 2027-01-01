@@ -7,7 +7,6 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
-  showExtraTools,
   placeCanvasFile,
   widgetMenu,
   writeWorkspaceFiles,
@@ -35,7 +34,6 @@ test("@canvas-lend gather a move and one offline reply, reject a late one and un
     const { page } = desktop;
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     const { workspaceId } = await openWorkspaceFromFirstRun(page, workspace);
-    await showExtraTools(page);
     await button("New canvas").click();
     const note = await placeCanvasFile(page, path);
     const editor = note.getByTestId("markdown-editor");

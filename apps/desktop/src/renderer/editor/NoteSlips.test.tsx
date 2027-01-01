@@ -15,7 +15,6 @@ import type { TiptapEditorHTMLElement } from "@tiptap/core";
 import { EditorState } from "@tiptap/pm/state";
 import { yDocToMarkdown } from "@dohc/ydoc-projection";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { setExtraToolsOn } from "../extraTools";
 import { WidgetFrame } from "../canvas/WidgetSettings";
 import { noteOpenVersion } from "../documentVersionKey";
 import { PortalOverlays } from "../Overlay";
@@ -40,7 +39,6 @@ import { PrivatePaper, type PaperSource, useSlipHost } from "./useSlipHost";
 
 let disk = draftFilesForTests();
 beforeEach(() => {
-  setExtraToolsOn(true);
   stubEditorLayout();
   disk = draftFilesForTests();
   vi.stubGlobal("dohcDesktop", { platform: "linux", ...disk.calls });
@@ -49,7 +47,6 @@ beforeEach(() => {
 const notes: ReturnType<typeof liveNote>[] = [];
 afterEach(() => {
   cleanup();
-  setExtraToolsOn(false);
   forgetPendingEditorDraftsForTests();
   resetOrphanedDrafts();
   for (const note of notes.splice(0)) note.destroy();
@@ -163,33 +160,6 @@ async function printStory() {
   }
   return { ...note, check: paper.check, bring, before: yDocToMarkdown(note.ydoc) };
 }
-
-it("keeps Paper slips and Lend a paragraph out of the way until Extra tools is on", async () => {
-  setExtraToolsOn(false);
-  const note = await openNote("Start\n\nMeet at dawn.", true, privatePaper());
-  await note.open();
-  for (const name of ["Paper slips", "Lend a paragraph", "Bring back"])
-    expect(screen.queryByRole("button", { name })).toBeNull();
-  fireEvent.keyDown(screen.getByDisplayValue("Meet at dawn."), { key: "Enter", altKey: true });
-  expect(screen.queryByRole("dialog", { name: "Lend a paragraph" })).toBeNull();
-  act(() => setExtraToolsOn(true));
-  expect(button("Paper slips")).toBeTruthy();
-  expect(button("Lend a paragraph")).toBeTruthy();
-});
-
-it("lets an open Lend a paragraph finish when Extra tools goes off", async () => {
-  const note = await openNote("Start\n\nMeet at dawn.", true);
-  await note.open();
-  fireEvent.click(button("Lend a paragraph"));
-  const dialog = await screen.findByRole("dialog", { name: "Lend a paragraph" });
-  act(() => setExtraToolsOn(false));
-  expect(dialog.isConnected).toBe(true);
-  fireEvent.click(button("Back"));
-  expect(screen.queryByRole("button", { name: "Lend a paragraph" })).toBeNull();
-  act(() => setExtraToolsOn(true));
-  expect(screen.queryByRole("dialog", { name: "Lend a paragraph" })).toBeNull();
-  expect(button("Lend a paragraph")).toBeTruthy();
-});
 
 it("offers Paper slips only on private Main and explains why a structured slip can't print", async () => {
   const paper = privatePaper();

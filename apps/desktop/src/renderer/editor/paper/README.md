@@ -1,6 +1,6 @@
 # Edit a note with scissors
 
-Use a disposable local home on Main. Turn on **Extra tools** in **Settings**. Put a Markdown page on a private canvas and open the note widget’s **Pull apart → Paper slips**. The button appears on an unchanged draft of 2–1,023 nonempty text paragraphs or headings that the home allows you to export. Formatting and links stay on the original nodes. Lists, pictures, tables and inline objects are outside this trial.
+Use a disposable local home on Main. Put a Markdown page on a private canvas and open the note widget’s **Pull apart → Paper slips**. The button appears on an unchanged draft of 2–1,023 nonempty text paragraphs or headings that the home allows you to export. Formatting and links stay on the original nodes. Lists, pictures, tables and inline objects are outside this trial.
 
 ## At six
 

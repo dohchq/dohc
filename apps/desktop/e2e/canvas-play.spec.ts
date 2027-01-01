@@ -10,7 +10,6 @@ import {
   createCanvas,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
-  showExtraTools,
   placeCanvasFile,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
@@ -40,7 +39,6 @@ test("@canvas-play-path two notes connect real cards without changing the files"
       });
     };
     await openWorkspaceFromFirstRun(page, workspace);
-    await showExtraTools(page);
     await button("Start with files").click();
     for (const file of files) await button(file.path).click();
     await button("Start with 6 files").click();

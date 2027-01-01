@@ -2,12 +2,11 @@
 import type { TiptapEditorHTMLElement } from "@tiptap/core";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
 import { PortalOverlays } from "../Overlay";
 import { WidgetFrame } from "../canvas/WidgetSettings";
 import { canvasContext } from "../canvas/canvasContext.testSupport";
-import { setExtraToolsOn } from "../extraTools";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { CopyForProject } from "./copyForProject";
@@ -18,10 +17,8 @@ import { liveNote } from "./liveNote.testSupport";
 const source = { path: "canvas-a/Show.md", objectId: "page-1" };
 const receiptPath = "canvas-a/Copies of Show.md";
 const notes: ReturnType<typeof liveNote>[] = [];
-beforeEach(() => setExtraToolsOn(true));
 afterEach(() => {
   cleanup();
-  setExtraToolsOn(false);
   for (const note of notes.splice(0)) note.destroy();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -391,14 +388,4 @@ it("retires clipboard and feedback when another project replaces a pending write
   await act(async () => late.resolve({ path: receiptPath }));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(note.clipboard).not.toHaveBeenCalled();
-});
-
-it("is offered only with Extra tools on, and an open one finishes", async () => {
-  const note = await showNote("Show\n\nMeet at dawn.", "dawn", 8);
-  await note.open();
-  act(() => setExtraToolsOn(false));
-  expect(screen.getByRole("dialog", { name: "Copy for" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Close" }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Copy for" })).toBeNull());
-  expect(screen.queryByTitle("Review copies and prepare corrections")).toBeNull();
 });
