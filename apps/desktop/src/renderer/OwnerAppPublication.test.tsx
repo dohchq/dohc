@@ -1634,7 +1634,7 @@ it("refuses a link read on an action two Collections share, and says why", async
       "dohc can't open records.list to the link, because another of this app's Collections has an action with the same ID.",
     ),
   ).toHaveLength(2);
-  expect(screen.queryByText(/sees ticked reads/)).toBeNull();
+  expect(screen.queryByText(/^Ticked reads/)).toBeNull();
 });
 
 it.each([false, true])(

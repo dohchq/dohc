@@ -321,7 +321,7 @@ function OfficeEditor({
         <>
           <div className="px-4 py-2 text-xs text-muted">
             {confirm && "Choose Save a copy to continue. "}
-            Saves beside the original, with the same sharing. Check formatting and calculations.
+            Saves beside the original, with its folder’s sharing. Check formatting and calculations.
           </div>
           {error || problem ? (
             <div role="alert" className="px-4 py-2 text-sm">

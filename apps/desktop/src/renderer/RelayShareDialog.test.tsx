@@ -554,7 +554,7 @@ describe("RelayShareDialog", () => {
     const uploads = screen.getByTestId("share-setup").textContent;
     expect(uploads).toContain("whole home");
     expect(uploads).toContain("every canvas, Room and file, with History");
-    expect(uploads).toContain("Lists move there and stay if you turn sync off");
+    expect(uploads).toContain("Lists move to the server and stay there if you turn sync off");
     expect(uploads).toContain("get only this canvas");
     await user.click(screen.getByRole("button", { name: "Set up sync" }));
     expect(start).toHaveBeenCalledOnce();

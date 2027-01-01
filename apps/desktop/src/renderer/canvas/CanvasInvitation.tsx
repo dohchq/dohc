@@ -250,7 +250,8 @@ export function CanvasInvitation({ paths, access, lists, included, collections }
             : access === "comment"
               ? "Read and comment"
               : "Read only"}
-          . Every synced file here, now or later, placed or not. Lists stay out unless included.
+          . Every synced file here, now or later, placed or not. List folders, even former ones,
+          stay out except records you include.
         </p>
         <p className="m-0">
           <strong className="font-medium text-ink">Room</strong> ·{" "}
@@ -259,13 +260,15 @@ export function CanvasInvitation({ paths, access, lists, included, collections }
         </p>
         <p className="m-0">
           <strong className="font-medium text-ink">Layout</strong> ·{" "}
-          {access === "edit" ? "Can move and resize widgets." : "Only you arrange it."} Web widgets,
-          searches and filters stay out, but older servers or copies may show them. Filters don’t
-          hide records.
+          {access === "edit"
+            ? "Can move and resize widgets they can open."
+            : "Only you arrange it."}{" "}
+          Web widgets, searches and filters stay out, but older servers or copies may show them.
+          Filters don’t hide records.
         </p>
         <p className="m-0">
           <strong className="font-medium text-ink">Apps</strong> · Left out until you include them
-          in Manage apps.
+          in Manage apps, after inviting.
         </p>
       </div>
     </section>

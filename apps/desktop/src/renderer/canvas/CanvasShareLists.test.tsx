@@ -1071,7 +1071,7 @@ describe("Share canvas", () => {
     expect(preview.textContent).toContain("Room · Read and post.");
     await choose(u, "edit");
     expect(preview.textContent).toContain("Room · Read and post.");
-    expect(preview.textContent).toContain("Can move and resize widgets");
+    expect(preview.textContent).toContain("Can move and resize widgets they can open");
   });
 
   it("does not change another list's actions when Leave out moves a label under a second click", async () => {
@@ -1271,7 +1271,7 @@ describe("Share canvas", () => {
     expect(list.textContent).toContain("Eli, Fay, Gus");
     expect(list.textContent).toContain("Can read records and comments.");
     expect(list.textContent).toContain(
-      "Fields and views stay yours. Automations, images and other files stay private.",
+      "Only you change its fields and views. Its automations, images and other files stay private.",
     );
     await choose(u, "comment");
     expect(list.textContent).toContain("read and comment on records");

@@ -437,7 +437,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                         </select>
                       </label>
                       <p className="m-0 text-[12px] text-muted">
-                        Anyone with this form can read everything this action returns.
+                        Anyone with this form can run this action and read everything it returns.
                       </p>
                       {props.onPrepareChoices && field.relation?.datasetId === dataset.datasetId ? (
                         <details>

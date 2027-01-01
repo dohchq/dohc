@@ -2520,7 +2520,7 @@ export function OwnerAppReviewDialog(
               </h3>
               <p className="m-0 text-[13px] text-ink">
                 {reactivating
-                  ? "Without later source edits."
+                  ? "Later source edits aren’t included."
                   : "Later edits wait until you publish changes."}
               </p>
               <div className="text-[12px] text-muted">

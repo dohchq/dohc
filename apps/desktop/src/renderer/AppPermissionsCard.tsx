@@ -888,7 +888,8 @@ function AudienceTable({
       </table>
       {choosable.length > blocked.length ? (
         <p className="m-0 px-3 py-2 text-[12px] text-muted">
-          Anyone with the link sees ticked reads, now and later, until you unpublish.
+          Ticked reads show anyone with the link current records and later changes until you
+          unpublish.
         </p>
       ) : null}
       {blocked.map(({ operation }) => (
@@ -1108,7 +1109,7 @@ export function CollectionPermissionCard({
         </p>
         <p className="m-0 flex items-start gap-2">
           <ShieldCheck size={12} aria-hidden className="mt-0.5 shrink-0 text-subtle" />
-          <span className="min-w-0">Can’t change or delete existing records.</span>
+          <span className="min-w-0">The app can’t change or delete existing records.</span>
         </p>
       </div>
       {!compact ? (
@@ -1134,7 +1135,7 @@ export function ExternalNetworkCard({
         <p className="m-0">
           {sharedCollectionFiles
             ? "Unpublishing stops new access through this app. The link still opens response files. Copies sent elsewhere stay."
-            : "Unpublishing stops new access. Copies sent elsewhere stay."}
+            : "Unpublishing stops new access through this app. Copies sent elsewhere stay."}
         </p>
       </div>
     </div>

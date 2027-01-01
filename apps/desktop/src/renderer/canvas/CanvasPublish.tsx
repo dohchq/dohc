@@ -197,7 +197,9 @@ export function CanvasPublish({
       {closed && (
         <p role="status">
           Link ended. Your form and records stay here.{" "}
-          {active && !paused && "Stay open and signed in to receive remaining submissions."}
+          {active &&
+            !paused &&
+            "Keep this home open and stay signed in to receive remaining submissions."}
         </p>
       )}
       {active && paused ? (
@@ -225,7 +227,7 @@ export function CanvasPublish({
         <>
           {account && active ? (
             <p>
-              Another account on {serverName(active.serverUrl)} published this. Disconnect to
+              This account can’t manage the link on {serverName(active.serverUrl)}. Disconnect to
               switch, which pauses sync for every workspace on this computer.
             </p>
           ) : active ? (

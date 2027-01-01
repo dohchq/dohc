@@ -365,8 +365,8 @@ function DocumentListReach({ list, access }: { list: DocumentList; access: Share
         ) : null}
       </p>
       <p className="m-0">
-        {RECORD_ACCESS[access]} Fields and views stay yours. Automations, images and other files
-        stay private.
+        {RECORD_ACCESS[access]} Only you change its fields and views. Its automations, images and
+        other files stay private.
         {access === "edit" && list.automated ? " Their changes can run automations." : null}
       </p>
     </div>

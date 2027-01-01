@@ -349,8 +349,8 @@ function Review({ ctx, at, table, close, pasteText, synced }: Props & { table: C
           </div>
         ) : (
           <div className="cv-table-help">
-            Saved in your Library. Placing it here doesn’t share its rows. A retry report stays in
-            this home until all rows save.{" "}
+            Saved in your Library. Placing it here doesn’t share its rows. A retry report keeps the
+            pasted values in this home until all rows save.{" "}
             {synced && " Anyone with access to the home folder can read it."}
           </div>
         )}
