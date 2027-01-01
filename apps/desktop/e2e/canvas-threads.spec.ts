@@ -161,7 +161,7 @@ test("canvas threads stay on this device and send directly to T3 Code", async ()
     if (shots) await page.screenshot({ path: join(shots, "room-threads.png") });
     await card.getByRole("button", { name: "Widget settings" }).click();
     await page.getByRole("menuitem", { name: "How to share" }).click();
-    await expect(page.getByText(/one guest in one browser/)).toBeVisible();
+    await expect(page.getByText(/One guest, in one browser/)).toBeVisible();
     if (shots) await page.screenshot({ path: join(shots, "guest.png") });
     await desktop.close();
     desktop = undefined;

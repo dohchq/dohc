@@ -157,8 +157,8 @@ export function CanvasShareApps({
           ) : null}
           {current.references.length ? (
             <p className="m-0 text-muted">
-              They get the built app without internet access. Only list actions you’ve shared with
-              them can run. File access stays the same.
+              Apps get no internet, and only the list actions you’ve shared. File access stays the
+              same.
             </p>
           ) : (
             <p className="m-0 text-muted">Place an app on this canvas to include it.</p>
@@ -211,8 +211,7 @@ export function CanvasShareApps({
                 {selected ? (
                   <>
                     <p className="m-0 text-muted">
-                      This shares the build from Main. Later edits won’t change this build until you
-                      update it.
+                      Shares the build from Main. Update it to share later edits.
                     </p>
                     {selected.capabilities.map((cap) =>
                       cap.kind === "dataset" ? (

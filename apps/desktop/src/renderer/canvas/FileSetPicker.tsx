@@ -125,7 +125,6 @@ export function FileSetPicker({
             </button>
           );
         })}
-        <p>Matched by {sets.by}.</p>
       </div>
     </>
   );

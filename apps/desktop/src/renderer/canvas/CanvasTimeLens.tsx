@@ -764,8 +764,7 @@ function Comparison(props: ComparisonProps) {
       )}
       {links && !beside ? (
         <p className="cv-time-hint" id={linkHint} role="status">
-          The new note will be in this canvas’s folder. Relative links and images may open different
-          files.
+          Relative links and images may open different files.
         </p>
       ) : (
         <p className="cv-time-hint">{canFind ? phraseHint(choices, !!range, !!picked) : hint}</p>

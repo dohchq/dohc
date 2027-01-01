@@ -2644,8 +2644,8 @@ export function useRelayShareLinkPane(props: {
         <div className="flex items-center gap-2">
           <p className="m-0 min-w-0 flex-1 text-[12px] leading-relaxed text-muted">
             {ownerDiscussion.linkCommentsPaused
-              ? "Link comments are paused. People with links can still read everything."
-              : "Comments from everyone with a link to this share."}
+              ? "Link comments paused. People with links can still read everything."
+              : "Comments from everyone with a link."}
           </p>
           <SecondaryButton
             size="compact"
@@ -3102,7 +3102,7 @@ export function useRelayShareLinkPane(props: {
         </SectionLabel>
         {props.target.kind === "paths" && props.target.canvas ? (
           <p data-testid="canvas-share-link-terms" className="m-0 text-[12px] leading-4 text-muted">
-            A link shares the canvas files and layout without the Room or lists.
+            Shares files and layout, not the Room or lists.
           </p>
         ) : null}
 

@@ -191,9 +191,6 @@ export function CanvasRehearsal(props: Props) {
           <X size={17} />
         </button>
       </header>
-      <p>
-        Edit copies beside <bdi>{ctx.title}</bdi>. Nothing is merged back.
-      </p>
       <label className="cv-form">
         Draft name
         <input
@@ -289,10 +286,7 @@ export function CanvasRehearsal(props: Props) {
           </>
         )}
       </div>
-      <small>
-        Links in notes and lists may open originals or become unavailable.
-        {names.size > 0 && <> Checking a list copies every saved row, including filtered rows.</>}
-      </small>
+      {names.size > 0 && <small>Lists copy every row, even filtered ones.</small>}
       {problem && <p role="alert">{problem}</p>}
       <footer>
         <button

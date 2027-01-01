@@ -380,7 +380,7 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
         guest.frameLocator("iframe").getByLabel("Name", { exact: false }),
       ).toBeEditable();
       await dialog.getByRole("button", { name: "Unpublish for anyone with the link" }).click();
-      await expect(page.getByText(/share link still works/i)).toBeVisible();
+      await expect(page.getByText(/link still shares its files/i)).toBeVisible();
       await page.getByRole("button", { name: "Unpublish app", exact: true }).click();
       await expect(dialog.getByTestId("app-publish-link-state")).toHaveText("Not published");
       await expect(guest.getByText("This app session ended. Reopen the share link.")).toBeVisible({

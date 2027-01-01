@@ -136,9 +136,7 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
 
   const busy = saving || !!(failed && write.current);
   const privateLocal = !!(ctx.directOpen && read.value?.direct);
-  const access = privateLocal
-    ? null
-    : "Anyone with access to this canvas folder can read the new note.";
+  const access = privateLocal ? null : "Anyone with access to this canvas folder can read it.";
   const location = useSaveFolder(ctx, copyLinks, privateLocal, busy, "copy");
   const title = copying ? "Try another version" : "Compare notes";
   if (copying && ctx.directOpen && !slow && !read.error && !failed && (!snapshots || automatic))
@@ -202,8 +200,7 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
           ) : snapshots && (!automatic || failed) ? (
             <>
               <p>
-                Make a separate, editable copy of <bdi>{snapshots[0]!.title}</bdi> on{" "}
-                <bdi>{ctx.title}</bdi>. {access}
+                Copy <bdi>{snapshots[0]!.title}</bdi> to <bdi>{ctx.title}</bdi>. {access}
               </p>
               {location.notice}
               {problem}
@@ -348,9 +345,6 @@ function Compare({
   );
   const bytes = useMemo(() => utf8ByteLength(text), [text]);
   const tooBig = bytes > WORKSPACE_TEXT_EDITOR_MAX_BYTES;
-  const canCombine = parts.some(
-    (part) => part.change !== null && part.kind === "text" && part.A.text && part.B.text,
-  );
 
   function jump(index: number, side?: PickSide) {
     const row = list.current?.querySelector<HTMLElement>('[data-change="' + index + '"]');
@@ -588,16 +582,7 @@ function Compare({
       <footer>
         <div>
           <strong title={changes ? name : undefined}>{changes ? name : "Same text"}</strong>
-          <span>
-            {!changes
-              ? null
-              : preview
-                ? "Both originals stay unchanged."
-                : canCombine
-                  ? "+ keeps both."
-                  : null}
-            {changes && access ? " " + access : null}
-          </span>
+          {changes > 0 && access && <span>{access}</span>}
         </div>
         {changes > 0 && (
           <>

@@ -553,9 +553,7 @@ function Desk(session: Session & SlipDesk) {
                   }}
                 />
               </>
-            ) : (
-              <span className="slip-privacy">Your note stays as it is until you gather.</span>
-            )}
+            ) : null}
           </>
         )}
         {!leaving && (

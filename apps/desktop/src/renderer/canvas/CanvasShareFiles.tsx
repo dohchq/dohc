@@ -208,11 +208,11 @@ export function CanvasShareFiles(props: {
               .
             </span>{" "}
             {answers.includes(null)
-              ? "Move a file here to include it. Images and files it links to stay behind."
+              ? "Move a file here to include it, without images or files it links to."
               : null}
             {/* Inviting someone shares the comments that are there, so this is about a move only. */}
             {had && answers.includes(null)
-              ? " Earlier comments stay with you, except threads already shared on this canvas."
+              ? " Earlier comments stay with you, except threads already shared here."
               : null}
           </p>
         ) : null}

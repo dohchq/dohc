@@ -304,10 +304,10 @@ export function ImportList(props: Props) {
           <div className="cv-table-help">
             Saved in your Library.{" "}
             {board
-              ? "File links don’t grant access to the originals."
-              : "Placing the table here doesn’t grant access to its rows."}{" "}
-            A retry report keeps the values in this home until all rows save.
-            {synced && " Anyone with access to the home folder can read the report."}
+              ? "File links don’t share the originals."
+              : "Placing it here doesn’t share its rows."}{" "}
+            A retry report stays in this home until all rows save.{" "}
+            {synced && " Anyone with the home folder can read it."}
           </div>
         )}
         {(problem || error !== null) && (

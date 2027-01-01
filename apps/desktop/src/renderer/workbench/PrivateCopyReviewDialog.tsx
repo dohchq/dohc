@@ -54,9 +54,7 @@ function FilePreviews({ listed, children }: { listed: number; children: ReactNod
       {listed > 0 && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2">
           <span className="text-xs text-muted">
-            {view === "Peel"
-              ? "Drag, tap or hold Space on a page. Only Merge writes your picks."
-              : null}
+            {view === "Peel" ? "Drag, tap or hold Space on a page." : null}
           </span>
           <SegmentedControl
             label="File preview"
@@ -415,8 +413,7 @@ export function PrivateCopyReviewDialog(props: {
           {review ? (
             <>
               <p className="m-0 text-[13px] leading-5 text-muted [overflow-wrap:anywhere]">
-                dohc changes only the files you leave checked, in {plain(review.workspaceFolder)}.
-                You can restore each one from History afterwards.
+                Changes only the checked files in {plain(review.workspaceFolder)}.
               </p>
               {sections.map(({ records, files }) => {
                 const title = records === null ? "Files" : `Records in ${plain(records)}`;

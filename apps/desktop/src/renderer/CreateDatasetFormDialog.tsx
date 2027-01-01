@@ -459,8 +459,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                         </select>
                       </label>
                       <p className="m-0 text-[12px] text-muted">
-                        Anyone with this form can call the selected action and read its complete
-                        output. Review its source before sharing.
+                        Anyone with this form can read everything this action returns.
                       </p>
                       {props.onPrepareChoices && field.relation?.datasetId === dataset.datasetId ? (
                         <details>
@@ -468,8 +467,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                             Create public choices
                           </summary>
                           <p className="text-[12px] text-muted">
-                            The new action exposes every related record's ID and selected label.
-                            Choose a label safe to share.
+                            Shares every related record’s ID and this label.
                           </p>
                           <label className="text-[12px] text-muted">
                             Public label
@@ -504,8 +502,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                             </select>
                           </label>
                           <p className="text-[12px] text-muted">
-                            This changes the Collection's rules. Existing apps need review before
-                            using the new revision.
+                            Changes the Collection’s rules, so existing apps need review.
                           </p>
                           <p className="text-[12px] text-muted">
                             After approving, open Create form again and choose the new public
@@ -545,8 +542,8 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
             <p className="m-0 flex items-start gap-2 text-[12px] text-muted">
               <LockKeyhole size={14} className="mt-0.5 shrink-0" aria-hidden />
               {hasRelated
-                ? "Related choices use a separate read action. Your Room stays out of the form."
-                : "Only checked fields can be submitted. Existing records and Room stay out of the form."}
+                ? "Related choices can be read. Your Room stays private."
+                : "Only checked fields are submitted. Records and Room stay private."}
             </p>
             {hasRelated && props.onLoadSource ? (
               <div className="flex flex-col gap-2">
@@ -620,9 +617,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
             </p>
           ) : null}
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <p className="m-0 mr-auto text-[12px] text-muted">
-              Creating a form doesn’t publish it.
-            </p>
+            <p className="m-0 mr-auto text-[12px] text-muted">Not published yet.</p>
             <SecondaryButton disabled={pending} onClick={close}>
               Cancel
             </SecondaryButton>

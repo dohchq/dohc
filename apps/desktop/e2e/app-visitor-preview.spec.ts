@@ -125,7 +125,7 @@ test("@apps previews a sign-in app as each share link visitor, offline, from the
     const dialog = page.getByTestId("app-publication-dialog");
     const signInRow = dialog.getByTestId("app-access-sign-in");
     await expect(signInRow).toContainText(
-      "People who open a share link can sign in with their email address.",
+      "Visitors can sign in by email. You and this app see the address.",
     );
     await dialog.getByTestId("staged-app-approve").click();
     await expect(dialog).toBeHidden({ timeout: 30_000 });

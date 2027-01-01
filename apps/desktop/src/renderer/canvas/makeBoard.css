@@ -21,7 +21,6 @@
       }
     }
   }
-  & .cv-board-hint {font-size:13px;line-height:1.5;color:var(--cv-muted)}
   & .cv-board-columns {
     display:grid;grid-auto-flow:column;grid-auto-columns:minmax(190px,1fr);gap:10px;
     min-height:148px;max-height:46vh;overflow:auto;

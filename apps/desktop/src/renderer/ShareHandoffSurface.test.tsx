@@ -139,9 +139,7 @@ describe("ShareHandoffSurface", () => {
 
     expect(screen.getByRole("heading", { name: "Open a share" })).toBeTruthy();
     expect(screen.getByText("Signed in as current-account@dohc.test.")).toBeTruthy();
-    expect(
-      screen.getByText("Opening this share shows that email to the person who shared it."),
-    ).toBeTruthy();
+    expect(screen.getByText("The person who shared this will see your email.")).toBeTruthy();
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
       "Cancel",
       "Open share",

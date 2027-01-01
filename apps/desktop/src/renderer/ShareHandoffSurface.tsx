@@ -319,7 +319,7 @@ function HandoffContent(props: ComponentProps<typeof ShareHandoffSurface>) {
       <HandoffCard title="Open a share">
         <div className="flex flex-col gap-1 text-xs leading-relaxed text-muted">
           <p className="m-0">Signed in as {acceptanceStatus.email}.</p>
-          <p className="m-0">Opening this share shows that email to the person who shared it.</p>
+          <p className="m-0">The person who shared this will see your email.</p>
         </div>
         {callError ? <FieldError id={errorId}>{callError}</FieldError> : null}
         <div className="flex items-center justify-end gap-2">
@@ -442,8 +442,7 @@ function HandoffContent(props: ComponentProps<typeof ShareHandoffSurface>) {
         {invitation && receivedShare.removed === null ? (
           <>
             <p className="m-0 text-xs leading-relaxed text-muted">
-              Sent to another address? Disconnect, then sign in with that one. The invitation waits
-              here.
+              Sent to another address? Disconnect, then sign in with that one.
             </p>
             {signIn("other-account")}
           </>

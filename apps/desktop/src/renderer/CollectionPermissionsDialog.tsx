@@ -295,7 +295,7 @@ function Permissions({
             </RetryRow>
           ) : people.value && !recipients.length ? (
             <p className="m-0 text-[12px] text-muted">
-              Share a workspace file or folder with a person first. They must accept the invitation.
+              Share a file or folder with someone first. They must accept.
             </p>
           ) : null}
           <OperationPicker
@@ -306,8 +306,7 @@ function Permissions({
             onChange={setSelected}
           />
           <p className="m-0 text-[12px] text-muted">
-            Saving replaces this person's allowed actions for this Collection. Source permissions
-            remain separate.
+            Replaces this person’s allowed actions here. Source permissions stay separate.
           </p>
           {/* aria-disabled, not disabled, while busy, so the pressed button keeps focus and can retry. */}
           <div>

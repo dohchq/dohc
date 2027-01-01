@@ -239,7 +239,7 @@ describe("CreateDatasetFormDialog", () => {
     expect(onCreate).not.toHaveBeenCalled();
     expect(screen.getByRole("alert").textContent).toContain("public read");
     expect(screen.queryByRole("option", { name: /Private read/ })).toBeNull();
-    expect(screen.getByText(/complete output/)).toBeTruthy();
+    expect(screen.getByText(/can read everything this action returns/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Review action source" }));
     await waitFor(() => expect(screen.getByText("globalThis.operations = {};")).toBeTruthy());
     fireEvent.change(screen.getByLabelText("Public choices for Note"), {

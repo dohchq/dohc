@@ -36,11 +36,6 @@
     font-variant-numeric: tabular-nums;
     & > span:first-of-type + span:not([role]) { min-width: 5ch; }
   }
-  & .slip-privacy {
-    font-size: 12px;
-    padding-inline-start: 14px;
-    border-inline-start: 1px solid var(--dohc-line);
-  }
   & .slip-work {
     display: grid;
     grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
@@ -250,7 +245,6 @@
     & .slip-desk { border-right: none; border-bottom: 1px solid var(--dohc-line); }
     & ol { padding-inline: 16px; }
     & > header, & > footer { padding: 10px 12px; gap: 4px; }
-    & .slip-privacy { order: 1; width: 100%; padding: 0; border: none; }
     & .slip-desk > p, & .slip-sheet > h3 { padding: 10px 16px 0; }
     & .slip-sheet > div { padding: 8px 12px; }
   }

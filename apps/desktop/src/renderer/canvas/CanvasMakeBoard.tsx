@@ -165,12 +165,6 @@ function BoardPreview({ ctx, files, choose, change, close }: Props) {
               })}
             </div>
           </div>
-          {checklists && (
-            <div className="cv-board-hint">
-              Tasks are copied, so board edits don’t change the files. Files without tasks get one
-              card.
-            </div>
-          )}
           {read.error !== null ? (
             <div role="alert">
               {ipcErrorMessage(read.error, "Couldn’t read these checklists.")}

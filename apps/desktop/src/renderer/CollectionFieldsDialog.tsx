@@ -635,11 +635,6 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
             <X size={14} strokeWidth={1.9} aria-hidden />
           </IconButton>
         </div>
-        {props.canvas && (
-          <p className="m-0 text-[13px] text-muted">
-            Changes apply to every view of {table?.name ?? props.dataset.name}.
-          </p>
-        )}
         <label className="text-[12px] text-muted">
           Change
           <select
@@ -1059,8 +1054,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
               </div>
             ) : null}
             <p className="m-0 text-[12px] text-muted">
-              New fields do not change shared access. Edit custom rules in source to use a new
-              field.
+              New fields don’t change shared access or custom rules.
             </p>
           </>
         )}

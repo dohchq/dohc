@@ -205,7 +205,7 @@ function Question({ hidden, source, close, addToDraft, roomShareId, questionChec
       </div>
       <p className="mt-1 flex items-start gap-1.5 text-xs text-muted">
         <LockKeyhole size={14} className="shrink-0" aria-hidden />
-        Your question and answer stay out of the Room.
+        Stays out of the Room.
       </p>
       {checking ? (
         <p role="status" className="mt-4">
@@ -328,7 +328,7 @@ function Question({ hidden, source, close, addToDraft, roomShareId, questionChec
                     <span>
                       Allow edits for this question
                       <span className="block text-xs text-muted">
-                        Changes to shared pages and lists are visible to others.
+                        Others see changes to shared pages and lists.
                       </span>
                     </span>
                   </label>

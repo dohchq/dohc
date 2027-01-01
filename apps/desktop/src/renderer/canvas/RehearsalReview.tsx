@@ -307,14 +307,13 @@ export function RehearsalReview(props: Props) {
           </>
         )}
       </div>
-      <small>
-        {result && (result.left.skipped > 0 || result.right.skipped > 0)
-          ? "Outside this comparison · " +
+      {result && (result.left.skipped > 0 || result.right.skipped > 0) && (
+        <small>
+          {"Outside this comparison · " +
             `${result.left.skipped} original widget${result.left.skipped === 1 ? "" : "s"} and ` +
-            `${result.right.skipped} draft widget${result.right.skipped === 1 ? "" : "s"}.`
-          : ""}{" "}
-        Nothing merges back.
-      </small>
+            `${result.right.skipped} draft widget${result.right.skipped === 1 ? "" : "s"}.`}
+        </small>
+      )}
       <footer>
         <button className="cv-btn" onClick={() => go(original.layout.id)}>
           <ArrowLeft size={15} aria-hidden /> Go to original

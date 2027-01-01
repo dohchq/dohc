@@ -399,7 +399,7 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await expect(outside).toContainText("They won’t see Supplier.");
     await expect(entry("Menu")).toContainText("shared if synced");
     await expect(entry("Supplier")).toHaveCount(0);
-    await expect(preview).toContainText("whole history");
+    await expect(preview).toContainText("All history");
     await expect(preview).not.toContainText("Secret price");
     await sheet.screenshot({ path: test.info().outputPath("invitation.png") });
     // One click shares, at View.

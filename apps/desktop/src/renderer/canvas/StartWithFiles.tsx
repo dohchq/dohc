@@ -88,7 +88,6 @@ export function StartWithFiles({
   };
   return (
     <section className="cv-start-files">
-      <p>Edits here change the originals.</p>
       <label className="cv-form">
         <Search size={17} />
         <input

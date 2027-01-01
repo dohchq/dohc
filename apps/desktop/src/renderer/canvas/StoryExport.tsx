@@ -69,11 +69,11 @@ const steps = {
   },
   light: {
     title: "Arrange and trim",
-    intro: "Canvas arrows stay behind.",
+    intro: undefined,
   },
   review: {
     title: "Check what goes out",
-    intro: "Anyone with this file keeps a copy. Check the full text, including links and comments.",
+    intro: "Anyone with this file keeps a copy, including links and comments.",
   },
 };
 type Step = keyof typeof steps;
@@ -215,9 +215,7 @@ function Choose({
                 </label>
               );
             })}
-            <p>
-              Only the selected notes, still pictures and arrows between them travel with the file.
-            </p>
+            <p>Only what you select is included.</p>
           </section>
           <footer>
             <SecondaryButton onClick={close}>Cancel</SecondaryButton>
@@ -366,12 +364,7 @@ function Review({
             <h3 dir="auto">{story.title}</h3>
             {story.stops.some(
               ({ body }) => body.kind !== "image" && /!\[|<img\b/i.test(body.markdown),
-            ) && (
-              <p role="note">
-                Pictures inside notes stay behind. Their links are included as text. To send a
-                picture, place it on the canvas and select it separately.
-              </p>
-            )}
+            ) && <p role="note">Pictures inside notes are sent as link text.</p>}
             {story.stops.map(({ title, body, exits }, i) => (
               <article key={files[i]!.id}>
                 <h4>

@@ -31,7 +31,7 @@ export function confirmExternalOpen(
  *  is read at click time so a toggle in Settings takes effect on the very next
  *  link. */
 export function ExternalLinkConfirm(props: { workspaceId: string; alwaysConfirm?: boolean }) {
-  const [pending, setPending] = useState<{ url: string; forced: boolean } | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
   const resolveRef = useRef<((open: boolean) => void) | null>(null);
 
   function settle(open: boolean): void {
@@ -44,16 +44,15 @@ export function ExternalLinkConfirm(props: { workspaceId: string; alwaysConfirm?
     let cancelled = false;
     const workspaceId = props.workspaceId;
     const alwaysConfirm = props.alwaysConfirm === true;
-    const promptUser = (next: string, forced: boolean) =>
+    const promptUser = (next: string) =>
       new Promise<boolean>((resolve) => {
         // A second link while one waits: the older question loses.
         resolveRef.current?.(false);
         resolveRef.current = resolve;
-        setPending({ url: next, forced });
+        setPending(next);
       });
     ask = (next, options) => {
-      const forced = alwaysConfirm || options?.forceConfirm === true;
-      if (forced) return promptUser(next, true);
+      if (alwaysConfirm || options?.forceConfirm === true) return promptUser(next);
       return (
         bridge()
           .getWorkspaceSettings({ workspaceId })
@@ -65,7 +64,7 @@ export function ExternalLinkConfirm(props: { workspaceId: string; alwaysConfirm?
           .catch(() => true)
           .then((confirm) => {
             if (cancelled) return false;
-            return confirm ? promptUser(next, false) : true;
+            return confirm ? promptUser(next) : true;
           })
       );
     };
@@ -94,11 +93,8 @@ export function ExternalLinkConfirm(props: { workspaceId: string; alwaysConfirm?
         data-testid="external-link-confirm-url"
         className="break-all font-mono text-xs leading-5 text-ink"
       >
-        {pending.url}
+        {pending}
       </p>
-      {pending.forced ? null : (
-        <p className="text-xs leading-5">You can turn this prompt off in Settings.</p>
-      )}
     </ConfirmDialog>
   );
 }

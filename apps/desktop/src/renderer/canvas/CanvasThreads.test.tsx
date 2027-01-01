@@ -117,7 +117,7 @@ it("shows only messages and the composer while a thread is at rest", async () =>
     "Send to thread",
   ]);
   pick("menuitem", "How to share");
-  expect(screen.getByText(/one guest in one browser/)).toBeTruthy();
+  expect(screen.getByText(/One guest, in one browser/)).toBeTruthy();
   pick("menuitem", "Open in T3 Code");
   expect(bridgeMock.openCanvasThread).toHaveBeenCalledOnce();
 });

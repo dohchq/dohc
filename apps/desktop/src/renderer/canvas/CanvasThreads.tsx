@@ -116,7 +116,7 @@ export function CanvasThreadPicker(
   return (
     <div className="cv-thread-picker">
       <p>
-        <LockKeyhole size={14} /> This widget stays on this device, even when you share the canvas.
+        <LockKeyhole size={14} /> Stays on this device, even if you share the canvas.
       </p>
       <fieldset disabled={busy}>
         <T3CodeChoice
@@ -488,13 +488,12 @@ export function CanvasThread(
       {guest && (
         <section className="cv-thread-guest" aria-label="How to share">
           <p>
-            In T3 Code, open this thread and choose <strong>Share with guest</strong>. You need T3
-            Connect and guest links enabled in Labs.
+            In T3 Code, open this thread and choose <strong>Share with guest</strong>. Needs T3
+            Connect and guest links in Labs.
           </p>
           <p>
-            For 24 hours, one guest in one browser can see messages, files and output. Each
-            suggestion waits for you to choose <strong>Send</strong> or <strong>Dismiss</strong> in
-            T3 Code.
+            One guest, in one browser, can see messages, files and output for 24 hours. You send or
+            dismiss their suggestions in T3 Code.
           </p>
           <button className="cv-btn" autoFocus onClick={() => share(false)}>
             Close
