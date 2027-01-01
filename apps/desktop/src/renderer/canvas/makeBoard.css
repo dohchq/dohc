@@ -2,7 +2,10 @@
   display:flex;align-items:center;gap:10px;padding:10px 16px;
   color:var(--cv-ink);background:var(--cv-card);border:1px solid var(--cv-line);border-radius:12px;
   font-size:13px;
+  /* Most boards are ready before this would show. */
+  animation:cv-making-in 120ms 400ms backwards;
 }
+@keyframes cv-making-in {from {opacity:0}}
 .cv-panel.cv-make-board {
   width:min(790px,100%);
   & form {gap:10px}

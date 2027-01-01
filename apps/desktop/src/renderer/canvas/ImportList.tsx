@@ -244,7 +244,7 @@ export function ImportList(props: Props) {
     started.current = true;
     void run(setBusy, save, (cause) => setError(cause));
   }, [start]);
-  if (!shown) return <MakingBoard stop={stop && (() => stop.abort())} />;
+  if (!shown) return <MakingBoard stop={stop ? () => stop.abort() : busy ? undefined : close} />;
   const nameInput = (
     <label>
       {board ? "Board name" : "Table name"}
