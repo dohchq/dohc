@@ -1267,6 +1267,48 @@ function Desk({
     if (!places.length || places.some((place) => overlaps(place, view))) return;
     stage.current?.reveal(enclosingBounds(places));
   }
+  async function settleList({ list, cards }: Step, to: Side) {
+    if (!list) return;
+    const { startOver } = list;
+    list.startOver = undefined;
+    // Any other widget of this list or one of its records, on any canvas. One that can't be read may be.
+    const usedElsewhere = async () => {
+      if (unavailableIds.length) return true;
+      const own = new Set(cards.map((card) => card.id));
+      const others = allRecords.flatMap((r) => r.layout.cards.filter((card) => !own.has(card.id)));
+      const { sources, missed } = await resolveCardsReporting(workspaceId, [
+        ...new Set(workReferences(others)),
+      ]);
+      return (
+        missed ||
+        [...sources.values()].some(
+          (source) => source.kind === "table" && source.datasetId === list.datasetId,
+        )
+      );
+    };
+    try {
+      if (to === "after") await list.restore();
+      else {
+        const archived = await list.archive(usedElsewhere);
+        if (live.current && !archived) notice(list.name + " is still in your Library.");
+        else if (live.current && !startOver)
+          notice(
+            list.name + " is archived. Redo brings it back, or open it in Files to restore it.",
+          );
+      }
+    } catch (cause) {
+      if (live.current)
+        report(
+          to === "after"
+            ? "Couldn’t restore " + list.name + ". Open it in Files to restore it."
+            : "The board is off the canvas. Couldn’t archive " + list.name + ".",
+          cause,
+        );
+    }
+    if (!live.current) return;
+    refresh();
+    startOver?.();
+  }
   undo.desk = {
     edit: (canvas, change) =>
       flushSync(() =>
@@ -1282,11 +1324,14 @@ function Desk({
     isOpen,
     saveThreads,
     show: showStep,
-    refuse: (canvas, step) =>
+    settleList: (step, to) => void settleList(step, to),
+    refuse: (canvas, step) => {
+      if (step.list) step.list.startOver = undefined;
       refuseOn(canvas, [
         ...step.cards.map(({ id }) => id),
         ...step.threads.map(({ linkId }) => "thread:" + linkId),
-      ]),
+      ]);
+    },
   };
   const [drawing, setDrawing] = useState<string>();
   const drawHere =
@@ -3380,23 +3425,9 @@ function Desk({
         }
         return placed.layout;
       };
-      let startOver = false;
-      const undone =
-        board?.discard &&
-        (() => {
-          const ids = new Set(step.cards.map((card) => card.id));
-          const shared = [...layerDeskRef.current.recordsById.values()].some((each) =>
-            each.layout.cards.some(
-              (card) => !ids.has(card.id) && card.reference === items[0]?.reference,
-            ),
-          );
-          void board.discard!(shared).then(() => {
-            if (startOver) board.change?.();
-          });
-        });
       const { changed: placedAll, step } = change(canvas, placeHere, {
         ...prior,
-        ...(undone && { undone }),
+        ...(board?.list && { list: board.list }),
       });
       if (placedAll && hold && passageHolds.has(hold))
         announce("Copied text to a new note. Undo removes it from the canvas.", canvas, step);
@@ -3409,7 +3440,8 @@ function Desk({
             or: {
               label: "Change…",
               run: () => {
-                startOver = true;
+                select(canvas);
+                if (board.list) board.list.startOver = board.change;
                 undo.run(canvas, "before", step);
               },
             },

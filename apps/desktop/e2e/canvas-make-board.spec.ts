@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test";
-import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { editCell } from "./helpers/dataCollection";
@@ -11,6 +10,7 @@ import {
   cleanupDesktopWorkspace,
   createCanvas,
   createTempWorkspace,
+  openHomeFile,
   openWorkspaceFromFirstRun,
   placeCanvasFile,
   widgetMenu,
@@ -60,7 +60,6 @@ test("bring a weekend trip into a board and keep its original files", async () =
     const review = page.getByRole("dialog", { name: "Make a board" });
     await expect(review.getByText("5 cards selected")).toBeVisible();
     await expect(first).toHaveCount(0);
-    expect(existsSync(join(workspace.rootPath, "File board"))).toBe(false);
     const checklists = review.getByRole("button", { name: "Checklist items" });
     const byFile = review.getByRole("button", { name: "Files", exact: true });
     const include = (name: string) => review.getByRole("checkbox", { name: "Include " + name });
@@ -263,10 +262,17 @@ test("drop files on an empty canvas and make a board from just two piles", async
     await notice.getByRole("button", { name: "Undo" }).click();
     await expect(board).toHaveCount(0);
     await expect(canvas.locator('[data-cv-kind="file"]')).toHaveCount(3);
-    await expect.poll(() => existsSync(join(workspace.rootPath, "Location scout"))).toBe(false);
+    const said = (text: string) =>
+      page.getByTestId("workspace-shell-notice").filter({ hasText: text });
+    await expect(said("Location scout is archived.")).toBeVisible();
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+z" : "Control+y");
+    await expect(board.getByRole("list", { name: "Visit" })).toContainText("Harbour");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(board).toHaveCount(0);
+    await expect(said("Location scout is archived.")).toBeVisible();
     // A board someone worked on outlives Undo.
     await button("Make a board").click();
-    const worked = canvasWidget(page, "File board");
+    const worked = canvasWidget(page, "File board 2");
     const card = worked.getByText("Harbour", { exact: true });
     await expect(card).toBeVisible();
     await cameraStill(page);
@@ -279,14 +285,26 @@ test("drop files on an empty canvas and make a board from just two piles", async
     await expect(doing).toContainText("Harbour");
     await notice.getByRole("button", { name: "Undo" }).click();
     await expect(worked).toHaveCount(0);
-    await expect(
-      page.getByTestId("workspace-shell-notice").filter({ hasText: "File board is still in" }),
-    ).toBeVisible();
+    await expect(said("File board 2 is still in your Library.")).toBeVisible();
     await button("Add").click();
     await button("Board").click();
     await expect(button("Add Location scout, table, Location scout")).toHaveCount(0);
-    await button("Add File board, table, File board").click();
+    await button("Add File board 2, table, File board 2").click();
     await expect(doing).toContainText("Harbour");
+    // So does one with a card placed on its own.
+    await button("Make a board").click();
+    const pinned = canvasWidget(page, "File board 3");
+    await pinned.getByText("Station", { exact: true }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Add to canvas", exact: true }).click();
+    const record = page.getByTestId("canvas-record");
+    await expect(record).toContainText("Station");
+    await notice.getByRole("button", { name: "Undo" }).click();
+    await expect(said("File board 3 is still in your Library.")).toBeVisible();
+    await expect(record).toContainText("Station");
+    // An archived list can come back from Files at any time.
+    const archived = await openHomeFile(page, "Location scout/dataset.json");
+    await archived.getByRole("button", { name: /^Restore/ }).click();
+    await expect(archived).toContainText("Harbour");
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);

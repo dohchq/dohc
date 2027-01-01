@@ -14,7 +14,7 @@ Starting with an empty canvas instead? Type your first sentence straight onto th
 
 On a private local canvas in Main, drop a trip checklist, a packing note and a photo. Choose **Make a board**. The board appears beside them, with a card for each task and one for each file without tasks. Finished tasks start in **Done**. To use fewer files, click the circles beside their titles or **Shift**-click each title first.
 
-The cards are copies, and each one links to its original file. Moving a card leaves the note’s checkboxes alone. **Undo** removes the board and its list. If someone changed the list, or you use it somewhere else, it stays in **+** in the Library.
+The cards are copies, and each one links to its original file. Moving a card leaves the note’s checkboxes alone. **Undo** takes the board away and archives its list. **Redo** brings both back. Later, you can choose **+ → Files → Open file…**, open the list and restore it. If someone changed the list, or you use it somewhere else, Undo leaves it in **+** in the Library.
 
 For a different start, choose **Change…** in the notice. This takes the board back and opens the choices:
 

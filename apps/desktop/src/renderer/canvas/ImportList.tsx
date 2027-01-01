@@ -12,12 +12,12 @@ import { useListAccount } from "../listAccount";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useCollectionTask } from "../useCollectionRequest";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { boardDiscard } from "./boardList";
+import { trackBoardList, type BoardList } from "./boardList";
 import { prepareTable } from "./canvasCells";
 import { reportInstallationFailure } from "../shell/installationNotices";
 import { listNames, type TableSource } from "./canvasNewList";
 import { KeepTablesHere } from "./keepTablesHere";
-import type { CanvasContext, NewBoard, Point } from "./types";
+import type { CanvasContext, Point } from "./types";
 import "./tablePaste.css";
 
 type Attempt = ReturnType<typeof prepareTable> & { source?: TableSource; report?: string };
@@ -120,7 +120,7 @@ export function ImportList(props: Props) {
     attempt.current = null;
     setError(null);
   }
-  function finish(source?: TableSource, discard?: NewBoard["discard"]) {
+  function finish(source?: TableSource, list?: BoardList) {
     attempt.current = null;
     close();
     if (source) {
@@ -128,8 +128,8 @@ export function ImportList(props: Props) {
       if (board)
         ctx.open(source, at, {
           board: {
-            message: discard ? props.message : "Board added. Undo keeps its list in your Library.",
-            ...(discard && { discard, change: props.change }),
+            message: list ? props.message : "Board added. Undo keeps its list in your Library.",
+            ...(list && { list, change: props.change }),
           },
         });
       else ctx.open(source, at);
@@ -138,6 +138,7 @@ export function ImportList(props: Props) {
 
   async function save(signal: AbortSignal) {
     setError(null);
+    const fresh = !attempt.current;
     const job: Attempt =
       attempt.current ??
       prepareTable(
@@ -220,9 +221,13 @@ export function ImportList(props: Props) {
           );
       }
       signal.throwIfAborted();
-      const discard = board && (await boardDiscard(ctx, job.source, job.list.definition.name));
+      // Someone could have edited a list whose import stopped and carried on.
+      const list =
+        board && fresh
+          ? await trackBoardList(workspaceId, job.source, job.list.definition.name)
+          : undefined;
       signal.throwIfAborted();
-      finish(job.source, discard || undefined);
+      finish(job.source, list);
       if (!board)
         ctx.notice(
           name.trim() + " · " + rows.length + " " + (rows.length === 1 ? "row" : "rows") + " saved",

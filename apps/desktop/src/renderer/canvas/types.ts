@@ -5,6 +5,7 @@ import type {
 } from "../../ipc/bridgeContract";
 
 import type { DateChoice } from "../collections/calendarDateChoice";
+import type { BoardList } from "./boardList";
 import type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
 import type { ErrorDetailField } from "../shell/copyDetails";
 import type { ShellError } from "../shell/useShellError";
@@ -46,11 +47,10 @@ export type TypeAheadHold = {
   blank: boolean;
   end: () => void;
 };
-// A board made from files. `discard` takes its new list back after Undo, unless another widget
-// (`shared`) shows it too. `change` starts over with the choices open.
+// A board made from files. Undo archives its new `list`, and `change` starts over with the choices open.
 export type NewBoard = {
   message: string;
-  discard?: (shared: boolean) => Promise<void>;
+  list?: BoardList;
   change?: () => void;
 };
 export interface CanvasContext {

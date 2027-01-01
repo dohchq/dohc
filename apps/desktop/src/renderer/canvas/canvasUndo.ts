@@ -9,6 +9,7 @@ import {
 import { movedBack, removeCard, restoreCard, sameBounds, settings } from "../../canvasPlacement";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
 import { removedCalendar } from "../collections/calendarDateChoice";
+import type { BoardList } from "./boardList";
 import type { CanvasPosition } from "./CanvasStage";
 
 // Undo goes to `before`, Redo to `after`.
@@ -26,8 +27,8 @@ export interface Step {
   nudge?: boolean;
   // For Tidy, the view it was used from.
   view?: CanvasPosition | null;
-  // Runs once Undo has taken the step back. What the step made goes too, so it has no Redo.
-  undone?: () => void;
+  // The list a new board made, which goes and comes back with it.
+  list?: BoardList;
   // Takes its notice off screen, once that notice's Undo is used up.
   dismiss?: () => void;
   // When it was made, counted in steps and presses of Undo and Redo.
@@ -45,6 +46,8 @@ export interface UndoDesk {
   saveThreads(canvas: string, changes: readonly ThreadChange[], to: Side): Promise<SavedThreads>;
   // Brings what a step changed into view.
   show(canvas: string, step: Step, to: Side): void;
+  // Archives or restores the list that came with a step.
+  settleList(step: Step, to: Side): void;
   // Says no to an Undo or Redo that could change nothing of this step.
   refuse(canvas: string, step: Step): void;
 }
@@ -212,8 +215,7 @@ export function createCanvasUndo(session: WorkspaceSession) {
           step.dismiss?.();
           const result = apply(canvas, step, to);
           const { done, failed } = result instanceof Promise ? await result : result;
-          if (done && step.undone) step.undone();
-          else if (done) put(c, other(to), done, pressed);
+          if (done) put(c, other(to), done, pressed);
           // What could not be saved stays, to try again.
           if (failed) put(c, to, failed, pressed);
           if (done || failed) return;
@@ -284,6 +286,7 @@ export function createCanvasUndo(session: WorkspaceSession) {
       if (!changed && !done.length) return failed.length ? { failed: step } : {};
       const applied = { ...kept, threads: done };
       desk.show(canvas, applied, to);
+      if (changed && step.list) desk.settleList(applied, to);
       return {
         done: applied,
         ...(failed.length && { failed: { ...kept, cards: [], threads: failed } }),
