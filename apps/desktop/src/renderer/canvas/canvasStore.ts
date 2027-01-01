@@ -163,7 +163,6 @@ export async function createCanvas(
   workspaceId: string,
   plan: Layout,
   versionId?: string,
-  prepare?: (folder: string) => Promise<void>,
 ): Promise<CanvasRecord> {
   const folderPath = canvasFolder(plan.id);
   const initialSession = reopenKeyOf(workspaceId);
@@ -176,9 +175,6 @@ export async function createCanvas(
     });
     fresh = true;
   } catch (error) {
-    // New notes belong only in the folder this attempt exclusively created.
-    // A retry has the finished references and never runs preparation again.
-    if (prepare) throw error;
     // An interrupted create can leave a valid marker. A read error alone
     // doesn't prove the folder is occupied by someone else's work.
     const versionAtListing = openVersionOf(workspaceId);
@@ -208,9 +204,7 @@ export async function createCanvas(
       );
     }
   }
-  if (fresh) {
-    // Claim the folder before preparing any notes. A retry can only resume
-    // a marked creation. The final save fills in the new references and Room.
+  if (fresh)
     await bridge().createWorkspaceFile({
       workspaceId,
       relativePath: marker(plan.id),
@@ -218,8 +212,6 @@ export async function createCanvas(
       exclusive: true,
       ...(versionId !== undefined && { expectedVersionId: versionId }),
     });
-    if (prepare) await prepare(folderPath);
-  }
   const createRoom = () =>
     bridge().createChatChannel({
       workspaceId,
