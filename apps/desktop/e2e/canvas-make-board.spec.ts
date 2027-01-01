@@ -362,6 +362,7 @@ test("taking a board back from other canvases keeps its list and its choices", a
     await expect(page.getByRole("dialog", { name: "Make a board" })).toContainText(
       "1 card selected",
     );
+    await expect(said("File board 2 is archived.")).toBeVisible();
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);

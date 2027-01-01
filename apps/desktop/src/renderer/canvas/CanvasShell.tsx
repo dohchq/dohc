@@ -1300,29 +1300,33 @@ function Desk({
     }
     if (!live.current) return;
     void refresh();
-    const again = startOver && selected.current === canvas;
-    if (said && !again) notice(said);
-    if (again) startOver();
+    if (said) notice(said);
+    if (selected.current === canvas) startOver?.();
   }
+  async function restoreList(list: BoardList) {
+    try {
+      await list.restore();
+      if (live.current) void refresh();
+    } catch (cause) {
+      if (live.current)
+        report("Couldn’t restore " + list.name + ". Open it in Files to restore it.", cause);
+    }
+  }
+  // Another step can bring back a widget of a list that Undo has archived since.
   async function restoreLists(step: Step, to: Side) {
     const back = step.cards.flatMap((card) => {
       const now = card[to]?.();
-      return now && !card[to === "before" ? "after" : "before"] ? [now] : [];
+      const was = card[to === "before" ? "after" : "before"]?.();
+      return now && now.reference !== was?.reference ? [now] : [];
     });
     if (!back.length || !undo.lists.size) return;
-    const { ids, missed } = await listsIn(back);
-    await Promise.all(
-      [...undo.lists].map(async (list) => {
-        if (list !== step.list && !missed && !ids.has(list.datasetId)) return;
-        try {
-          await list.restore();
-        } catch (cause) {
-          if (live.current)
-            report("Couldn’t restore " + list.name + ". Open it in Files to restore it.", cause);
-        }
-      }),
-    );
-    if (live.current) void refresh();
+    const { ids, missed } = await listsIn(back).catch(() => ({
+      ids: new Set<string>(),
+      missed: true,
+    }));
+    for (const list of undo.lists) if (ids.has(list.datasetId)) void restoreList(list);
+    if (missed && live.current)
+      report("Couldn’t check every list this brought back. Restore an archived one from Files.");
   }
   const [boardAgain, setBoardAgain] = useState<{
     canvas: string;
@@ -1345,8 +1349,9 @@ function Desk({
     saveThreads,
     show: showStep,
     settleLists: (canvas, step, to) => {
-      if (to === "before" && step.list) void archiveList(canvas, step.list);
-      else void restoreLists(step, to);
+      if (!step.list) void restoreLists(step, to);
+      else if (to === "before") void archiveList(canvas, step.list);
+      else void restoreList(step.list);
     },
     refuse: (canvas, step) => {
       if (step.list) step.list.startOver = undefined;
@@ -3464,6 +3469,7 @@ function Desk({
               label: "Change…",
               run: () => {
                 select(canvas);
+                setDrawing(undefined);
                 if (board.list) board.list.startOver = board.change;
                 undo.run(canvas, "before", step);
               },
