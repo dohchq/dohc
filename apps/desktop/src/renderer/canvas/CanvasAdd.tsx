@@ -51,7 +51,7 @@ import { refuse } from "../reducedMotion";
 import { dialogPanel, Overlay } from "../Overlay";
 import { basenameOf, dirnameOf } from "../path";
 import { foldCase } from "../workbench/quick-open-rank";
-import { fittedPageName, pageFileStem } from "../workbench/new-file-name";
+import { fittedPageName, isUntitledPage, pageFileStem } from "../workbench/new-file-name";
 import { CanvasArtwork, CanvasFileIcon } from "./CanvasArtwork";
 import { createMarkdown } from "./CanvasFooter";
 import { normalizeBrowserUrl } from "./browserUrl";
@@ -950,7 +950,7 @@ export function CanvasAdd({
         const group = implementation.has(path) && !(needle && foldCase(title).includes(needle));
         const matches = shortened ? shortenedNotes : items;
         const bucket = literalNote ? literalNotes : group ? grouped : byName ? matches : excerpts;
-        const untitled = excerpt && /^Untitled(?: \d+)?\.md$/i.test(title);
+        const untitled = excerpt && isUntitledPage(path);
         const line = byName ? undefined : matched?.lines.get(path);
         bucket.push({
           title: untitled ? excerpt : title,

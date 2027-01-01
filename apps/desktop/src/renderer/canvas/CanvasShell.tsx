@@ -121,6 +121,7 @@ import { dialogPanel, Overlay } from "../Overlay";
 import { useFocusReturn } from "../ui/focusReturn";
 import { hasBlockingModal, NOT_COLOR_ROW } from "../modalFocus";
 import { openExistingFolder } from "../NewWorkspaceCard";
+import { isUntitledPage } from "../workbench/new-file-name";
 import { type HeadingTarget, type PageEditor, type ScrollTarget } from "../MarkdownView";
 import { basenameOf, isDatasetDescriptor, isHtmlPath } from "../path";
 import { refuse } from "../reducedMotion";
@@ -434,7 +435,9 @@ function cardSource(card: Card, sources: ReadonlyMap<string, Source>): Source | 
 }
 
 function cardHeading(source: Source, running: boolean, title: string | undefined) {
-  if (source.kind === "file") return fileDisplayName(source.path);
+  // A note nobody named goes by its first line. Its file keeps its name.
+  if (source.kind === "file")
+    return (isUntitledPage(source.path) && title) || fileDisplayName(source.path);
   // Relinking keeps the card ID, so its last reported title can belong to another app.
   if (!running && source.kind === "app") return sourceName(source);
   return widgetHeading(source, !running && source.kind === "browser" ? undefined : title);
@@ -5902,7 +5905,11 @@ const CanvasLayer = memo(function CanvasLayer({
       return (
         <span
           className="cv-heading"
-          title={detail && source.kind === "file" ? source.path : undefined}
+          title={
+            source.kind === "file" && (detail || name !== fileDisplayName(source.path))
+              ? source.path
+              : undefined
+          }
         >
           {source.kind === "file" ? <CanvasFileIcon path={source.path} /> : <Icon size={16} />}
           <span>{name}</span>
@@ -6051,6 +6058,10 @@ const CanvasLayer = memo(function CanvasLayer({
             }
           />
         ) : null;
+      if (!d.namesFor.current.has(key))
+        d.namesFor.current.set(key, (title) =>
+          deskRef.current.setNames((old) => (old[key] === title ? old : { ...old, [key]: title })),
+        );
       if (source.kind === "file") {
         // A hidden canvas keeps no HTML running: its scripts and timers stop.
         if (!warmHere || (!visible && isHtmlPath(source.path))) return null;
@@ -6108,6 +6119,7 @@ const CanvasLayer = memo(function CanvasLayer({
                   inUse={activeId === p.id || expandedId === p.id}
                   showing={visible && !expandedId}
                   sync={largeFiles.get(filePath)}
+                  onFirstLine={isUntitledPage(filePath) ? d.namesFor.current.get(key) : undefined}
                   revision={canvasChangedFiles[filePath] ?? 0}
                   {...(landingHere?.card === p.id && landingHere.heading
                     ? { headingTarget: landingHere.heading }
@@ -6126,10 +6138,6 @@ const CanvasLayer = memo(function CanvasLayer({
           </AskInRoom>
         );
       }
-      if (!d.namesFor.current.has(key))
-        d.namesFor.current.set(key, (title) =>
-          deskRef.current.setNames((old) => (old[key] === title ? old : { ...old, [key]: title })),
-        );
       if (source.kind === "browser")
         return (
           <CanvasBrowser
@@ -6260,11 +6268,10 @@ const CanvasLayer = memo(function CanvasLayer({
   );
   const titleOf = (p: Placement) => {
     const key = appKey(canvas, p.id);
-    const detail = p.source?.kind === "file" && fileLabels.get(p.source.path);
-    if (detail && p.source?.kind === "file") return fileDisplayName(p.source.path) + " · " + detail;
-    return p.source
-      ? cardHeading(p.source, runningKeys.has(key), canvasNames[key])
-      : (threadsByKey?.get(p.id)?.title ?? "Widget");
+    if (!p.source) return threadsByKey?.get(p.id)?.title ?? "Widget";
+    const name = cardHeading(p.source, runningKeys.has(key), canvasNames[key]);
+    const detail = p.source.kind === "file" && fileLabels.get(p.source.path);
+    return detail ? name + " · " + detail : name;
   };
   const focusCard = (id: string | null) =>
     id === null ? deskRef.current.setActive(null) : onFocus(id);

@@ -10,6 +10,7 @@ import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { startServerProxy } from "./helpers/selfHostOnboarding";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
+  canvasWidget,
   cleanupDesktopWorkspace,
   closeCanvasSyncSettings,
   closeHomeFile,
@@ -64,6 +65,8 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     await expect(card.getByTestId("view-markdown-source")).toBeVisible();
     await page.keyboard.press("Control+/");
     await expect(card.getByTestId("view-markdown-source")).toBeHidden();
+    // Until someone names the note, its first line does.
+    await expect(card.locator(".cv-heading")).toHaveText("Pick up the prints on Friday");
     const line = editor.getByText("Pick up the prints on Friday");
     await line.hover();
     await line.dblclick({ position: { x: 8, y: 10 } });
@@ -87,6 +90,7 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     const path = (name: string) => join(workspace.rootPath, folder, name);
     await expect.poll(() => readFile(path("Untitled.md"), "utf8")).toContain("on Friday");
     await expect.poll(() => readFile(path("Untitled 2.md"), "utf8")).toContain("Bring envelopes");
+    await expect(canvasWidget(page, "Bring envelopes")).toBeVisible();
     await expect(page.locator(".cv-saving")).toBeEmpty();
     await desktop.close();
     desktop = null;
