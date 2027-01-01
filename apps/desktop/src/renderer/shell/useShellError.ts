@@ -1125,9 +1125,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
   const showSuccessNotice = useCallback(
     (
       message: string,
-      undo?:
-        | (() => void)
-        | { run: () => void; until?: number; or?: { label: string; run: () => void } },
+      undo?: (() => void) | { run: () => void; until: number },
       kind?: ShellErrorKind,
       action?: ShellError["action"],
       target?: NoticeTarget,
@@ -1151,14 +1149,9 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
             ? { action }
             : typeof runUndo === "function"
               ? {
-                  action: {
-                    label: "Undo",
-                    run: runUndo,
-                    ends: true,
-                    ...(timed?.or ? { additional: [timed.or] } : {}),
-                  },
+                  action: { label: "Undo", run: runUndo, ends: true },
                   read: true,
-                  ...(timed?.until
+                  ...(timed
                     ? {
                         undoUntil: timed.until,
                         lastLine: `You can undo this until ${formatClock(timed.until)}.`,

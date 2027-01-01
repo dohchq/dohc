@@ -6,7 +6,6 @@
   "exports": {
     ".": "./src/index.ts",
     "./table": "./src/table/TableView.tsx",
-    "./text-link": "./src/textLink.ts",
     "./record": "./src/record/RecordProperties.tsx",
     "./tooltip": "./src/tooltip.tsx",
     "./record-label": "./src/recordLabel.ts",

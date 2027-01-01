@@ -6,15 +6,7 @@ import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import type { WorkspaceListingVisibility } from "../../ipc/bridgeContract";
-import {
-  Layout,
-  canvasFolder,
-  isMain,
-  marker,
-  print,
-  widgetSource,
-  isWorkCard,
-} from "../../canvasLayout";
+import { Layout, canvasFolder, marker, print, widgetSource, isWorkCard } from "../../canvasLayout";
 export {
   Layout,
   canvasFolder,
@@ -171,7 +163,6 @@ export async function createCanvas(
   workspaceId: string,
   plan: Layout,
   versionId?: string,
-  prepare?: (folder: string) => Promise<void>,
 ): Promise<CanvasRecord> {
   const folderPath = canvasFolder(plan.id);
   const initialSession = reopenKeyOf(workspaceId);
@@ -184,9 +175,6 @@ export async function createCanvas(
     });
     fresh = true;
   } catch (error) {
-    // New notes belong only in the folder this attempt exclusively created.
-    // A retry has the finished references and never runs preparation again.
-    if (prepare) throw error;
     // An interrupted create can leave a valid marker. A read error alone
     // doesn't prove the folder is occupied by someone else's work.
     const versionAtListing = openVersionOf(workspaceId);
@@ -216,9 +204,7 @@ export async function createCanvas(
       );
     }
   }
-  if (fresh) {
-    // Claim the folder before preparing any notes. A retry can only resume
-    // a marked creation. The final save fills in the new references and Room.
+  if (fresh)
     await bridge().createWorkspaceFile({
       workspaceId,
       relativePath: marker(plan.id),
@@ -226,8 +212,6 @@ export async function createCanvas(
       exclusive: true,
       ...(versionId !== undefined && { expectedVersionId: versionId }),
     });
-    if (prepare) await prepare(folderPath);
-  }
   const createRoom = () =>
     bridge().createChatChannel({
       workspaceId,
@@ -305,7 +289,19 @@ export async function loadHome(workspaceId: string, signal?: AbortSignal) {
   const reading = new AbortController();
   const onAbort = () => reading.abort(signal?.reason);
   signal?.addEventListener("abort", onAbort, { once: true });
-  const canvases = readAllCanvases(workspaceId, reading.signal);
+  const canvases = bridge()
+    .listChatChannels({ workspaceId, localOnly: true, omitFileThreads: true })
+    .then(({ channels }) => {
+      const ids = new Set<string>();
+      for (const c of channels) {
+        if (isRoom(c) && c.folderPath && isCanvasFolder(c.folderPath))
+          ids.add(c.folderPath.slice("canvas-".length));
+      }
+      return readCanvases(workspaceId, [...ids], channels, reading.signal).then((read) => ({
+        ...read,
+        ids,
+      }));
+    });
   const listing = bridge().listWorkspaceFiles({ workspaceId, allowCached: true });
   try {
     const [files, read] = await Promise.all([listing, canvases]);
@@ -327,21 +323,6 @@ export async function loadHome(workspaceId: string, signal?: AbortSignal) {
     signal?.removeEventListener("abort", onAbort);
     reading.abort();
   }
-}
-
-/** Every canvas whose Room is in this home, as saved now. */
-export async function readAllCanvases(workspaceId: string, signal?: AbortSignal) {
-  const { channels } = await bridge().listChatChannels({
-    workspaceId,
-    localOnly: true,
-    omitFileThreads: true,
-  });
-  const ids = new Set<string>();
-  for (const c of channels) {
-    if (isRoom(c) && c.folderPath && isCanvasFolder(c.folderPath))
-      ids.add(c.folderPath.slice("canvas-".length));
-  }
-  return { ...(await readCanvases(workspaceId, [...ids], channels, signal)), ids };
 }
 
 const CANVAS_READS = 16;
@@ -383,35 +364,7 @@ export async function threadsOn(workspaceId: string, canvasId: string) {
   return (await bridge().listCanvasThreads({ workspaceId, canvasId })) ?? [];
 }
 
-export async function referenceFor(workspaceId: string, source: Source, retained?: string) {
-  // Another device or version can have a different reference to the same work.
-  // Resolve the one we were given again so a replacement at the path can't take its place.
-  if (retained !== undefined) {
-    const { links } = await bridge().describeWorkReferences({
-      workspaceId,
-      references: [retained],
-    });
-    const link = links.find((entry) => entry.reference === retained);
-    const here =
-      link && isMain(link.versionId) ? widgetSource(link.open, link.versionId) : undefined;
-    if (source.kind === "file" && here?.kind === "file" && here.path === source.path)
-      return retained;
-    if (
-      source.kind === "table" &&
-      source.recordId === undefined &&
-      here?.kind === "table" &&
-      here.recordId === undefined &&
-      here.path === source.path &&
-      here.datasetId === source.datasetId &&
-      here.tableId === source.tableId
-    )
-      return retained;
-    throw Error(
-      source.kind === "file"
-        ? "This file moved or is unavailable. Open the link again to find the original."
-        : "This list changed or is unavailable. Open its menu again.",
-    );
-  }
+export async function referenceFor(workspaceId: string, source: Source) {
   if (source.kind === "room" || source.kind === "browser") return source.kind;
   return bridge().makeWorkReference({
     workspaceId,

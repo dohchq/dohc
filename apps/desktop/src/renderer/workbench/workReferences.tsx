@@ -4,7 +4,6 @@ import {
   Fragment,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useSyncExternalStore,
@@ -58,12 +57,9 @@ import {
 // keeps the answer to its newest read. One store
 // serves one workspace; the shell makes a new one when its workspace
 // changes, and an answer for the old one is dropped.
-type LinkView = WorkReferenceView & { fileRevision?: string };
-type FileRevision = (path: string) => string;
-
 export interface WorkReferenceLinks {
   readonly scope: string;
-  view(reference: string): LinkView | undefined;
+  view(reference: string): WorkReferenceView | undefined;
   want(reference: string): void;
   subscribe(listener: () => void): () => void;
   open(reference: string, openIn?: OpenIn): Promise<void>;
@@ -85,15 +81,10 @@ const UNAVAILABLE_FRESH_MS = 10_000;
 const BATCH = 64;
 
 export interface WorkReferenceHandlers {
-  open(target: WorkReferenceOpen, openIn?: OpenIn, reference?: string): boolean | void;
+  open(target: WorkReferenceOpen, openIn?: OpenIn): boolean | void;
   failed(error: unknown, retry: () => void): void;
   isCollectionFolder?: (folder: string) => boolean;
 }
-
-type LinkStore = WorkReferenceLinks & {
-  updateFiles(revision: FileRevision | undefined): void;
-  dispose(): void;
-};
 
 export function createWorkReferenceLinks(
   workspaceId: string,
@@ -101,11 +92,10 @@ export function createWorkReferenceLinks(
   describe = async (references: string[]) =>
     (await bridge().describeWorkReferences({ workspaceId, references })).links,
   scope = "0",
-): LinkStore {
-  let currentRevision: FileRevision | undefined;
-  const views = new Map<string, { view: LinkView; at: number }>();
+): WorkReferenceLinks & { dispose(): void } {
+  const views = new Map<string, { view: WorkReferenceView; at: number }>();
   const queued = new Set<string>();
-  const asking = new Map<string, string[]>();
+  const asking = new Set<string>();
   const listeners = new Set<() => void>();
   // The newest read of each link, so an older answer cannot replace a newer one.
   const newest = new Map<string, number>();
@@ -114,31 +104,14 @@ export function createWorkReferenceLinks(
   let disposed = false;
   let latestOpen = 0;
 
-  function queue(reference: string) {
-    queued.add(reference);
-    if (scheduled) return;
-    scheduled = true;
-    queueMicrotask(flush);
-  }
-
   function read(references: string[]) {
-    const revision = currentRevision;
     const at = ++reads;
     for (const reference of references) newest.set(reference, at);
     return describe(references).then((answer) => {
       if (disposed) return answer;
       const now = Date.now();
-      for (const view of answer) {
-        if (newest.get(view.reference) !== at) continue;
-        if (revision && view.open?.to === "file") {
-          const fileRevision = revision(view.open.path);
-          if (fileRevision !== currentRevision?.(view.open.path)) {
-            queue(view.reference);
-            continue;
-          }
-          views.set(view.reference, { view: { ...view, fileRevision }, at: now });
-        } else views.set(view.reference, { view, at: now });
-      }
+      for (const view of answer)
+        if (newest.get(view.reference) === at) views.set(view.reference, { view, at: now });
       for (const listener of listeners) listener();
       return answer;
     });
@@ -150,47 +123,35 @@ export function createWorkReferenceLinks(
     queued.clear();
     for (let at = 0; at < references.length && !disposed; at += BATCH) {
       const batch = references.slice(at, at + BATCH);
-      for (const reference of batch) asking.set(reference, batch);
+      for (const reference of batch) asking.add(reference);
       // A failed read leaves the link as it was; a link that still shows asks again.
       void read(batch)
         .catch(() => {})
         .finally(() => {
-          // A move during the read can already have started a newer batch.
-          for (const reference of batch)
-            if (asking.get(reference) === batch) asking.delete(reference);
+          for (const reference of batch) asking.delete(reference);
         });
     }
   }
 
-  const links: LinkStore = {
+  const links: WorkReferenceLinks & { dispose(): void } = {
     scope: `${workspaceId}:${scope}`,
-    updateFiles(revision) {
-      if (currentRevision === revision) return;
-      currentRevision = revision;
-      for (const listener of listeners) listener();
-    },
-    view(reference) {
-      const view = views.get(reference)?.view;
-      // Two files can trade names between directory listings. Never fetch a
-      // new thumbnail with the path from an older resolution of the link.
-      if (view?.open?.to === "file" && view.fileRevision !== currentRevision?.(view.open.path))
-        return undefined;
-      return view;
-    },
+    view: (reference) => views.get(reference)?.view,
     want(reference) {
       const known = views.get(reference);
       const fresh =
         known &&
-        links.view(reference) &&
         Date.now() - known.at < (known.view.kind === null ? UNAVAILABLE_FRESH_MS : FRESH_MS);
       if (disposed || fresh || asking.has(reference) || queued.has(reference)) return;
-      queue(reference);
+      queued.add(reference);
+      if (scheduled) return;
+      scheduled = true;
+      queueMicrotask(flush);
     },
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    async open(reference, openIn) {
+    async open(reference, ...openIn) {
       if (disposed) return;
       const ticket = ++latestOpen;
       let answer: WorkReferenceView[];
@@ -198,13 +159,13 @@ export function createWorkReferenceLinks(
         answer = await read([reference]);
       } catch (error) {
         if (!disposed && ticket === latestOpen)
-          handlers.failed(error, () => void links.open(reference, openIn));
+          handlers.failed(error, () => void links.open(reference, ...openIn));
         return;
       }
       const target = answer.find((view) => view.reference === reference)?.open;
       if (!disposed && ticket === latestOpen && target) {
         // A record opens in its own widget. Don't redirect a nearby table to it too.
-        handlers.open(target, openIn, reference);
+        handlers.open(target, ...openIn);
       }
     },
     openTarget(target) {
@@ -230,10 +191,6 @@ export function useWorkReferenceLinks(
   workspaceId: string,
   handlers: WorkReferenceHandlers,
   versionEpoch = 0,
-  // An open list stays mounted across renames. Retire cached labels and
-  // in-flight lookups when its stable directory listing changes.
-  fileListing?: readonly unknown[],
-  fileRevision?: FileRevision,
 ): WorkReferenceLinks {
   const latest = useRef(handlers);
   latest.current = handlers;
@@ -249,9 +206,8 @@ export function useWorkReferenceLinks(
         undefined,
         String(versionEpoch),
       ),
-    [workspaceId, versionEpoch, fileListing],
+    [workspaceId, versionEpoch],
   );
-  useLayoutEffect(() => links.updateFiles(fileRevision), [links, fileRevision]);
   useEffect(() => () => links.dispose(), [links]);
   return links;
 }
@@ -580,25 +536,21 @@ export function WorkRef(props: { reference: string; interactive: boolean; testId
   return <WorkRefChip {...props} />;
 }
 
-export function useWorkReferenceView(links: WorkReferenceLinks | null, reference: string) {
-  const view = useSyncExternalStore(links?.subscribe ?? noLinks, () => links?.view(reference));
-  const missing = !view;
-  useEffect(() => links?.want(reference), [links, reference, missing]);
+function WorkRefChip(props: { reference: string; interactive: boolean; testId?: string }) {
+  const links = useContext(WorkReferences);
+  const workspaceId = useShownWorkspaceId();
+  const view = useSyncExternalStore(links?.subscribe ?? noLinks, () =>
+    links?.view(props.reference),
+  );
+  useEffect(() => links?.want(props.reference), [links, props.reference]);
   // A link not yet read, or read as unavailable, is read again while it
   // shows, counted from its last answer.
   const settled = view !== undefined && view.kind !== null;
   useEffect(() => {
     if (!links || settled) return;
-    const timer = setInterval(() => links.want(reference), UNAVAILABLE_FRESH_MS);
+    const timer = setInterval(() => links.want(props.reference), UNAVAILABLE_FRESH_MS);
     return () => clearInterval(timer);
-  }, [links, reference, settled, view]);
-  return view;
-}
-
-function WorkRefChip(props: { reference: string; interactive: boolean; testId?: string }) {
-  const links = useContext(WorkReferences);
-  const workspaceId = useShownWorkspaceId();
-  const view = useWorkReferenceView(links, props.reference);
+  }, [links, props.reference, settled, view]);
   const testId = props.testId ? `${props.testId}-work-link` : undefined;
   const onOpen =
     props.interactive && links

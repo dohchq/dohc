@@ -4,51 +4,12 @@ import { preloadableLazy } from "../preloadableLazy";
 export const LazyCanvasAdd = preloadableDialog(() =>
   import("./CanvasAdd").then((mod) => mod.CanvasAdd),
 );
-export const LazyCanvasNextRound = preloadableDialog(
-  () => import("./CanvasNextRound").then((mod) => mod.CanvasNextRound),
-  "Next round",
-);
-export const LazyCanvasRehearsal = preloadableDialog(
-  () => import("./CanvasRehearsal").then((mod) => mod.CanvasRehearsal),
-  "Rehearse changes",
-);
-export const LazyRehearsalReview = preloadableDialog(
-  () => import("./RehearsalReview").then((mod) => mod.RehearsalReview),
-  "Compare rehearsal",
-);
 export const LazyCanvasTablePaste = preloadableDialog(
   () => import("./CanvasTablePaste").then((mod) => mod.CanvasTablePaste),
   "Paste as table",
 );
-export const LazyCanvasMakeBoard = preloadableDialog(() =>
-  import("./CanvasMakeBoard").then((mod) => mod.CanvasMakeBoard),
-);
 export const LazyCanvasHistory = preloadableDialog(() =>
   import("./CanvasHistory").then((mod) => mod.CanvasHistory),
-);
-export const LazyCanvasPlay = preloadableDialog(
-  () => import("./CanvasPlay").then((mod) => mod.CanvasPlay),
-  "Play canvas",
-);
-export const LazyStoryExport = preloadableDialog(
-  () => import("./StoryExport").then((mod) => mod.StoryExport),
-  "Save playable copy",
-);
-export const LazyCanvasTimeLens = preloadableDialog(
-  () => import("./CanvasTimeLens").then((mod) => mod.CanvasTimeLens),
-  "Time lens",
-);
-export const LazyCanvasTakes = preloadableDialog(
-  () => import("./CanvasTakes").then((mod) => mod.CanvasTakes),
-  "Note versions",
-);
-export const LazyCanvasImageCompare = preloadableDialog(
-  () => import("./CanvasImageCompare").then((mod) => mod.CanvasImageCompare),
-  "Compare images",
-);
-export const LazyCanvasPictureWall = preloadableDialog(
-  () => import("./CanvasPictureWall").then((mod) => mod.CanvasPictureWall),
-  "Try another picture",
 );
 export const LazyCanvasPublish = preloadableLazy(() =>
   import("./CanvasPublish").then((mod) => mod.CanvasPublish),

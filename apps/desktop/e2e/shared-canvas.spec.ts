@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { connectDesktopMcp } from "@dohc/mcp/capability-exposure-fixture";
 import { withReceivedCanvas, canvasLists, canvasGrant } from "./helpers/receivedCanvas";
 import { parseCliResult } from "@dohc/cli/protocol";
@@ -29,48 +29,6 @@ const OWNER = "e2e-canvas-owner";
 const RECIPIENT = "e2e-canvas-recipient";
 const EDITOR = "e2e-canvas-editor";
 const OWNER_WS = "shared-canvas-owner";
-
-// Play moves the camera. Measure the widgets on the canvas, independently of that camera.
-async function checkReceivedPlay(page: Page, title: string, files: string[]) {
-  const layout = () =>
-    page.locator(".cv-shared .cv-card").evaluateAll((cards) =>
-      cards.map((card) => {
-        const { transform, width, height } = (card as HTMLElement).style;
-        return [card.getAttribute("data-cv-id"), transform, width, height];
-      }),
-    );
-  const before = await layout();
-  expect(before.length).toBeGreaterThan(files.length);
-  const launch = page.getByRole("button", { name: "Play canvas", exact: true });
-  await launch.click();
-  const play = page.getByRole("dialog", { name: `Play ${title}`, exact: true });
-  const status = play.getByRole("status");
-  const excluded = /Room|Not shared|Prices|Secret price|Supplier|Private quote|Packing/;
-  const visited: string[] = [];
-  for (let i = 0; i < files.length; i++) {
-    if (i) await page.keyboard.press("ArrowRight");
-    await expect(status).toContainText(`${i + 1} of ${files.length}`);
-    await expect(play).not.toContainText(excluded);
-    const name = await status.locator("strong").innerText();
-    const widget = canvasWidget(page, name);
-    await expect(widget).toHaveAttribute("data-cv-active");
-    await expect(widget).toBeInViewport({ ratio: 0.9 });
-    visited.push(name);
-  }
-  expect(visited.sort()).toEqual(files.toSorted());
-  const map = play.getByRole("button", { name: "Route map" });
-  if (files.length === 1) await expect(map).toHaveCount(0);
-  else {
-    await map.click();
-    const choices = play.getByRole("region", { name: "Route map" }).getByRole("button");
-    await expect(choices).toHaveCount(files.length);
-    for (const name of files) await expect(choices.getByText(name, { exact: true })).toBeVisible();
-    await expect(play).not.toContainText(excluded);
-  }
-  await play.getByRole("button", { name: "Exit Play" }).click();
-  await expect(launch).toBeFocused();
-  expect(await layout()).toEqual(before);
-}
 
 // The owner shares one canvas folder by name and grants the recipient one of
 // its two lists. The recipient opens it in the isolated shared view and sees
@@ -202,8 +160,6 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
       await expect(page.getByRole("menuitem", { name: /^Remove/ })).toHaveCount(0);
       await page.keyboard.press("Escape");
 
-      // Stock has its own grant. Only Plan is a shared file, and the Room is private.
-      await checkReceivedPlay(page, title, ["Plan"]);
       await page.getByRole("tab", { name: "Files", exact: true }).click();
       await expect(
         page
@@ -471,8 +427,6 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     };
     recipient = await launchDesktopApp({ workspace: recipientTemp });
     await openShare(recipient, shared.shareCode, false);
-    // Packing is shared but has no widget. Both placed pages are reachable in Play.
-    await checkReceivedPlay(recipient.page, title, ["Plan", "Menu"]);
 
     // The owner raises the share to Edit in the sheet, in one click.
     await level.click();

@@ -4,6 +4,9 @@ import { constants } from "node:fs";
 import {
   chmod,
   copyFile,
+  lstat,
+  mkdir,
+  mkdtemp,
   readdir,
   realpath,
   rmdir,
@@ -13,12 +16,6 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isInsideOrUnknown } from "../security/pathContainment";
-import {
-  discardUnopenedCopy,
-  isRealFolder,
-  openedCopyFolder,
-  removeOpenedCopy,
-} from "./openedCopy";
 import { SHARED_WITH_ME_FOLDER } from "./createWorkspaceFolder";
 import type { RegistryEntry } from "./registryStore";
 import { shareViewIsPresent } from "./shareViewMarker";
@@ -28,7 +25,8 @@ import { shareViewIsPresent } from "./shareViewMarker";
 // app asks before saving it anywhere. The copies live in the profile folder,
 // which only one running dohc uses. Each copy gets a fresh folder inside this
 // run's folder. Quit cleans up this run's copies and the next start retries
-// earlier runs. Other apps can save files beside those copies.
+// earlier runs. Other apps can save files beside those copies, so nothing here
+// removes a folder that still holds something else.
 
 export interface MarkedCopies {
   /** This run's folder, inside the profile's `opened` folder. */
@@ -127,25 +125,44 @@ export async function markedCopyOf(copies: MarkedCopies, source: string): Promis
   let folder: string | undefined;
   let created: string | undefined;
   try {
-    folder = await openedCopyFolder(copies.folder);
+    for (const path of [dirname(copies.folder), copies.folder]) {
+      await mkdir(path, { recursive: true, mode: 0o700 });
+      if (!(await isRealFolder(path))) throw new Error(`${path} is a link or not a folder.`);
+    }
+    folder = await mkdtemp(join(copies.folder, "open-"));
     const target = join(folder, basename(source));
-    await copies.copy(source, target);
+    // A copy can fail after it starts the file.
     created = target;
+    await copies.copy(source, target);
     // Mark first: neither system writes the mark to a read-only file.
     await copies.mark(target);
     await chmod(target, 0o444);
     return target;
   } catch (error) {
-    if (folder) await discardUnopenedCopy(folder, created).catch(() => undefined);
+    if (created) await unlink(created).catch(() => undefined);
+    if (folder) await rmdir(folder).catch(() => undefined);
     throw new MarkedCopyError(error);
   }
+}
+
+// A Save As dialog can leave anything beside a copy, even another read-only
+// file. Only a lone read-only file is still the copy we made.
+async function removeCopy(folder: string) {
+  if (!(await isRealFolder(folder))) return;
+  const names = await readdir(folder);
+  if (names.length === 1) {
+    const file = join(folder, names[0]!);
+    const info = await lstat(file);
+    if (info.isFile() && info.nlink === 1 && (info.mode & 0o222) === 0) await unlink(file);
+  }
+  await rmdir(folder);
 }
 
 async function removeRun(run: string) {
   if (!(await isRealFolder(dirname(run))) || !(await isRealFolder(run))) return;
   for (const name of await readdir(run)) {
     if (/^open-[a-zA-Z0-9]{6}$/u.test(name))
-      await removeOpenedCopy(join(run, name)).catch(() => undefined);
+      await removeCopy(join(run, name)).catch(() => undefined);
   }
   await rmdir(run).catch(() => undefined);
 }
@@ -167,4 +184,10 @@ export async function removeEarlierMarkedCopies(copies: MarkedCopies): Promise<v
     else if (/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u.test(entry.name))
       await removeRun(path).catch(() => undefined);
   }
+}
+
+// A link here would lead outside, so dohc works only through a real folder.
+async function isRealFolder(path: string): Promise<boolean> {
+  const info = await lstat(path).catch(() => null);
+  return info !== null && !info.isSymbolicLink() && info.isDirectory();
 }

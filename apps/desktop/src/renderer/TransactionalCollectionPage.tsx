@@ -221,7 +221,6 @@ export interface TransactionalCollectionPageProps extends CollectionResources {
     compact?: boolean;
     value: CollectionTableView;
     change(view: CollectionTableView, defer?: DateChoice): void;
-    openBeside?(view: CollectionTableView): void;
     offerHistory?(id: string, name: string, open: () => void): () => void;
     addRecordToCanvas?(recordId: string | number, title: string): void;
     /** Answers once whether a table just made here may start its first record. */
@@ -3449,11 +3448,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             !!props.onAddDateField),
       );
   const criteria = { search: query.search, filters: query.filters ?? [], sort: query.sort ?? null };
-  const showLayout = (kind: CollectionTableView["kind"], beside = false) => {
+  const showLayout = (kind: CollectionTableView["kind"]) => {
     if (placement) {
       if (kind === placement.value.kind) return;
-      const change = beside ? placement.openBeside : placement.change;
-      change?.({
+      placement.change({
         viewId: placement.value.viewId,
         name: kind,
         kind,
@@ -4017,20 +4015,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     fields.every((field) => field.type === "text");
   const widgetEntries = (): MenuEntry[] => {
     const entries: MenuEntry[] = [];
-    if (placement?.openBeside) {
-      for (const tab of tabs) {
-        if (tab.kind === placement.value.kind || (tab.kind === "calendar" && !dateFields.length))
-          continue;
-        entries.push({
-          id: "beside:" + tab.id,
-          label: "Show " + tab.name.toLowerCase() + " beside " + placement.value.kind,
-          icon: icon(PanelsTopLeft),
-          disabled: paused,
-          onSelect: () => showLayout(tab.kind, true),
-        });
-      }
-      if (entries.length) entries.push("separator");
-    }
     if (tabs.length > 1 || !tabs.some((tab) => tab.kind === placement?.value.kind))
       entries.push(
         { section: "View as" },

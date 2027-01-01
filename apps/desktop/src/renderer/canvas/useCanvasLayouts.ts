@@ -19,7 +19,6 @@ import {
   marker,
   markerId,
   mergeLayout,
-  readAllCanvases,
   readCanvases,
   sameCanvas,
   saveCanvas,
@@ -596,19 +595,8 @@ export function useCanvasLayouts(
     return true;
   }
 
-  // Every layout once what is being saved has landed: as saved, other windows' changes too, and as shown
-  // here. Null when one of them can't be read.
-  async function settledLayouts(): Promise<Layout[] | null> {
-    await Promise.all(writers.current.values());
-    const saved = await readAllCanvases(workspaceId);
-    if (saved.unavailable.length || [...latest.current.keys()].some((id) => !saved.ids.has(id)))
-      return null;
-    return [...saved.records, ...latest.current.values()].map((r) => r.layout);
-  }
-
   return {
     records,
-    settledLayouts,
     setDeleted,
     edit,
     insert,

@@ -1,4 +1,4 @@
-import { canvasBackground, inkPath } from "@dohc/workspace-contracts/canvas";
+import { canvasBackground } from "@dohc/workspace-contracts/canvas";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import {
   AppWindow,
@@ -7,7 +7,6 @@ import {
   LockKeyhole,
   MessageCircle,
   Play,
-  Route,
   Square,
   Table2,
 } from "lucide-react";
@@ -46,12 +45,9 @@ import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { CanvasFileIcon } from "./CanvasArtwork";
 import { backgroundPictureUrl, CanvasBackground } from "./CanvasBackground";
 import { CanvasFile, type FileContext } from "./CanvasFile";
-import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./CanvasStage";
+import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
 import { AccountGate } from "../AccountGate";
-import { preloadableDialog } from "../DialogBoundary";
-import { useFocusReturn } from "../ui/focusReturn";
 import { CanvasZoom } from "./CanvasZoom";
-import { isPlayable } from "./canvasPlayModel";
 import { sourceName } from "./canvasReport";
 import { readLayout, resolveCardsReporting } from "./canvasStore";
 import { SharedCanvasApp } from "./SharedCanvasApp";
@@ -99,8 +95,6 @@ type Props = {
   refreshCauses: RefreshCauses;
   accessEnded: boolean;
   allowsFor: (path: string) => PathAllows;
-  // This copy still belongs to the recipient, including while offline.
-  canPlay: boolean;
   // Whether this person has Edit on the canvas itself, so may move its widgets.
   canArrange: boolean;
   // Brings the owner's latest copy in now.
@@ -117,10 +111,6 @@ type Props = {
 };
 
 const ICONS = { room: MessageCircle, app: AppWindow, browser: Globe, table: Table2 };
-const SharedCanvasPlay = preloadableDialog(
-  () => import("./SharedCanvasPlay").then((mod) => mod.SharedCanvasPlay),
-  "Opening Play…",
-);
 // Widgets a shared canvas doesn't open. A web page would load in this
 // person's signed-in browser.
 const LATER: Record<"room" | "browser", string> = {
@@ -321,7 +311,6 @@ export function SharedCanvas(props: Props) {
   const [titles, setTitles] = useState<Record<string, string>>({});
   const zoomLabel = useRef<HTMLButtonElement>(null);
   const camera = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
-  const position = useRef<CanvasPosition | null>(null);
   const fitted = useRef(false);
   useLayoutEffect(() => {
     if (fitted.current || !placements.length) return;
@@ -355,17 +344,8 @@ export function SharedCanvas(props: Props) {
     }),
     [workspaceId, files, folders, report, notice, onOpenFile],
   );
-  const fileTitle = useCallback(
-    ({ source }: Placement) => {
-      if (source?.kind !== "file") return "";
-      const collection = collectionAt(source.path);
-      return collection === null ? fileDisplayName(source.path) : basenameOf(collection);
-    },
-    [collectionAt],
-  );
   const renderTitle = useCallback(
-    (card: Placement) => {
-      const { id, source } = card;
+    ({ id, source }: Placement) => {
       const heading = (icon: ReactNode, label: string) => (
         <span className="cv-heading">
           {icon}
@@ -376,19 +356,16 @@ export function SharedCanvas(props: Props) {
       if (!source && apps.has(id) && available.get(id) === apps.get(id))
         return heading(<AppWindow size={16} />, "Shared app");
       if (!source) return heading(<LockKeyhole size={16} />, "Not shared");
-      if (source.kind === "file")
-        return heading(
-          collectionAt(source.path) !== null ? (
-            <Table2 size={16} />
-          ) : (
-            <CanvasFileIcon path={source.path} />
-          ),
-          fileTitle(card),
-        );
+      if (source.kind === "file") {
+        const collection = collectionAt(source.path);
+        return collection !== null
+          ? heading(<Table2 size={16} />, basenameOf(collection))
+          : heading(<CanvasFileIcon path={source.path} />, fileDisplayName(source.path));
+      }
       const Icon = ICONS[source.kind];
       return heading(<Icon size={16} />, sourceName(source));
     },
-    [apps, available, collectionAt, fileTitle, lists, titles],
+    [apps, available, collectionAt, lists, titles],
   );
   const renderBody = useCallback(
     ({ id, source, bounds }: Placement) => {
@@ -527,38 +504,14 @@ export function SharedCanvas(props: Props) {
   );
 
   const reduced = useReducedMotion();
-  const folder = canvasFolder(canvasId);
-  const paths = useMemo(
-    () => new Set(files.flatMap((file) => (file.kind === "file" ? [file.path] : []))),
-    [files],
-  );
-  // A reference can outlive its file. Only visit files both resolved in this
-  // share and still listed here. Apps, lists with separate grants and Room
-  // keep their own opening and access checks.
-  const stops = useMemo(
+  const found = useMemo(
     () =>
-      placements.filter(
-        (p) => p.source?.kind === "file" && paths.has(p.source.path) && isPlayable(p),
+      canvasBackground(
+        canvasFolder(canvasId),
+        new Set(files.flatMap((file) => (file.kind === "file" ? [file.path] : []))),
       ),
-    [placements, paths],
+    [files, canvasId],
   );
-  const canPlay =
-    props.canPlay &&
-    !!value &&
-    !value.layout.deleted &&
-    !canvas.error &&
-    !expanded &&
-    stops.length > 0;
-  const hasDrawing = paths.has(inkPath(folder));
-  const [route, setRoute] = useState<"drawing" | "layout" | null>(null);
-  const launch = useRef<HTMLButtonElement>(null);
-  // Keep the original trigger through both the loading dialog and Play.
-  useFocusReturn(!!route, launch);
-  // A newly arrived drawing waits until the next Play. A removed one
-  // cannot keep its arrows or finish opening after it has gone.
-  if (route && (!canPlay || (route === "drawing" && !hasDrawing))) setRoute(null);
-
-  const found = canvasBackground(folder, paths);
   const page = found?.page;
   // Someone else's code waits for this person to start it, each time they open
   // the canvas and each time it changes, is deleted or their access ends.
@@ -628,10 +581,7 @@ export function SharedCanvas(props: Props) {
           zoomLabel={zoomLabel}
           activeId={active}
           expandedId={expanded}
-          onCamera={(next, chosen) => {
-            camera.current = next;
-            position.current = chosen;
-          }}
+          onCamera={(next) => void (camera.current = next)}
           onFocus={setActive}
           onExpand={(id) => setExpanded(expanded === id ? null : id)}
           {...(canArrange ? { onMove: move, canMove } : {})}
@@ -644,44 +594,10 @@ export function SharedCanvas(props: Props) {
           {canvas.error ? "This canvas can't be shown. Its files are in Files." : "Opening…"}
         </p>
       )}
-      {value && canPlay && route && (
-        <SharedCanvasPlay
-          workspaceId={workspaceId}
-          folder={folder}
-          drawing={route === "drawing"}
-          ctx={{ title: value.layout.title }}
-          placements={stops}
-          stage={stage}
-          position={position}
-          active={stops.some((p) => p.id === active) ? active : null}
-          focus={setActive}
-          title={fileTitle}
-          close={() => setRoute(null)}
-        />
-      )}
       {value && !expanded && (
         <footer className="cv-footer">
           <div className="cv-actions">
             <nav className="cv-dock" aria-label="Canvas tools">
-              {canPlay && (
-                <button
-                  ref={launch}
-                  type="button"
-                  className="cv-btn px-3 whitespace-nowrap"
-                  aria-haspopup="dialog"
-                  title={
-                    stops.length === 1
-                      ? "Focus on the shared file"
-                      : hasDrawing
-                        ? "Follow shared files along arrows or in canvas order"
-                        : "Read shared files in canvas order"
-                  }
-                  onClick={() => setRoute(hasDrawing && stops.length > 1 ? "drawing" : "layout")}
-                >
-                  <Route size={16} color="var(--cv-accent)" aria-hidden />
-                  Play canvas
-                </button>
-              )}
               <div className="cv-zoom">
                 <CanvasZoom stage={stage} label={zoomLabel} zoom={camera.current.zoom} />
               </div>

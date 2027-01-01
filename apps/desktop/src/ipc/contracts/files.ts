@@ -6,7 +6,6 @@ import {
   type UndoRefusal,
 } from "@dohc/workspace-contracts/history-operation";
 import { z } from "zod";
-import { WorkReference } from "@dohc/workspace-contracts/links";
 import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
 import { newFileTextLimitReason, utf8ByteLength } from "../../workspaces/workspaceTextLimits";
 import { MAX_FILE_TOKENS, WRITE_ASSET_MAX_BYTES } from "../bridgeConstants";
@@ -19,7 +18,6 @@ import {
 } from "../channels";
 import {
   PATH_STRING,
-  SAFE_RELATIVE_PATH,
   OPAQUE_ID,
   WORKSPACE_EDITOR_TEXT,
   WORKSPACE_ID,
@@ -129,7 +127,6 @@ export const CreateWorkspaceFolderPayload = z.object({
   workspaceId: WORKSPACE_ID,
   relativePath: PATH_STRING,
   exclusive: z.boolean().optional(),
-  expectedVersionId: z.string().min(1).max(200).optional(),
 });
 
 // rename === move: one engine — F2, inline rename, and drag-drop all call it.
@@ -155,7 +152,6 @@ export const MoveWorkspacePathPayload = z.object({
 export const DeleteWorkspacePathPayload = z.object({
   workspaceId: WORKSPACE_ID,
   relativePath: PATH_STRING,
-  expectedVersionId: z.string().min(1).max(200).optional(),
   emptyFolderOnly: z.boolean().optional(),
   confirmNotVersioned: z.literal(true).optional(),
 });
@@ -222,15 +218,6 @@ const EXPORT_DOCUMENT_SUGGESTED_NAME = z
 export const ExportDocumentFilePayload = z.object({
   workspaceId: WORKSPACE_ID,
   suggestedName: EXPORT_DOCUMENT_SUGGESTED_NAME,
-  // This describes the reviewed selection. The Room and its sharing state
-  // come from the open home after the native picker returns.
-  playable: z
-    .object({
-      channelId: OPAQUE_ID,
-      folder: PATH_STRING,
-      paths: z.array(PATH_STRING).min(1),
-    })
-    .optional(),
   // kind "markdown": the raw document markdown, written verbatim.
   // kind "html"/"pdf": the rendered, self-contained HTML document — for a PDF
   // export this is the source main prints, not the output bytes. Bounded
@@ -246,18 +233,6 @@ export const ExportDocumentFilePayload = z.object({
 export const ExportDocumentFileResult = z.object({
   path: PATH_STRING.nullable(),
 });
-
-// The name shown on the card is a precondition. Main gets the actual file
-// from the saved placement and the engine, never from a renderer file path.
-export const DragCanvasFilePayload = z.strictObject({
-  workspaceId: WORKSPACE_ID,
-  channelId: OPAQUE_ID,
-  cardId: z.uuid(),
-  reference: WorkReference,
-  path: SAFE_RELATIVE_PATH,
-  expectedObjectId: OPAQUE_ID.optional(),
-});
-export type DragCanvasFilePayload = z.infer<typeof DragCanvasFilePayload>;
 
 export const EXPLORER_MENU_SURFACES = ["files", "home", "home-object"] as const;
 export type ExplorerMenuSurface = (typeof EXPLORER_MENU_SURFACES)[number];
@@ -383,10 +358,7 @@ export const FileTokensResult = z.object({ tokens: z.array(z.string().max(100).n
 
 const previewRequest = z.strictObject({ workspaceId: WORKSPACE_ID, requestId: z.uuid() });
 export const ReadDocumentPreviewPayload = z.union([
-  previewRequest.extend({
-    relativePath: PATH_STRING,
-    picture: z.strictObject({ expectedObjectId: OPAQUE_ID.optional() }).optional(),
-  }),
+  previewRequest.extend({ relativePath: PATH_STRING }),
   previewRequest.extend({ cancel: z.literal(true) }),
 ]);
 

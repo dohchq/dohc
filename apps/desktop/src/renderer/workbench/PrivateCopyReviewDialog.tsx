@@ -13,7 +13,6 @@ import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { buildUnifiedDiffLines, computeTextDiff } from "@dohc/workspace-contracts/text-diff";
 import { conflictPreview } from "./conflictPane";
-import { PrivateCopyPeel } from "./PrivateCopyPeel";
 import { UnifiedDiffLines } from "./unifiedDiff";
 
 // A person decides here whether a private copy's files go into the workspace.
@@ -38,10 +37,10 @@ const UNSHOWN = {
 } as const;
 
 const counted = (count: number) => `${count} ${count === 1 ? "file" : "files"}`;
-const whole = (file: Review["files"][number]) =>
+const whole = (file: ReviewFile) =>
   plain(file.from === undefined ? file.path : `${file.from} to ${file.path}`);
 
-const previewModes = ["Current", "Proposed", "Changes", "Peel"] as const;
+const previewModes = ["Current", "Proposed", "Changes"] as const;
 type PreviewMode = (typeof previewModes)[number];
 const previewOptions = previewModes.map((value) => ({ value, label: value }));
 const PreviewContext = createContext<PreviewMode>("Changes");
@@ -52,10 +51,7 @@ function FilePreviews({ listed, children }: { listed: number; children: ReactNod
   return (
     <>
       {listed > 0 && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2">
-          <span className="text-xs text-muted">
-            {view === "Peel" ? "Drag, tap or hold Space on a page." : null}
-          </span>
+        <div className="flex shrink-0 justify-end border-b border-line px-4 py-2">
           <SegmentedControl
             label="File preview"
             options={previewOptions}
@@ -114,19 +110,7 @@ function FileSide(props: { view: "Current" | "Proposed"; path: string; text: str
   );
 }
 
-type FileChoice = {
-  workspaceId: string;
-  reviewId: string;
-  file: ReviewFile;
-  /** The files it can only merge together with. */
-  others: number;
-  linked: Review["files"];
-  chosen: boolean;
-  disabled: boolean;
-  onChoose: (merge: boolean) => void;
-};
-
-function FileChange(props: FileChoice) {
+function FileChange(props: { workspaceId: string; reviewId: string; file: ReviewFile }) {
   const { workspaceId, reviewId } = props;
   const { index: file, change } = props.file;
   const view = useContext(PreviewContext);
@@ -159,9 +143,7 @@ function FileChange(props: FileChoice) {
     const inWorkspace = change === "deleted" || (view === "Current" && change !== "added");
     return (
       <p className="m-0 px-3 py-2 text-xs leading-5 text-muted">
-        {view === "Peel" && value.state === "binary"
-          ? "Peel can’t compare pictures or other binary files."
-          : UNSHOWN[value.state]}
+        {UNSHOWN[value.state]}
         {value.state === "changed"
           ? null
           : ` Look at it in the ${inWorkspace ? "workspace" : "copy"}’s folder.`}
@@ -170,24 +152,6 @@ function FileChange(props: FileChoice) {
   }
   if (view === "Changes")
     return <UnifiedDiffLines lines={lines} testId="private-copy-review-diff" />;
-  if (view === "Peel")
-    return (
-      <PrivateCopyPeel
-        name={whole(props.file)}
-        move={
-          props.file.from === undefined
-            ? undefined
-            : { from: plain(props.file.from), to: plain(props.file.path) }
-        }
-        before={value.before}
-        after={value.after}
-        others={props.others}
-        linked={props.others > 0 ? props.linked.map(whole) : []}
-        chosen={props.chosen}
-        disabled={props.disabled}
-        onChoose={props.onChoose}
-      />
-    );
   return (
     <FileSide
       key={view}
@@ -198,7 +162,17 @@ function FileChange(props: FileChoice) {
   );
 }
 
-function FileRow(props: FileChoice & { startOpen: boolean }) {
+function FileRow(props: {
+  workspaceId: string;
+  reviewId: string;
+  file: ReviewFile;
+  /** The files it can only merge together with. */
+  others: number;
+  startOpen: boolean;
+  chosen: boolean;
+  disabled: boolean;
+  onToggle: () => void;
+}) {
   const { file, others } = props;
   const [open, setOpen] = useState(props.startOpen);
   const Chevron = open ? ChevronDown : ChevronRight;
@@ -216,7 +190,7 @@ function FileRow(props: FileChoice & { startOpen: boolean }) {
             aria-label={`Merge ${whole(file)}`}
             checked={props.chosen}
             disabled={props.disabled}
-            onChange={(event) => props.onChoose(event.currentTarget.checked)}
+            onChange={props.onToggle}
             className="size-3.5 cursor-pointer accent-accent"
           />
         </label>
@@ -238,7 +212,7 @@ function FileRow(props: FileChoice & { startOpen: boolean }) {
       </div>
       {open ? (
         <div className="border-t border-line">
-          <FileChange {...props} />
+          <FileChange workspaceId={props.workspaceId} reviewId={props.reviewId} file={file} />
         </div>
       ) : null}
     </section>
@@ -314,7 +288,6 @@ export function PrivateCopyReviewDialog(props: {
     [review],
   );
   const sizes = useMemo(() => Map.groupBy(every, (together) => together), [every]);
-  const linked = useMemo(() => Map.groupBy(review?.files ?? [], (file) => file.together), [review]);
   const total = every.length;
   const unlisted = review?.unlisted ?? [];
   const chosen = every.filter((together) => !left.has(together)).length;
@@ -438,11 +411,10 @@ export function PrivateCopyReviewDialog(props: {
                         reviewId={reviewId}
                         file={file}
                         others={(sizes.get(file.together)?.length ?? 1) - 1}
-                        linked={linked.get(file.together) ?? []}
                         startOpen={total === 1}
                         chosen={!left.has(file.together)}
                         disabled={disabled}
-                        onChoose={(merge) => choose([file.together], merge)}
+                        onToggle={() => choose([file.together], left.has(file.together))}
                       />
                     ))}
                   </div>

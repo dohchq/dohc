@@ -104,52 +104,6 @@ it("keeps the saved file identity on the way to the engine", async () => {
   await referenceFor(home, source);
   expect(desk.makeWorkReference).toHaveBeenCalledWith({ workspaceId: home, target: source });
 });
-it("reuses links from another version or device only while they identify the same work", async () => {
-  const reference = "d".repeat(43);
-  const source = {
-    kind: "table",
-    path: "shows/dataset.json",
-    datasetId: "shows",
-    tableId: "times",
-  } as const;
-  const open = {
-    to: "data",
-    datasetPath: source.path,
-    datasetId: source.datasetId,
-    tableId: source.tableId,
-  };
-  const link = { reference, kind: "data", label: "Times", versionId: "main", open };
-  const describe = vi.spyOn(desk, "describeWorkReferences");
-  try {
-    const note = { kind: "file", path: "Tickets.md" } as const;
-    const file = {
-      reference,
-      kind: "file",
-      label: "Tickets",
-      versionId: "main",
-      open: { to: "file", path: note.path },
-    };
-    describe.mockResolvedValue({ links: [file] } as never);
-    await expect(referenceFor(home, note, reference)).resolves.toBe(reference);
-    await expect(referenceFor(home, { ...note, path: "Old.md" }, reference)).rejects.toThrow();
-    describe.mockResolvedValue({ links: [link] } as never);
-    await expect(referenceFor(home, source, reference)).resolves.toBe(reference);
-    expect(describe).toHaveBeenCalledWith({ workspaceId: home, references: [reference] });
-    for (const change of [
-      { open: { ...open, datasetId: "other" } },
-      { open: { ...open, tableId: "tickets" } },
-      { open: { ...open, recordId: 0 } },
-      { open: { ...open, datasetPath: "elsewhere/dataset.json" } },
-      { open: null },
-      { versionId: "other" },
-    ]) {
-      describe.mockResolvedValue({ links: [{ ...link, ...change }] } as never);
-      await expect(referenceFor(home, source, reference)).rejects.toThrow();
-    }
-  } finally {
-    describe.mockRestore();
-  }
-});
 it.each(["0", 0])(
   "keeps the record ID %j on the reference, separate from the layout",
   async (recordId) => {
@@ -175,32 +129,15 @@ it.each(["0", 0])(
 );
 it("gives identically titled canvases distinct rooms and resumes only the marked creation", async () => {
   const plan = newCanvas("Print fair");
-  const prepare = vi.fn(async (folder: string) => {
-    expect(desk.folders.has(folder)).toBe(true);
-    expect(desk.files.has(folder + "/canvas.dohc.json")).toBe(true);
-  });
-  const first = await createCanvas(home, plan, "main", prepare);
+  const first = await createCanvas(home, plan);
   const second = await createCanvas(home, newCanvas("Print fair"));
   expect(first.channel.id).not.toEqual(second.channel.id);
   expect(first.channel.folderPath).not.toEqual(second.channel.folderPath);
-  await expect(createCanvas(home, plan, "main", prepare)).rejects.toThrow("occupied");
   expect((await createCanvas(home, plan)).channel.id).toEqual(first.channel.id);
-  expect(prepare).toHaveBeenCalledOnce();
   const orphan = newCanvas("Print fair");
   desk.folders.add("canvas-" + orphan.id);
   await expect(createCanvas(home, orphan)).rejects.toThrow(/new folder/);
   expect(desk.channels).toHaveLength(2);
-});
-it("never prepares notes or a pending round before its folder has a marker", async () => {
-  const plan = newCanvas("Saturday");
-  const prepare = vi.fn(async () => {});
-  const marker = vi.spyOn(desk, "createWorkspaceFile").mockRejectedValueOnce(Error("full"));
-  try {
-    await expect(createCanvas(home, plan, "main", prepare)).rejects.toThrow("full");
-    expect(prepare).not.toHaveBeenCalled();
-  } finally {
-    marker.mockRestore();
-  }
 });
 it("reapplies edits to untouched cards when another window changes the title", async () => {
   const first = await createCanvas(home, newCanvas("Shop"));

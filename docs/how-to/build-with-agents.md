@@ -122,8 +122,6 @@ Each Data Collection's records come as a SQLite database in the copy's `.dohc/lo
 
 dohc lists a Collection whose records it can't copy and says why. For a Collection on a server, the copy gets what this computer last received, without changes that are still waiting to be sent. Files attached to records, canvas layouts, automations and secrets such as `.env` stay in your workspace.
 
-To read an edit in context, choose **Peel** in the merge review and open a text file. Drag across the page or hold **Space** on the page handle to peek at the other version. **Keep current** and **Keep proposed** change the selection for that file and any linked files shown with it. Check your choices before selecting **Merge**. Flipping a page never writes to your workspace.
-
 For code in git, use a git worktree.
 
 ## Ask about work on a shared canvas

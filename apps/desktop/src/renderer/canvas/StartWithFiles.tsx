@@ -6,26 +6,14 @@ import { useMemo, useState } from "react";
 import { dirnameOf } from "../path";
 import { foldCase } from "../workbench/quick-open-rank";
 import { CanvasFileIcon } from "./CanvasArtwork";
-import { FileSetPicker, setCount } from "./FileSetPicker";
-import { fileSets, gapSelection, toggleFiles, type FileSets, type PickEvidence } from "./fileSets";
 import type { CanvasContext } from "./types";
 import "./startWithFiles.css";
 
-type FilePick = { paths: string[]; evidence?: PickEvidence };
-
 // A shortcut to the work a person can read on a canvas. Browse files still
 // covers app sources, settings, received mounts and everything else.
-export function ordinaryFile(path: string) {
-  return (
-    !isSharedWithMePath(path) &&
-    !isCanvasBackground(path) &&
-    !path.startsWith(".") &&
-    !path.includes("/.")
-  );
-}
-
 export function startingFile({ path, kind }: CanvasContext["files"][number]) {
-  if (kind !== "file" || !ordinaryFile(path)) return false;
+  if (kind !== "file" || isSharedWithMePath(path) || isCanvasBackground(path)) return false;
+  if (path.startsWith(".") || path.includes("/.")) return false;
   switch (fileKindForPath(path).displayKind) {
     case "markdown":
     case "pdf":
@@ -43,19 +31,14 @@ export function startingFile({ path, kind }: CanvasContext["files"][number]) {
 export function StartWithFiles({
   files,
   titles,
-  offerSets,
   start,
 }: {
   files: CanvasContext["files"];
   titles: CanvasContext["canvasTitles"];
-  offerSets: boolean;
-  start(paths: string[], sets?: FileSets): void;
+  start(paths: string[]): void;
 }) {
   const [filter, setFilter] = useState("");
-  const [pick, setPick] = useState<FilePick>({ paths: [] });
-  const [before, setBefore] = useState<FilePick>();
-  const picked = pick.paths;
-  const [grouped, setGrouped] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
   const [shown, setShown] = useState(50);
   const paths = useMemo(
     () =>
@@ -73,19 +56,12 @@ export function StartWithFiles({
     () => [...paths].filter(([, file]) => !needle || file.search.includes(needle)),
     [paths, needle],
   );
-  const sets = useMemo(
-    () => (offerSets ? fileSets(found.map(([path]) => path)) : null),
-    [offerSets, found],
-  );
   const chosen = new Set(picked);
   const missing = picked.some((path) => !paths.has(path));
-  const toggle = (group: string[], offered?: FileSets) => {
-    setBefore(offered ? pick : undefined);
-    const paths = toggleFiles(picked, group);
-    // A manual pick in Files can finish a row chosen in the grouped view.
-    const { evidence } = gapSelection(paths, pick.evidence, offered ?? (pick.evidence && sets));
-    setPick({ paths, evidence });
-  };
+  const toggle = (path: string) =>
+    setPicked((before) =>
+      before.includes(path) ? before.filter((p) => p !== path) : [...before, path],
+    );
   return (
     <section className="cv-start-files">
       <label className="cv-form">
@@ -102,68 +78,32 @@ export function StartWithFiles({
           }}
         />
       </label>
-      {sets && (
-        <div className="cv-set-modes">
-          <button className="cv-btn" aria-pressed={!grouped} onClick={() => setGrouped(false)}>
-            Files
-          </button>
+      <div className="cv-start-list" role="group" aria-label="Files" key={needle}>
+        {found.slice(0, shown).map(([path, { parent }]) => (
           <button
+            type="button"
             className="cv-btn"
-            aria-pressed={grouped}
-            onClick={() => {
-              // Files picked individually can already cover a whole row here.
-              const { evidence } = gapSelection(picked, pick.evidence, sets);
-              setPick({ paths: picked, evidence });
-              setGrouped(true);
-            }}
+            key={path}
+            aria-pressed={chosen.has(path)}
+            aria-label={path}
+            title={path}
+            onClick={() => toggle(path)}
           >
-            {setCount(sets)}
+            <CanvasFileIcon path={path} />
+            <span>
+              {fileDisplayName(path)}
+              <small>{parent}</small>
+            </span>
+            {chosen.has(path) && <Check size={16} />}
           </button>
-        </div>
-      )}
-      {grouped && sets ? (
-        <FileSetPicker
-          key={needle}
-          sets={sets}
-          chosen={chosen}
-          toggle={(paths) => toggle(paths, sets)}
-          undo={
-            before
-              ? () => {
-                  setPick(before);
-                  setBefore(undefined);
-                }
-              : undefined
-          }
-        />
-      ) : (
-        <div className="cv-start-list" role="group" aria-label="Files" key={needle}>
-          {found.slice(0, shown).map(([path, { parent }]) => (
-            <button
-              type="button"
-              className="cv-btn"
-              key={path}
-              aria-pressed={chosen.has(path)}
-              aria-label={path}
-              title={path}
-              onClick={() => toggle([path])}
-            >
-              <CanvasFileIcon path={path} />
-              <span>
-                {fileDisplayName(path)}
-                <small>{parent}</small>
-              </span>
-              {chosen.has(path) && <Check size={16} />}
-            </button>
-          ))}
-          {!found.length && <p role="status">No matching files</p>}
-          {found.length > shown && (
-            <button className="cv-btn" onClick={() => setShown(shown + 50)}>
-              Show more
-            </button>
-          )}
-        </div>
-      )}
+        ))}
+        {!found.length && <p role="status">No matching files</p>}
+        {found.length > shown && (
+          <button className="cv-btn" onClick={() => setShown(shown + 50)}>
+            Show more
+          </button>
+        )}
+      </div>
       {picked.length > 0 && (
         <div className="cv-picked" role="group" aria-label="Selected files">
           {picked.map((path) => (
@@ -172,7 +112,7 @@ export function StartWithFiles({
               className="cv-btn"
               aria-label={"Remove " + path}
               title={path}
-              onClick={() => toggle([path])}
+              onClick={() => toggle(path)}
             >
               <span>
                 {paths.get(path)?.parent && paths.get(path)?.parent + " / "}
@@ -189,16 +129,7 @@ export function StartWithFiles({
       <button
         className="cv-primary"
         disabled={!picked.length || missing}
-        onClick={() => {
-          const selection = offerSets
-            ? gapSelection(picked, pick.evidence, grouped ? sets : null).selection
-            : undefined;
-          // A lone folder can't be inferred again once its siblings stay behind.
-          // For a partial series of named pairs, let removing one file reveal a new gap.
-          const partial =
-            selection?.by === "name" && !selection.gaps && selection.rows.length > selection.sets;
-          start(picked, partial ? undefined : selection);
-        }}
+        onClick={() => start(picked)}
       >
         {picked.length
           ? `Start with ${picked.length} ${picked.length === 1 ? "file" : "files"}`
