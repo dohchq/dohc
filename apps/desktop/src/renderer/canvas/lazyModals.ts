@@ -31,10 +31,6 @@ export const LazyCanvasImageCompare = preloadableDialog(
   () => import("./CanvasImageCompare").then((mod) => mod.CanvasImageCompare),
   "Compare images",
 );
-export const LazyCanvasPictureWall = preloadableDialog(
-  () => import("./CanvasPictureWall").then((mod) => mod.CanvasPictureWall),
-  "Try another picture",
-);
 export const LazyCanvasPublish = preloadableLazy(() =>
   import("./CanvasPublish").then((mod) => mod.CanvasPublish),
 );

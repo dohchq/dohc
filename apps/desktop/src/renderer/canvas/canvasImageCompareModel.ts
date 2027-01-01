@@ -5,7 +5,7 @@ import { inCanvasOrder } from "./canvasPlayModel";
 
 type ImageFile = Extract<Source, { kind: "file" }>;
 
-export function isImage(source: Placement["source"]): source is ImageFile {
+function isImage(source: Placement["source"]): source is ImageFile {
   if (source?.kind !== "file") return false;
   const { path } = source;
   // CanvasFile also previews AVIF and BMP, which have no image glyph in the Library.

@@ -1,6 +1,6 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
-import { File, FolderOpen, Headphones, ImagePlus, Video } from "lucide-react";
+import { File, FolderOpen, Headphones, Video } from "lucide-react";
 import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { LargeFileSync } from "../../ipc/bridgeContract";
 import { largeFileNote } from "./largeFileSyncWords";
@@ -230,14 +230,12 @@ function useRevealFile(ctx: FileContext, path: string) {
 export function FileWidget({
   inUse,
   showing,
-  onTryPicture,
   paper,
   onNoteName,
   ...props
 }: Props & {
   inUse: boolean;
   showing: boolean;
-  onTryPicture?: () => void;
   paper?: PaperSource;
   onNoteName?: (name: string) => void;
 }) {
@@ -264,16 +262,6 @@ export function FileWidget({
       {!isSharedWithMePath(path) && (
         <WidgetActions
           items={[
-            ...(onTryPicture
-              ? [
-                  {
-                    id: "try-picture",
-                    label: "Try another picture",
-                    icon: <ImagePlus size={15} />,
-                    onSelect: onTryPicture,
-                  },
-                ]
-              : []),
             {
               id: "reveal",
               label: revealInFileManagerLabel(window.dohcDesktop?.platform),

@@ -216,7 +216,6 @@ import { isPlayable, type PlayEdge } from "./canvasPlayModel";
 import { canPack } from "./storyFiles";
 import { ownedPage } from "./timeLens";
 import { canCompareImages } from "./canvasImageCompareModel";
-import { isWallPicture, replacePicture } from "./pictureWall";
 import { AskInRoom } from "../editor/askInRoom";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile, FileWidget } from "./CanvasFile";
@@ -231,7 +230,6 @@ import {
   LazyCanvasPlay,
   LazyCanvasTakes,
   LazyCanvasImageCompare,
-  LazyCanvasPictureWall,
   LazyCanvasTimeLens,
   LazyCanvasPublish,
   LazyCanvasSyncedPublishedApps,
@@ -4103,7 +4101,6 @@ function Desk({
             canvasNames={namesForCanvas(canvas)}
             canvasChangedFiles={changedFilesForCanvas(record)}
             filePaths={filePaths}
-            deletedFolders={deletedFolders}
             exportPolicy={exportPolicy}
             largeFiles={largeFiles}
             missingFiles={missingFiles}
@@ -5078,7 +5075,6 @@ type CanvasLayerProps = {
   canvasNames: Readonly<Record<string, string>>;
   canvasChangedFiles: Readonly<Record<string, number>>;
   filePaths: ReadonlySet<string>;
-  deletedFolders: ReadonlySet<string>;
   exportPolicy: ReturnType<typeof prepareVisibilityPolicy> | null;
   largeFiles: ReadonlyMap<string, LargeFileSync>;
   missingFiles: ReadonlyMap<string, LargeFileSync>;
@@ -5140,7 +5136,6 @@ const CanvasLayer = memo(function CanvasLayer({
   canvasNames,
   canvasChangedFiles,
   filePaths,
-  deletedFolders,
   exportPolicy,
   largeFiles,
   missingFiles,
@@ -5306,15 +5301,10 @@ const CanvasLayer = memo(function CanvasLayer({
   // A sleeping layer stays mounted. Never resume its dialog or a draft for a replaced file.
   const selectedFiles = tool && typeof tool !== "string" ? tool : null;
   const images = selectedFiles && canCompareImages(selectedFiles);
-  const picture =
-    selectedFiles?.length === 1 && isWallPicture(selectedFiles[0]) ? selectedFiles[0] : null;
-  const canTryPicture =
-    local && toolsHere && !!seenIn && !lookupError && canLinkInRoom(record.channel);
   const available =
     toolsHere &&
     !sheetOpenHere &&
     opened?.epoch === contextForCard.versionEpoch &&
-    (!picture || canTryPicture) &&
     (!selectedFiles ||
       selectedFiles.every((file) =>
         placements.some(
@@ -5772,15 +5762,6 @@ const CanvasLayer = memo(function CanvasLayer({
               <FileWidget
                 ctx={contextForCard}
                 path={filePath}
-                onTryPicture={
-                  canTryPicture &&
-                  isWallPicture(p) &&
-                  !lookupUnread?.has(p.reference) &&
-                  filePaths.has(filePath) &&
-                  !insideFolders(deletedFolders, filePath)
-                    ? () => setTool([p])
-                    : undefined
-                }
                 paper={
                   policy?.visibility === "visible" &&
                   policy.export === "included" &&
@@ -5906,9 +5887,6 @@ const CanvasLayer = memo(function CanvasLayer({
       visible,
       pendingPlanMatches,
       canLink,
-      canTryPicture,
-      deletedFolders,
-      setTool,
       onAskInRoom,
       offerHistory,
       expandedId,
@@ -6031,35 +6009,7 @@ const CanvasLayer = memo(function CanvasLayer({
       )}
       {available &&
         selectedFiles &&
-        (picture ? (
-          <LazyCanvasPictureWall
-            key={toolKey}
-            ctx={contextForCard}
-            placements={placements}
-            cards={cards}
-            start={picture}
-            deletedFolders={deletedFolders}
-            close={closeTool}
-            keep={(target, chosen, reference) => {
-              const d = deskRef.current;
-              const { changed, step } = d.change(canvas, (now) =>
-                replacePicture(now, target, reference),
-              );
-              if (changed) {
-                sourcesRef.current.set(reference, chosen);
-                seen.restart(seenAs(target.id, chosen, versionId));
-                d.setActive(target.id);
-                d.stage.current?.reveal(target.bounds, "nearest");
-                d.announce(
-                  "Changed the picture. Both files stayed in their folders.",
-                  canvas,
-                  step,
-                );
-              }
-              return changed;
-            }}
-          />
-        ) : images ? (
+        (images ? (
           <LazyCanvasImageCompare
             key={toolKey}
             ctx={contextForCard}

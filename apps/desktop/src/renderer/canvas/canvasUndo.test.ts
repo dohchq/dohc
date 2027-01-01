@@ -3,7 +3,6 @@ import type { Bounds, CanvasView, Card, Layout } from "../../canvasLayout";
 import { changeView, moveCards, removeCard, restoreCard } from "../../canvasPlacement";
 import { createCanvasUndo, type SavedThreads, type Step, type ThreadChange } from "./canvasUndo";
 import { newCanvas } from "./canvasStore";
-import { replacePicture, type Picture } from "./pictureWall";
 
 const at = (x: number, y = 0): Bounds => ({ x, y, width: 300, height: 200 });
 const card = (id: string, x: number) => ({ id, reference: "doc:" + id, bounds: at(x), z: 1 });
@@ -166,27 +165,12 @@ it("leaves an equivalent widget added before Undo alone through Redo", async () 
 });
 
 it("points a widget back at what it showed without moving it", async () => {
-  const { does, back, forward, elsewhere, layout } = setup([]);
-  const first = { ...card("a", 0), reference: "a".repeat(43), sticky: true as const };
-  const other = { ...card("b", 400), reference: "b".repeat(43) };
-  const target: Picture = { ...first, source: { kind: "file", path: "Sunrise.jpg" } };
-  const chosen = "c".repeat(43);
-  elsewhere((l) => ({ ...l, cards: [first, other] }));
-  // An agent can move the frame or place the candidate while Keep resolves its reference.
-  const moved = moveCards(layout(), new Map([["a", at(40)]]));
-  expect(replacePicture(moved, target, chosen)).toBe(moved);
-  expect(replacePicture(layout(), target, other.reference)).toBe(layout());
-  const step = does((l) => replacePicture(l, target, chosen));
-  expect(step.cards).toHaveLength(1);
-  expect(layout().cards).toEqual([{ ...first, reference: chosen }, other]);
-  expect(replacePicture(layout(), target, "d".repeat(43))).toBe(layout());
+  const { does, back, elsewhere, layout } = setup(["a"]);
+  does((l) => ({ ...l, cards: l.cards.map((c) => ({ ...c, reference: "doc:new" })) }) as Layout);
   elsewhere((l) => moveCards(l, new Map([["a", at(90)]])));
   back();
   await settled();
-  expect(layout().cards[0]).toMatchObject({ ...first, bounds: at(90), z: 2 });
-  forward();
-  await settled();
-  expect(layout().cards[0]).toMatchObject({ reference: chosen, bounds: at(90) });
+  expect(layout().cards[0]).toMatchObject({ reference: "doc:a", bounds: at(90) });
 });
 
 it("takes back a run of arrow key presses at once, until another widget or a drag comes between", async () => {
