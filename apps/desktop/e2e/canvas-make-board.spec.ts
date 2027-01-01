@@ -294,8 +294,8 @@ test("drop files on an empty canvas and make a board from just two piles", async
     // So does one with a card placed on its own.
     await button("Make a board").click();
     const pinned = canvasWidget(page, "File board 3");
-    await pinned.getByText("Station", { exact: true }).click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Add to canvas", exact: true }).click();
+    await pinned.getByText("Station", { exact: true }).click();
+    await button("Add to canvas").click();
     const record = page.getByTestId("canvas-record");
     await expect(record).toContainText("Station");
     await notice.getByRole("button", { name: "Undo" }).click();
