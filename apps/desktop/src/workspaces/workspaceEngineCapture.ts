@@ -938,11 +938,7 @@ export interface WorkspaceEngineCapture {
   // Runs work that needs no engine while no other version can open, also once
   // capture has stopped. It gets the version the engine last confirmed as open,
   // null if it never did, or "" after a change of version it never answered.
-  // A create can ask to confirm the initial version before any other read.
-  withOpenVersion<T>(
-    work: (versionId: string | null) => Promise<T>,
-    options?: { confirmInitial: true },
-  ): Promise<T>;
+  withOpenVersion<T>(work: (versionId: string | null) => Promise<T>): Promise<T>;
   restoreLockedProtectedFiles(): Promise<void>;
   // Journaled edits only. Owner-outbox acknowledgements use their live lane.
   onDurableLocalChange(handler: (path: string) => void): () => void;
@@ -8083,16 +8079,8 @@ export function createWorkspaceEngineCapture(
       });
     },
 
-    withOpenVersion(work, options) {
-      const run = async () => {
-        if (options?.confirmInitial && confirmedVersionId === null && !stopped) {
-          // Serialized with switches. An unreachable engine leaves the version unknown.
-          await engineStore()
-            .then(activeVersionIdOf)
-            .catch(() => undefined);
-        }
-        return work(confirmedVersionId);
-      };
+    withOpenVersion(work) {
+      const run = () => work(confirmedVersionId);
       return stopped ? chain.then(run) : enqueueResult("hold open version", run);
     },
 

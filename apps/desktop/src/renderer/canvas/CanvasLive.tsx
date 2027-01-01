@@ -16,7 +16,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
-import { Clock, CopyPlus, RefreshCw } from "lucide-react";
+import { Clock, RefreshCw } from "lucide-react";
 import { AppViewBody, useAppView } from "../AppView";
 import type { AppViewVisitor } from "../../ipc/bridgeContract";
 import { AppInspectionError, readAppInspectionError, withErrorWords } from "../../ipc/errorWords";
@@ -29,7 +29,6 @@ import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
 import { basenameOf } from "../path";
 import { PreloadableFallback } from "../preloadableLazy";
-import { preloadableDialog } from "../DialogBoundary";
 import { AccountGate } from "../AccountGate";
 import { LazyTransactionalCollection } from "../shell/lazyViews";
 import type { MenuEntry } from "../ui/Menu";
@@ -46,11 +45,6 @@ import { WidgetMenuItems } from "./WidgetSettings";
 import type { CollectionTableView } from "../collectionTableViews";
 import type { CanvasContext, Placement } from "./types";
 import "./add.css";
-
-const UseWithList = preloadableDialog(
-  () => import("./UseWithList").then((module) => module.UseWithList),
-  "Use with another list",
-);
 
 export type OpenAppRequest = {
   key: string;
@@ -385,22 +379,15 @@ function CanvasApp({
   onTitle,
 }: LiveProps & { appRoot: string; versionId?: string }) {
   const { workspaceId, report } = ctx;
-  const [review, setReview] = useState<"current" | "choose" | null>(null);
+  const [review, setReview] = useState(false);
   function showReview() {
     cancelAppOpen?.();
-    setReview("current");
+    setReview(true);
   }
   const [approvals, changed] = useState(0);
-  // directOpen is limited to a private canvas in a local home on Main.
-  const privateMain = !!ctx.directOpen && !ctx.openVersion && isMain(versionId);
   const site = useWorkspaceQuery(useWorkspaceSession(), {
-    key: JSON.stringify([appRoot, privateMain, approvals]),
-    load: () =>
-      bridge().getSitePackage({
-        workspaceId,
-        path: appRoot,
-        ...(privateMain && { includeDeclaredCollections: true, expectedVersionId: "main" }),
-      }),
+    key: appRoot,
+    load: () => bridge().getSitePackage({ workspaceId, path: appRoot }),
   });
   const title = site.value?.root === appRoot ? site.value.title : basenameOf(appRoot);
   // Name the heading once the app answers, so it never shows the folder first.
@@ -428,7 +415,7 @@ function CanvasApp({
     visible,
     focused,
     approvals,
-    holdFocus: !!review,
+    holdFocus: review,
     onOpenFile: (path) => ctx.open({ kind: "file", path }),
     onOpenCollection: ({ datasetPath, datasetId, tableId, history, recordKey }) => {
       if (!openTable || (!history && !recordKey)) {
@@ -525,29 +512,8 @@ function CanvasApp({
   );
   const canLiveReload = view.state.status === "open" && view.state.liveReload;
   const canVisitors = view.state.status === "open" && view.state.visitors;
-  // The declaration is only a hint for the menu. The picker checks the saved
-  // approval independently, including when live reload is watching.
-  const canCopy =
-    privateMain &&
-    view.state.status === "open" &&
-    !temporary &&
-    !view.visitor &&
-    site.value?.authority?.kind === "workspace" &&
-    site.value.root === appRoot &&
-    site.value.declaredCollections?.datasetPaths.length === 1;
-  // A copy belongs to the private canvas and Main session that started it.
-  useLayoutEffect(() => {
-    setReview((active) => (active === "current" ? active : null));
-  }, [workspaceId, appRoot, ctx.versionEpoch, visible, privateMain]);
   const menuEntries = useMemo<MenuEntry[]>(() => {
     const entries: MenuEntry[] = [];
-    if (canCopy)
-      entries.push({
-        id: "app-with-list",
-        label: "Use with another list…",
-        icon: <CopyPlus size={15} />,
-        onSelect: () => setReview("choose"),
-      });
     if (temporary) entries.push({ id: "app-close", label: "Close app", onSelect: view.relaunch });
     if (canLiveReload) {
       entries.push({
@@ -571,7 +537,6 @@ function CanvasApp({
     }
     return entries;
   }, [
-    canCopy,
     temporary,
     view.relaunch,
     canLiveReload,
@@ -657,32 +622,10 @@ function CanvasApp({
       ) : (
         <AppViewBody view={view} onReview={showReview} />
       )}
-      {review === "choose" &&
-        privateMain &&
-        visible &&
-        createPortal(
-          <UseWithList
-            key={JSON.stringify([workspaceId, appRoot, ctx.versionEpoch])}
-            ctx={ctx}
-            appRoot={appRoot}
-            title={title}
-            onClose={() => setReview(null)}
-            onCopy={(copy) => {
-              cancelAppOpen?.();
-              setReview(null);
-              ctx.refresh();
-              // Only the new widget presents the request. A failed placement
-              // can be retried without asking for access or making another copy.
-              ctx.open({ kind: "app", path: copy.root });
-            }}
-          />,
-          document.body,
-        )}
-      {review === "current" &&
+      {review &&
         createPortal(
           <LazyOwnerAppReviewDialog
             // A review belongs to one version's app. Another version starts over, and this one's is cancelled.
-            key={appRoot}
             workspaceId={workspaceId}
             appRoot={appRoot}
             version={appVersion(versionId, ctx.openVersion)}
@@ -691,7 +634,7 @@ function CanvasApp({
             onLocalChange={() => changed((count) => count + 1)}
             onCollectionsChange={ctx.refresh}
             visible={visible}
-            onClose={() => setReview(null)}
+            onClose={() => setReview(false)}
             onReopen={showReview}
           />,
           document.body,
@@ -726,8 +669,6 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
         "openSettings",
         "openChat",
         "openVersion",
-        "versionEpoch",
-        "directOpen",
       ])
     );
   if (x?.kind === "table" && y?.kind === "table")

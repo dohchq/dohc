@@ -127,7 +127,6 @@ export const CreateWorkspaceFolderPayload = z.object({
   workspaceId: WORKSPACE_ID,
   relativePath: PATH_STRING,
   exclusive: z.boolean().optional(),
-  expectedVersionId: z.string().min(1).max(200).optional(),
 });
 
 // rename === move: one engine — F2, inline rename, and drag-drop all call it.
