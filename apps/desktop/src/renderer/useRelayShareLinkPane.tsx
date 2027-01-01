@@ -17,7 +17,7 @@ import type {
   RelayShareLinkIndependentGrant,
   RelayShareLinkRow,
 } from "../ipc/bridgeContract";
-import { useEscapeStep } from "./Overlay";
+import { EscapeStep } from "./Overlay";
 import type { RelayShareTarget } from "./RelayShareDialog";
 import { bridge } from "./bridge";
 import { normalizedPathSet } from "./path";
@@ -1708,6 +1708,7 @@ export function useRelayShareLinkPane(props: {
   function openPage(grantId: string) {
     focusAfterRender.current = { kind: "control", testIds: ["share-link-back"] };
     setPageGrantId(grantId);
+    setNewMenuOpen(false);
     closeDraft();
     setLifecycleError(null);
   }
@@ -1998,6 +1999,7 @@ export function useRelayShareLinkPane(props: {
     if (!confirmation) return null;
     return (
       <div data-testid="share-link-confirmation" className="flex flex-col gap-3">
+        <EscapeStep leave={mutationBusy === null ? () => cancelConfirmation(row) : null} />
         <p className="m-0 text-[13px] leading-relaxed text-ink">
           {confirmation.kind === "retune" ? (
             confirmationWidens ? (
@@ -2133,6 +2135,7 @@ export function useRelayShareLinkPane(props: {
         data-testid="share-link-draft"
         className="flex flex-col gap-1 border-t border-line pt-3"
       >
+        <EscapeStep leave={linkBusy || mutationBusy !== null ? null : cancelDraft} />
         <ShareSettingRow name="New link" title={newLinkReach(props.target)}>
           <ShareAccessMenu
             label="Link access"
@@ -2446,6 +2449,9 @@ export function useRelayShareLinkPane(props: {
         data-testid="owner-comments-confirmation"
         className="flex flex-col gap-3 rounded-lg bg-panel-2 p-3"
       >
+        <EscapeStep
+          leave={ownerMutationBusy === null ? () => cancelOwnerConfirmation(pending) : null}
+        />
         <p className="m-0 text-[13px] leading-relaxed text-ink">
           {pending.kind === "delete"
             ? "Delete this comment? This cannot be undone. Readers see that a comment was deleted."
@@ -2991,28 +2997,6 @@ export function useRelayShareLinkPane(props: {
     }
   });
 
-  const ownerQuestion =
-    ownerConfirmation !== null && (ownerConfirmation.kind === "promote") === (page === undefined)
-      ? ownerConfirmation
-      : null;
-  // One level at a time. A level can't be left while its request runs, so
-  // Escape closes Share then, as Close does.
-  useEscapeStep(
-    !props.visible || linkBusy || mutationBusy !== null
-      ? null
-      : ownerQuestion
-        ? ownerMutationBusy === null
-          ? () => cancelOwnerConfirmation(ownerQuestion)
-          : null
-        : !page
-          ? null
-          : confirmation
-            ? () => cancelConfirmation(page.row)
-            : draft
-              ? cancelDraft
-              : closePage,
-  );
-
   const problems = (
     <>
       {linksError ? (
@@ -3154,6 +3138,7 @@ export function useRelayShareLinkPane(props: {
                 aria-label="Link settings"
                 className="flex flex-col gap-3"
               >
+                <EscapeStep leave={linkBusy || mutationBusy !== null ? null : closePage} />
                 {problems}
                 {renderPage(page.group, page.row)}
                 {linkErrorLine}

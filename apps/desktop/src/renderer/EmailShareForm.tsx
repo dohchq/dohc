@@ -12,7 +12,7 @@ import {
   MAX_CANVAS_SHARE_LISTS,
   SHARE_ACCESS_VALUES,
 } from "@dohc/security-contract/share-selector";
-import { useEscapeStep } from "./Overlay";
+import { EscapeStep } from "./Overlay";
 import { isComposingKey } from "./ui/keys";
 import type {
   CreateRelaySharePayload,
@@ -314,16 +314,6 @@ export function EmailShareForm(props: {
     }
   }
 
-  // The first Escape takes back the address, and the next closes Share.
-  useEscapeStep(
-    composing && phase !== "creating"
-      ? () => {
-          clearAddress();
-          field.current?.focus();
-        }
-      : null,
-  );
-
   return (
     <div className="flex flex-col gap-3">
       <div ref={form} className="flex flex-col gap-3">
@@ -376,6 +366,18 @@ export function EmailShareForm(props: {
 
         {/* Kept while hidden, so a file moved here can still go back. */}
         <div data-testid="share-compose" hidden={!composing} className="flex flex-col gap-3">
+          {composing ? (
+            <EscapeStep
+              leave={
+                phase === "creating"
+                  ? null
+                  : () => {
+                      clearAddress();
+                      field.current?.focus();
+                    }
+              }
+            />
+          ) : null}
           {canvas && props.target.kind === "paths" ? (
             <div className="flex flex-col">
               <CanvasInvitation

@@ -26,22 +26,28 @@ const HELD_FIELD = "[data-unsaved]";
 // A transformed canvas card clips fixed descendants to its own bounds.
 export const PortalOverlays = createContext(false);
 
-type EscapeStep = { current: () => void };
-const EscapeSteps = createContext<EscapeStep[] | null>(null);
+type OpenStep = { leave: () => (() => void) | null; shows: () => boolean };
+const EscapeSteps = createContext<OpenStep[] | null>(null);
 
-// A level inside a dialog, such as a page or a question, that Escape leaves
-// before the dialog closes, wherever focus is. Null while there is none. The
-// newest level goes first.
-export function useEscapeStep(leave: (() => void) | null): void {
+// Rendered inside a level of a dialog, such as a page or a question, that
+// Escape leaves before the dialog closes, wherever focus is. The newest level
+// on screen goes first, and one that is hidden waits. While `leave` is null,
+// as during the level's request, Escape closes the dialog.
+export function EscapeStep(props: { leave: (() => void) | null }) {
   const steps = useContext(EscapeSteps);
-  const step = useRef(() => {});
-  if (leave) step.current = leave;
-  const active = leave !== null;
+  const marker = useRef<HTMLSpanElement>(null);
+  const leave = useRef(props.leave);
+  leave.current = props.leave;
   useLayoutEffect(() => {
-    if (!active || !steps) return;
+    if (!steps) return;
+    const step: OpenStep = {
+      leave: () => leave.current,
+      shows: () => !marker.current?.parentElement?.closest("[hidden], [inert]"),
+    };
     steps.push(step);
     return () => void steps.splice(steps.indexOf(step), 1);
-  }, [active, steps]);
+  }, [steps]);
+  return <span ref={marker} hidden />;
 }
 
 // Marks every dialog's backdrop, for getElementsByClassName: the browser keeps
@@ -144,7 +150,7 @@ export function Overlay(props: {
   const onCloseRef = useRef(props.onClose);
   onCloseRef.current = props.onClose;
   const idRef = useRef(Symbol("overlay"));
-  const escapeSteps = useRef<EscapeStep[]>([]).current;
+  const escapeSteps = useRef<OpenStep[]>([]).current;
 
   useEffect(() => {
     const id = idRef.current;
@@ -184,10 +190,10 @@ export function Overlay(props: {
         )
           return;
         event.stopPropagation();
-        const step = escapeSteps.at(-1);
-        if (step) {
+        const leave = escapeSteps.findLast((step) => step.shows())?.leave();
+        if (leave) {
           event.preventDefault();
-          step.current();
+          leave();
         } else onCloseRef.current?.();
         return;
       }

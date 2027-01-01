@@ -1606,8 +1606,63 @@ describe("people and links on one surface", () => {
       expect(question()).toBeNull();
       expect(document.activeElement).toBe(asks);
     }
+
+    // Reset's question covers the comment's, so it goes first.
+    await user.click(within(note).getByRole("button", { name: "Block" }));
+    await user.click(screen.getByTestId("share-link-reset"));
+    expect(question()).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("share-link-confirmation")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("share-link-reset"));
+    await user.keyboard("{Escape}");
+    expect(question()).toBeNull();
     expect(screen.getByTestId("share-link-page")).toBeTruthy();
+    await user.keyboard("{Escape}");
     expect(closed).not.toHaveBeenCalled();
+
+    // An invitation being sent covers this question, and can't be taken back.
+    await choosePersonOption(
+      user,
+      await screen.findByTestId("share-dependent-ana"),
+      "Make independent",
+    );
+    bridgeMock.createRelayShare.mockImplementation(() => new Promise(() => {}));
+    await user.type(screen.getByLabelText("Invite by email"), "friend@dohc.test");
+    await user.click(screen.getByRole("button", { name: "Share" }));
+    await waitFor(() => expect(bridgeMock.createRelayShare).toHaveBeenCalledOnce());
+    await user.keyboard("{Escape}");
+    expect(closed).toHaveBeenCalledOnce();
+  });
+
+  it("closes on Escape when sharing stops, and keeps the address it hides", async () => {
+    const closed = vi.fn();
+    const sheet = (accessContext: AccessContext) => (
+      <Overlay onClose={closed}>
+        <RelayShareDialog
+          workspaceId="ws-1"
+          target={PLAN}
+          onClose={closed}
+          accessContext={accessContext}
+        />
+      </Overlay>
+    );
+    const user = userEvent.setup();
+    const { rerender } = render(sheet(CAN_SHARE));
+    const field = screen.getByLabelText<HTMLInputElement>("Invite by email");
+    await user.type(field, "friend@dohc.test");
+    rerender(
+      sheet(
+        accessContextFor({
+          connected: false,
+          workspaceSynced: false,
+          workspaceSyncConnected: false,
+        }),
+      ),
+    );
+    expect(screen.getByTestId("share-setup")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(closed).toHaveBeenCalledOnce();
+    expect(field.value).toBe("friend@dohc.test");
   });
 
   it("starts each link's page without the last one's new link", async () => {
