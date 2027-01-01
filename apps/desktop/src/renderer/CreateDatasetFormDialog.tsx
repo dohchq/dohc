@@ -342,12 +342,8 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                 Create form
               </h2>
               <p className="m-0 mt-1 wrap-anywhere text-[13px] text-muted">
-                Choose what guests can submit to{" "}
-                <strong className="font-medium text-ink">
-                  {dataset.name}
-                  {dataset.name !== table.name ? ` · ${table.name}` : ""}
-                </strong>
-                .
+                {dataset.name}
+                {dataset.name !== table.name ? ` · ${table.name}` : ""}
               </p>
             </header>
             <label className="text-[12px] text-muted">
@@ -587,7 +583,6 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                 <span className="ml-2 break-all text-[12px] text-muted">{appRoot}</span>
               </summary>
               <div className="mt-2">
-                <p className="mb-2 mt-0">The app source stays in this workspace folder.</p>
                 <label className="text-[12px] text-muted">
                   App folder
                   <input
@@ -626,7 +621,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
           ) : null}
           <div className="flex flex-wrap items-center justify-end gap-2">
             <p className="m-0 mr-auto text-[12px] text-muted">
-              Review access before the app runs. Creating a form doesn’t publish it.
+              Creating a form doesn’t publish it.
             </p>
             <SecondaryButton disabled={pending} onClick={close}>
               Cancel

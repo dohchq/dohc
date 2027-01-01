@@ -342,9 +342,6 @@ export function useCollectionTableViews(props: {
                 <X size={14} aria-hidden />
               </IconButton>
             </header>
-            {views.length === 0 && (
-              <p className="m-0 text-sm text-muted">Save a view to reuse a filter or sort.</p>
-            )}
             {views.map((view) => {
               const Icon = VIEW_ICONS[view.kind];
               return (

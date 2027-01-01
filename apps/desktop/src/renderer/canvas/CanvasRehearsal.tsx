@@ -192,8 +192,7 @@ export function CanvasRehearsal(props: Props) {
         </button>
       </header>
       <p>
-        Try a different plan beside <bdi>{ctx.title}</bdi>. Edit the copies as usual, then compare
-        both canvases on this device. Nothing is merged back.
+        Edit copies beside <bdi>{ctx.title}</bdi>. Nothing is merged back.
       </p>
       <label className="cv-form">
         Draft name
@@ -291,15 +290,8 @@ export function CanvasRehearsal(props: Props) {
         )}
       </div>
       <small>
-        Copies live in this home. The new Room starts empty. Links in notes and lists may open
-        originals or become unavailable.
-        {names.size > 0 && (
-          <>
-            {" "}
-            Checking a list copies every saved row, including filtered rows. Views keep their
-            settings and the same field restrictions. Record pins, apps and sharing stay behind.
-          </>
-        )}
+        Links in notes and lists may open originals or become unavailable.
+        {names.size > 0 && <> Checking a list copies every saved row, including filtered rows.</>}
       </small>
       {problem && <p role="alert">{problem}</p>}
       <footer>

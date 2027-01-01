@@ -357,14 +357,7 @@ function T3CodeAllowHere(props: {
           </p>
         ) : null}
       </div>
-      {usedPage ? (
-        <div className="flex flex-col gap-2">
-          <p className="m-0">
-            T3 Code opens in your browser so you can choose what dohc can access.
-          </p>
-          <SignInCodeSteps />
-        </div>
-      ) : null}
+      {usedPage ? <SignInCodeSteps /> : null}
       {access.allowError ? (
         <FieldError id={errorId} testId="t3-code-allow-error">
           {access.allowError}

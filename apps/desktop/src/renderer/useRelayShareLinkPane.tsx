@@ -2642,12 +2642,13 @@ export function useRelayShareLinkPane(props: {
         className={`flex flex-col gap-3 pb-2 ${SHARE_ROW_INSET}`}
       >
         <div className="flex items-center gap-2">
-          <p className="m-0 min-w-0 flex-1 text-[12px] leading-relaxed text-muted">
-            {ownerDiscussion.linkCommentsPaused
-              ? "Link comments are paused. People with links can still read everything."
-              : "Comments from everyone with a link to this share."}
-          </p>
+          {ownerDiscussion.linkCommentsPaused && (
+            <p className="m-0 min-w-0 flex-1 text-[12px] leading-relaxed text-muted">
+              Link comments are paused. People with links can still read everything.
+            </p>
+          )}
           <SecondaryButton
+            className="ml-auto"
             size="compact"
             disabled={ownerMutationBusy !== null}
             aria-busy={

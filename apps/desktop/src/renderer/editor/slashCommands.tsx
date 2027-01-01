@@ -29,7 +29,6 @@ import {
 } from "lucide-react";
 import {
   MENU_ACTIVE_OPTION,
-  MENU_DETAIL,
   MENU_EMPTY,
   MENU_ENTER,
   MENU_FRAME,
@@ -89,7 +88,6 @@ type SlashCommandItem = {
   id: SlashCommandId;
   section: SlashCommandSection;
   label: string;
-  hint: string;
   icon: LucideIcon;
   aliases: string[];
 };
@@ -145,7 +143,6 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: "heading-1",
     section: "Basic blocks",
     label: "Heading 1",
-    hint: "Large section heading",
     icon: Heading1,
     aliases: ["h1", "heading", "title"],
   },
@@ -153,7 +150,6 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: "heading-2",
     section: "Basic blocks",
     label: "Heading 2",
-    hint: "Medium section heading",
     icon: Heading2,
     aliases: ["h2", "subheading", "subtitle"],
   },
@@ -161,7 +157,6 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: "heading-3",
     section: "Basic blocks",
     label: "Heading 3",
-    hint: "Small section heading",
     icon: Heading3,
     aliases: ["h3", "heading", "subheading"],
   },
@@ -169,7 +164,6 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: "bulleted-list",
     section: "Lists",
     label: "Bulleted list",
-    hint: "Start a bulleted list",
     icon: List,
     aliases: ["bullet", "bulleted", "list", "ul"],
   },
@@ -177,7 +171,6 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: "numbered-list",
     section: "Lists",
     label: "Numbered list",
-    hint: "Start an ordered list",
     icon: ListOrdered,
     aliases: ["number", "numbered", "ordered", "ol"],
   },
@@ -185,7 +178,6 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: "task-list",
     section: "Lists",
     label: "Todo list",
-    hint: "Track tasks with checkboxes",
     icon: ListTodo,
     aliases: ["todo", "task", "checklist", "checkbox"],
   },
@@ -193,7 +185,6 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: "quote",
     section: "Blocks",
     label: "Quote",
-    hint: "Insert a block quote",
     icon: Quote,
     aliases: ["blockquote", "quote"],
   },
@@ -201,7 +192,6 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: "callout",
     section: "Blocks",
     label: "Callout",
-    hint: "Highlighted info box",
     icon: Info,
     aliases: ["callout", "note", "tip", "info", "warning", "danger", "admonition", "aside"],
   },
@@ -209,7 +199,6 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: "toggle",
     section: "Blocks",
     label: "Toggle",
-    hint: "Collapsible section",
     icon: ChevronRight,
     aliases: ["toggle", "fold", "collapse", "details", "accordion"],
   },
@@ -217,7 +206,6 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: "code-block",
     section: "Blocks",
     label: "Code block",
-    hint: "Write code or raw text",
     icon: SquareCode,
     aliases: ["code", "fence", "pre"],
   },
@@ -225,7 +213,6 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: "table",
     section: "Blocks",
     label: "Table",
-    hint: "Insert rows and columns",
     icon: Table,
     aliases: ["table", "grid", "rows", "columns"],
   },
@@ -233,7 +220,6 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: "divider",
     section: "Blocks",
     label: "Divider",
-    hint: "Separate sections",
     icon: Minus,
     aliases: ["divider", "line", "rule", "separator", "hr"],
   },
@@ -241,7 +227,6 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: "math",
     section: "Blocks",
     label: "Math block",
-    hint: "TeX equation with $$",
     icon: Sigma,
     aliases: ["math", "equation", "tex", "latex", "katex"],
   },
@@ -249,7 +234,6 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: "mermaid",
     section: "Blocks",
     label: "Mermaid diagram",
-    hint: "Flowchart, sequence & more",
     icon: Workflow,
     aliases: ["mermaid", "diagram", "flowchart", "chart", "graph"],
   },
@@ -257,7 +241,6 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: "image",
     section: "Media & links",
     label: "Image",
-    hint: "Insert an image",
     icon: Image,
     aliases: ["image", "img", "picture", "photo", "upload"],
   },
@@ -265,7 +248,6 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
     id: "wikilink",
     section: "Media & links",
     label: "Link",
-    hint: "Link another page",
     icon: Link,
     aliases: ["link", "page", "wiki", "wikilink"],
   },
@@ -749,7 +731,6 @@ export function SlashCommandMenu({
           <Icon size={14} aria-hidden />
         </span>
         <span className={MENU_TITLE}>{item.label}</span>
-        <span className={MENU_DETAIL}>{item.hint}</span>
       </button>
     );
   };

@@ -323,10 +323,7 @@ export function CanvasPlay(props: Props) {
   const count =
     current &&
     (spatial ? `${index.get(current.id)! + 1} of ${stops.length}` : `Stop ${trail.length}`);
-  const hint =
-    stops.length === 1
-      ? "Add another widget to keep going."
-      : "Draw arrows from one widget’s edge to others to create choices.";
+
   const highlight = (id: string) => ({
     onPointerEnter: () => setPreview(id),
     onPointerLeave: () => setPreview(undefined),
@@ -470,8 +467,8 @@ export function CanvasPlay(props: Props) {
               {ending ? "Arrived at" : "Heading to"} <bdi>{title(at(path.destination))}</bdi>
             </p>
           )}
-          {!map && spatial && current && (props.received || trail.length === 1 || ending) && (
-            <p className="cv-play-hint">{props.received ? "Following the layout" : hint}</p>
+          {!map && spatial && current && props.received && (
+            <p className="cv-play-hint">Following the layout</p>
           )}
           <div className="cv-play-controls cv-glass">
             {map ? (

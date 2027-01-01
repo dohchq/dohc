@@ -56,9 +56,7 @@ function FilePreviews({ listed, children }: { listed: number; children: ReactNod
           <span className="text-xs text-muted">
             {view === "Peel"
               ? "Drag, tap or hold Space on a page. Only Merge writes your picks."
-              : listed === 1
-                ? "Try Peel to compare both versions in place."
-                : "Open files together or try Peel to compare in place."}
+              : null}
           </span>
           <SegmentedControl
             label="File preview"

@@ -165,14 +165,11 @@ function BoardPreview({ ctx, files, choose, change, close }: Props) {
               })}
             </div>
           </div>
-          <div className="cv-board-hint">
-            {checklists
-              ? "Copy tasks once from the selected files. Files without tasks get one card."
-              : spatial
-                ? "Use the gaps between groups of files. Name each column below."
-                : "Start with one card per file. You can rename the columns."}{" "}
-            Cards link to the original files. Editing the board leaves the files unchanged.
-          </div>
+          {checklists && (
+            <div className="cv-board-hint">
+              Copies each task once. Files without tasks get one card.
+            </div>
+          )}
           {read.error !== null ? (
             <div role="alert">
               {ipcErrorMessage(read.error, "Couldn’t read these checklists.")}
@@ -202,7 +199,6 @@ function BoardPreview({ ctx, files, choose, change, close }: Props) {
                       />
                       <span>{cards.filter((item) => !excluded.has(item.key)).length}</span>
                     </header>
-                    {!cards.length && <small>Move cards here on the board</small>}
                     {cards.slice(0, limit).map((item) => {
                       const { path, expectedObjectId } = item.file.source;
                       const detail = details.get(path);

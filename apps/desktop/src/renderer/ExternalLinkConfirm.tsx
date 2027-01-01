@@ -96,11 +96,9 @@ export function ExternalLinkConfirm(props: { workspaceId: string; alwaysConfirm?
       >
         {pending.url}
       </p>
-      <p className="text-xs leading-5">
-        {pending.forced
-          ? "dohc opens this link in another app."
-          : "dohc opens this link in another app. You can turn this prompt off in Settings."}
-      </p>
+      {pending.forced ? null : (
+        <p className="text-xs leading-5">You can turn this prompt off in Settings.</p>
+      )}
     </ConfirmDialog>
   );
 }

@@ -1506,7 +1506,7 @@ export function NoticeCenter(props: {
         id: `share-changes-${sent.proposalId}`,
         tone: "neutral",
         title: `Changes from ${sent.sender}`,
-        body: "Review them to choose what to keep.",
+        body: "",
         ...(props.onReviewShareChanges
           ? {
               actions: [
@@ -1698,9 +1698,7 @@ export function NoticeCenter(props: {
         id: "agent-active",
         tone: "success",
         title,
-        body: chatTarget
-          ? "Changes from this run are recorded in History."
-          : "Workspace changes from this run are recorded in History.",
+        body: "",
         actions: [
           ...(chatTarget && openTarget
             ? [

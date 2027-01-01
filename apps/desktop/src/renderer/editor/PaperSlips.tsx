@@ -187,8 +187,7 @@ export function PaperSlips(props: Props) {
           <section className="slip-letter">
             <h3>Take your note to the table</h3>
             <p>
-              Save a private HTML copy. Anyone with it can read all {slips.length} slips. Only the
-              words print. Formatting and link destinations stay in the note.
+              Anyone with the HTML copy can read all {slips.length} slips. Only the words print.
             </p>
             <PrimaryButton className="mt-3" disabled={busy} onClick={() => run("save")}>
               Save HTML
@@ -202,7 +201,6 @@ export function PaperSlips(props: Props) {
             <h3>Bring back the order</h3>
             <p>
               Choose <strong>Save order</strong> in the browser, then open the .order.txt file here.
-              You can close this window and return through Pull apart if the note stays unchanged.
             </p>
             {saved && !error && (
               <p role="status" className="mt-4">

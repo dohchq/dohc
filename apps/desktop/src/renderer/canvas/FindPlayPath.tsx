@@ -115,7 +115,6 @@ export function FindPlayPath({ ctx, cards, title, previous, play, close }: Props
         <code className="my-1 block select-text text-xs">
           - [[Piano]] → [[Fish Market]] — Take the van.
         </code>
-        Type <code>[[</code> to pick a page. Links like <code>[Piano](Piano.md)</code> work too.
       </div>
       <div className="grid grid-cols-2 gap-x-3 gap-y-1">
         {source(0)}

@@ -344,7 +344,6 @@ function History(props: CollectionHistoryPanelProps) {
           <span>Saved changes</span>
           <span>Newest first</span>
         </div>
-        <p className="m-0 text-[12px] text-muted">Reads and refused requests do not appear here.</p>
         {props.pendingUndo && (
           <div className="flex items-center gap-2 text-[12px] text-muted">
             <span>{props.undoBusy ? "Reversing edit…" : "Undo not confirmed"}</span>

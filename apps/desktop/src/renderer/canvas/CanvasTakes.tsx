@@ -590,12 +590,12 @@ function Compare({
           <strong title={changes ? name : undefined}>{changes ? name : "Same text"}</strong>
           <span>
             {!changes
-              ? "Edit either note on the canvas, then compare again."
+              ? null
               : preview
-                ? pieces.some(({ origin }) => origin)
-                  ? "Choose a letter to revisit a passage. Both originals stay unchanged."
-                  : "Both originals stay unchanged."
-                : "Pick a side for each change." + (canCombine ? " + keeps both." : "")}
+                ? "Both originals stay unchanged."
+                : canCombine
+                  ? "+ keeps both."
+                  : null}
             {changes && access ? " " + access : null}
           </span>
         </div>

@@ -19,7 +19,7 @@ const HOME: WorkspaceSummary = {
   mode: "local-first",
 };
 type ActivityListener = (event: { workspaceId: string; chatChanged: true }) => void;
-const STILL_HERE = "Your work is still here. Make a canvas to put it on.";
+const STILL_HERE = "Your work is still here.";
 
 afterEach(() => {
   cleanup();

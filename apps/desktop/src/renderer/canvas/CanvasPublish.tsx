@@ -168,12 +168,7 @@ export function CanvasPublish({
   if (!selected)
     return (
       <>
-        {!items.length && (
-          <p>
-            Publish a form from its widget’s … menu. You can end its link here even after you remove
-            the widget.
-          </p>
-        )}
+        {!items.length && <p>Publish a form from its widget’s … menu.</p>}
         <FormRows items={items} select={select} />
       </>
     );
@@ -558,12 +553,7 @@ export function CanvasSyncedPublishedApps({
     !preSync.pending &&
     !listed.pending
   )
-    return (
-      <p>
-        Publish an app from its widget’s … menu. You can copy links or unpublish here even after you
-        remove the widget.
-      </p>
-    );
+    return <p>Publish an app from its widget’s … menu.</p>;
   return (
     <>
       {listed.error ? (

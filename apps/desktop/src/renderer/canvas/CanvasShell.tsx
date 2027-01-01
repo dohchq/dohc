@@ -2943,7 +2943,6 @@ function Desk({
         {
           id: "rehearse",
           label: "Rehearse changes…",
-          description: "Save current edits and preview separate copies of notes and lists.",
           icon: <GitFork size={15} />,
           disabled: creating || !!pendingPlan,
           onSelect: () => show("rehearse"),
@@ -2951,7 +2950,6 @@ function Desk({
         {
           id: "next-round",
           label: "Next round…",
-          description: "Start fresh notes and keep the widgets you still need.",
           icon: <ArrowRightFromLine size={15} />,
           disabled: creating || !!pendingPlan,
           onSelect: () => show("next-round"),
@@ -2981,7 +2979,6 @@ function Desk({
       {
         id: "duplicate",
         label: "Duplicate layout",
-        description: "Keep widgets linked to their sources and start a new Room.",
         icon: <Copy size={15} />,
         disabled: creating || !!pendingPlan,
         onSelect: () => void create({ source: record.layout }),
@@ -2995,7 +2992,6 @@ function Desk({
             {
               id: "tidy",
               label: "Tidy all widgets",
-              description: "Line up widgets without resizing them.",
               icon: <LayoutGrid size={15} />,
               onSelect: () => tidy(canvas),
             },
@@ -4361,7 +4357,7 @@ function Desk({
       {!current && !starting && (
         <div className="cv-empty cv-start">
           <h1>{firstCanvas ? "No canvases here yet" : "Ready for another canvas?"}</h1>
-          {firstCanvas && hasFiles && <p>Your work is still here. Make a canvas to put it on.</p>}
+          {firstCanvas && hasFiles && <p>Your work is still here.</p>}
           <button className="cv-primary" disabled={creating} onClick={() => void create()}>
             <Plus size={16} />
             {createLabel}

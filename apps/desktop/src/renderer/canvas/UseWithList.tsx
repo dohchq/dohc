@@ -119,8 +119,7 @@ export function UseWithList({
       <header>
         <h2 className="m-0 text-base font-semibold">Use with another list</h2>
         <p className="m-0 mt-1 text-muted">
-          Copy <strong className="text-ink">{title}</strong> to this canvas. The original keeps its
-          list. Review access on the new widget before it can use any records.
+          Copy <strong className="text-ink">{title}</strong> to this canvas.
         </p>
       </header>
       {query.error ? (

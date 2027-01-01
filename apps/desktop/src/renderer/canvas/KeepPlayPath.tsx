@@ -177,7 +177,7 @@ function Review({ ctx, walk, title, close, done }: Props) {
           </div>
           <p className="text-muted [overflow-wrap:anywhere]">
             Create <bdi className="font-medium text-ink">{basenameOf(relativePath)}</bdi> on this
-            canvas. Edit the steps, then pair this page with another note in Find a path.
+            canvas.
           </p>
         </>
       )}

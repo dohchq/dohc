@@ -163,13 +163,7 @@ function RelationPeekBody(props: {
     return <PeekUnavailable message="This record is not available in this workspace." />;
   }
   if (data.status === "limited") {
-    return (
-      <PeekRecordContent
-        name={data.name}
-        collectionName={data.collectionName}
-        hint="Open to view details"
-      />
-    );
+    return <PeekRecordContent name={data.name} collectionName={data.collectionName} />;
   }
   return (
     <PeekRecordContent

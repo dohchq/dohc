@@ -262,9 +262,6 @@ function Permissions({
         <h2 id="collection-access-title" className="m-0 text-base font-semibold text-ink">
           Collection access
         </h2>
-        <p className="m-0 text-[13px] text-muted">
-          Choose who can use this Collection and which actions they can run.
-        </p>
         {page?.place?.kind === "server" ? (
           <p className="m-0 text-[12px] text-muted">This Collection is on {page.place.host}.</p>
         ) : null}

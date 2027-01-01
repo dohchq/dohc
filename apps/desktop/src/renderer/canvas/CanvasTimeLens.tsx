@@ -314,8 +314,7 @@ function Lens({ ctx, placements, camera, title, activeId, close }: Props) {
         {resume}
         {!page || !center ? (
           <p role="status" className="cv-time-empty">
-            Add a Markdown page from this home to see its saves. You can also make a note and come
-            back after editing it.
+            Add a Markdown page from this home to see its saves.
           </p>
         ) : (
           <>
@@ -610,13 +609,13 @@ function Comparison(props: ComparisonProps) {
     text,
     disabled: recovery.busy || !text.trim(),
     label: "Recover " + what + " as note",
-    describedBy: links ? linkHint : undefined,
+    describedBy: links && !beside ? linkHint : undefined,
     recover,
   };
   const hint = !end
-    ? "This is the first saved text. Come back after your next edit."
+    ? "This is the first saved text."
     : !index
-      ? "This is the latest save. Step back to recover earlier text."
+      ? "This is the latest save."
       : large
         ? "Showing both pages in full. Select the text to recover."
         : past === latest
@@ -764,11 +763,12 @@ function Comparison(props: ComparisonProps) {
         />
       )}
       {links ? (
-        <p className="cv-time-hint" id={linkHint} role="status">
-          {beside
-            ? "The new note will be saved beside the original so relative links and images keep their paths."
-            : "The new note will be in this canvas’s folder. Relative links and images may open different files."}
-        </p>
+        !beside && (
+          <p className="cv-time-hint" id={linkHint} role="status">
+            The new note will be in this canvas’s folder. Relative links and images may open
+            different files.
+          </p>
+        )
       ) : (
         <p className="cv-time-hint">{canFind ? phraseHint(choices, !!range, !!picked) : hint}</p>
       )}
@@ -909,10 +909,7 @@ function Loupe({
             (save.before ? "Before " : "") + clock.format(save.moment.recordedAtMs)}
         </strong>
         <p dir="auto">{offPage ? "Move over a page" : text.trim().slice(0, 360)}</p>
-        <small>
-          {!offPage && children}
-          Drag glass · Scroll for saves
-        </small>
+        {!offPage && children && <small>{children}</small>}
       </div>
     </div>,
     field,

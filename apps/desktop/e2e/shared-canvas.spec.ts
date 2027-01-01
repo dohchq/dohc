@@ -128,7 +128,7 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
       // recipient cannot open the owner's list history through the same grant.
       await owner.page.getByRole("button", { name: "History", exact: true }).click();
       const changes = owner.page.getByRole("region", { name: "Canvas changes" });
-      await changes.getByRole("button", { name: /Stock.*All changes to this list/ }).click();
+      await changes.getByRole("button", { name: /Stock/ }).click();
       const history = canvasWidget(owner.page, "Stock").getByTestId("collection-history-panel");
       await expect(history).toContainText("History of Stock");
       await expect(history).toBeFocused();

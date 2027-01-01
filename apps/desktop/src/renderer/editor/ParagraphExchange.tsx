@@ -94,7 +94,7 @@ function Lend({ state, index, source, back, stale, current, close }: Props & { i
           <p role="alert">{problem}</p>
         ) : (
           <>
-            <p>Anyone with the file can read and edit this copy. Only these words go with it.</p>
+            <p>Anyone with the file can read and edit this copy.</p>
             <article dir="auto">{text}</article>
             <p>
               Send the HTML file yourself. Your friend can open it offline in a browser, edit and

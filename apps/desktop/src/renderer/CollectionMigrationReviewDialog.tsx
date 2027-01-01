@@ -573,13 +573,13 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
               ? `Restore ${restored.name}`
               : `${undo ? "Undo" : "Review"} ${props.canvas ? "list" : "Collection"} change`}
           </h2>
-          <p className="m-0 text-[12px] text-muted">
-            {restored
-              ? `Restore saved ${restored.name} values to records that still exist. Later edits stay in place. Records added since then will have a blank ${restored.name} field. Deleted records stay deleted.`
-              : props.generatedChange
-                ? "Review the fields before applying this change."
-                : "Review the captured source before applying it. dohc does not edit custom actions."}
-          </p>
+          {restored || !props.generatedChange ? (
+            <p className="m-0 text-[12px] text-muted">
+              {restored
+                ? `Restore saved ${restored.name} values to records that still exist. Later edits stay in place. Records added since then will have a blank ${restored.name} field. Deleted records stay deleted.`
+                : "dohc does not edit custom actions."}
+            </p>
+          ) : null}
         </div>
         {!preparation ? (
           <form
@@ -878,11 +878,6 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                 ) : null}
               </section>
             ) : null}
-            <p className="m-0 text-[12px] text-muted">
-              {restored
-                ? "If the list changes during review, open History to review it again."
-                : "This preview used a saved copy. Approval applies this exact result if the Collection has not changed."}
-            </p>
             {(!restored || requiresConfirm) && (
               <p
                 className={

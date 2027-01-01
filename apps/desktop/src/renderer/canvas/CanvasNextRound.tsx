@@ -178,7 +178,7 @@ export function CanvasNextRound(props: Props) {
           </label>
           {items.length > 0 && <Footprint items={items} choices={choices} />}
         </div>
-        <p>New notes are separate. Linked widgets edit the originals. The Room starts empty.</p>
+        <p>Linked widgets edit the originals.</p>
         {preview.value &&
           !preview.pending &&
           !preview.error &&

@@ -64,11 +64,11 @@ export function StoryExport(props: Props) {
 const steps = {
   files: {
     title: "Save playable copy",
-    intro: "Send one HTML file. A friend can play it offline and save an answer to send back.",
+    intro: undefined,
   },
   light: {
     title: "Arrange and trim",
-    intro: "Draw the order your reader will see. Canvas arrows stay behind.",
+    intro: "Canvas arrows stay behind.",
   },
   review: {
     title: "Check what goes out",
@@ -105,7 +105,7 @@ function Choose({
       panelRef={panel}
       panelProps={{
         ...dialogPanel("Save playable copy"),
-        "aria-describedby": intro,
+        "aria-describedby": steps[step].intro && intro,
         className:
           "cv-export dohc-elevated rounded-xl border border-line bg-bg text-ink" +
           (step === "light" ? " cv-light-editor" : ""),
@@ -114,7 +114,7 @@ function Choose({
       <header>
         <div>
           <h2 className="font-serif">{steps[step].title}</h2>
-          <p id={intro}>{steps[step].intro}</p>
+          {steps[step].intro && <p id={intro}>{steps[step].intro}</p>}
         </div>
         <IconButton disabled={busy} aria-label="Close" onClick={close}>
           <X size={16} />
@@ -213,8 +213,6 @@ function Choose({
             })}
             <p>
               Only the selected notes, still pictures and arrows between them travel with the file.
-              {stops.length > files.length && " Other widgets stay here."} Links in notes appear as
-              text.
             </p>
           </section>
           <footer>

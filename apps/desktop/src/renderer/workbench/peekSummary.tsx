@@ -219,7 +219,6 @@ export function PeekRecordContent(props: {
   collectionName: string;
   fields?: readonly PeekFieldRow[];
   excerpt?: string;
-  hint?: string;
 }) {
   return (
     <>
@@ -239,7 +238,6 @@ export function PeekRecordContent(props: {
         </span>
       ) : null}
       {props.excerpt ? <span className="mt-1 line-clamp-2 text-muted">{props.excerpt}</span> : null}
-      {props.hint ? <span className="text-subtle">{props.hint}</span> : null}
     </>
   );
 }

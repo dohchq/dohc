@@ -467,17 +467,7 @@ function Compare({
           }}
         />
         <p id={help}>
-          {solo
-            ? `Press ${solo} again to return`
-            : split
-              ? view.zoom > 1
-                ? "Drag the line to compare · Drag either image to pan"
-                : "Drag to compare · Scroll to zoom · A or B to see one"
-              : beside
-                ? view.zoom > 1
-                  ? "Drag to pan both · Press 0 to fit"
-                  : "Point to match details · Scroll to zoom"
-                : "Matching colors appear black at this zoom"}
+          {!solo && !split && !beside && "Matching colors appear black at this zoom"}
           <span className="sr-only">
             Use A or B to toggle a single image. Plus and minus zoom both. Zero fits both. Arrows
             move the split. Shift and arrows pan when zoomed.

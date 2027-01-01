@@ -134,7 +134,6 @@ test("@canvas-play a layout becomes a choice on drawing arrows, and Play leaves 
     const play = page.getByRole("dialog", { name: "Play " + title, exact: true });
     await entry.click();
     await expect(play.getByRole("status")).toContainText("1 of 3");
-    await expect(play.getByText(/Draw arrows/)).toBeVisible();
     await expect(canvas.locator('[data-cv-kind="room"]')).toBeHidden();
     await cameraStill(page);
     expect(await camera()).not.toEqual(before);

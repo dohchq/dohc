@@ -136,7 +136,6 @@ it("waits at forks, treats a loop as a return and restores camera and both kinds
 
 it("jumps by map, goes back along the chosen path and skips a repointed widget on exit", () => {
   const { focus, position, change } = play([]);
-  expect(screen.getByText(/Draw arrows/)).toBeTruthy();
   key("m");
   fireEvent.click(screen.getByRole("button", { name: /Gate/ }));
   expect(focus).toHaveBeenLastCalledWith("Gate");

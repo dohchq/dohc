@@ -308,13 +308,12 @@ export function RehearsalReview(props: Props) {
         )}
       </div>
       <small>
-        Highlights compare saved text and records now. Labels show which side changed since copying.
         {result && (result.left.skipped > 0 || result.right.skipped > 0)
-          ? " Outside this comparison · " +
+          ? "Outside this comparison · " +
             `${result.left.skipped} original widget${result.left.skipped === 1 ? "" : "s"} and ` +
             `${result.right.skipped} draft widget${result.right.skipped === 1 ? "" : "s"}.`
           : ""}{" "}
-        Other widgets can still be linked. Nothing merges back.
+        Nothing merges back.
       </small>
       <footer>
         <button className="cv-btn" onClick={() => go(original.layout.id)}>

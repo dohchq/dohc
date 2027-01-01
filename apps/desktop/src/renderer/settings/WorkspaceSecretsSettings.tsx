@@ -693,8 +693,7 @@ function SecretsPanel(props: Props) {
     <div data-testid="workspace-secrets-panel" className="flex flex-col gap-6">
       {readError}
       <p className="m-0 text-[13px] text-muted">
-        Secrets keep API keys and private webhook links out of your automation files. An API key
-        goes only to the websites you allow, and dohc doesn't show a secret again after you save it.
+        dohc doesn't show a secret again after you save it.
       </p>
       {state.syncPaused ? (
         <p

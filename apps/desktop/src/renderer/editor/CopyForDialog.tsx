@@ -325,7 +325,7 @@ export default function CopyForDialog({
       </div>
       <footer>
         <div role={feedback?.error ? "alert" : "status"}>
-          {busy ? "Checking…" : (feedback?.message ?? "Saves a receipt here. You send the text.")}
+          {busy ? "Checking…" : feedback?.message}
           {feedback?.error && !busy && (
             <GhostButton onClick={() => void retry()}>Check again</GhostButton>
           )}

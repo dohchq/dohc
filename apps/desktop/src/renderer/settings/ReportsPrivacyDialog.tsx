@@ -115,7 +115,7 @@ function WorkspaceLinksSettings({
   const description = unreadable
     ? (query.value?.warning ??
       "dohc could not read this workspace’s link setting, so links will ask before opening until the file can be read.")
-    : "Show a confirmation prompt before opening a web or email link outside dohc in this workspace.";
+    : undefined;
 
   return (
     <SettingRow

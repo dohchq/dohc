@@ -234,7 +234,6 @@ function Timeline(props: Props) {
                 <Table2 size={18} aria-hidden />
                 <span>
                   <strong>{list.name}</strong>
-                  <small>All changes to this list</small>
                 </span>
                 <ArrowUpRight size={15} aria-hidden />
               </button>

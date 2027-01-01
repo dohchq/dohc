@@ -340,9 +340,6 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
                     ? `Undid ${fileCountLabel(partialResult.restored.length)}, and ${fileCountLabel(partialResult.failed.length)} could not be restored.`
                     : `Could not undo ${fileCountLabel(partialResult.failed.length)}.`}
                 </p>
-                <p className="m-0 mt-0.5 text-muted">
-                  The failure details are also in Notices with Try again and copy.
-                </p>
               </div>
             </div>
             <div className="flex flex-col gap-1.5">

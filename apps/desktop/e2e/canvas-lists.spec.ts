@@ -274,7 +274,7 @@ test("canvas lists share edits across canvases and keep the source after removal
     await button(page, "History").click();
     const openOrders = page
       .getByRole("region", { name: "Canvas changes" })
-      .getByRole("button", { name: /Orders.*All changes to this list/ });
+      .getByRole("button", { name: /Orders/ });
     await expect(openOrders).toBeVisible();
     await page
       .getByRole("dialog", { name: "History" })

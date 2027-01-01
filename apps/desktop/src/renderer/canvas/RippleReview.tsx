@@ -345,8 +345,8 @@ function Results(props: ResultsProps) {
       <div className="cv-ripple-summary">
         <strong role="status">{status}</strong>
         <p>
-          Checked {count(checked, "other note")} on this canvas. Exact wording in saved prose only.
-          Skips links, math, crossed-out text, block quotes, code and properties.
+          Checked {count(checked, "other note")} on this canvas. Skips links, math, crossed-out
+          text, block quotes, code and properties.
         </p>
         {!!unchecked.length && (
           <div className="cv-ripple-unchecked">
@@ -441,7 +441,6 @@ function Results(props: ResultsProps) {
         </div>
       )}
       <footer>
-        <small>Open a line and return here. Done ends the review. Edits stay in History.</small>
         <button className="cv-btn" disabled={busy} onClick={close}>
           Done
         </button>

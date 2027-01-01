@@ -2862,9 +2862,7 @@ export function OwnerAppReviewDialog(
               <div>
                 <h3 className="m-0 text-[13px] font-medium text-ink">Publish this app</h3>
                 {synced === false ? (
-                  <p className="mb-0 mt-1 text-[12px] text-muted">
-                    {publishGuidance} Opening on this device does not need sync.
-                  </p>
+                  <p className="mb-0 mt-1 text-[12px] text-muted">{publishGuidance}</p>
                 ) : null}
               </div>
               {synced === false ? null : (

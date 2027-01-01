@@ -315,14 +315,14 @@ function OfficeEditor({
       </div>
       {result ? (
         <div className="grid flex-1 place-items-center px-4 text-sm">
-          Your copy is beside the original in Files. The original hasn’t changed.
+          Your copy is beside the original in Files.
         </div>
       ) : (
         <>
           <div className="px-4 py-2 text-xs text-muted">
             {confirm && "Choose Save a copy to continue. "}
-            Changes to the original after opening are separate. The copy goes in the same folder and
-            inherits its sharing settings. Check formatting and calculations before relying on it.
+            The copy goes in the same folder and inherits its sharing settings. Check formatting and
+            calculations before relying on it.
           </div>
           {error || problem ? (
             <div role="alert" className="px-4 py-2 text-sm">

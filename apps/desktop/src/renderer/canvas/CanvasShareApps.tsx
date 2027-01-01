@@ -158,7 +158,7 @@ export function CanvasShareApps({
           {current.references.length ? (
             <p className="m-0 text-muted">
               They get the built app without internet access. Only list actions you’ve shared with
-              them can run. File access stays the same. To restore a removed app, include it again.
+              them can run.
             </p>
           ) : (
             <p className="m-0 text-muted">Place an app on this canvas to include it.</p>

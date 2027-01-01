@@ -301,7 +301,6 @@ function Wall({ ctx, placements, cards, start, deletedFolders, keep, close }: Pr
       <header>
         <div className="pw-heading">
           <strong>Try another picture</strong>
-          <small>Both files stay in their folders.</small>
         </div>
         {frames.length > 1 && (
           <SecondaryButton
@@ -541,7 +540,6 @@ function Wall({ ctx, placements, cards, start, deletedFolders, keep, close }: Pr
         )}
       </div>
       <p id={help}>
-        {overview ? "Choose one to see it larger." : "Drag a picture or click a place."}
         <kbd>← →</kbd> pictures <kbd>↑ ↓</kbd> places <kbd>Space</kbd> hold for original
         {paging && (
           <>
