@@ -1,6 +1,6 @@
 # Tell a story with the files on your canvas
 
-These steps use the desktop development build. Start in a private local folder on Main. You can do all of this offline.
+These steps need desktop 0.6.0 or later. Start in a private local folder on Main. You can do all of this offline.
 
 ## Start with something you have
 
@@ -90,7 +90,7 @@ On a private local canvas in Main, place two notes describing possible steps and
 
 ### Keep this path or save a copy
 
-In the desktop development build, choose **Play path** and follow a crossing. At the last stop, decide what you want to keep.
+Choose **Play path** and follow a crossing. At the last stop, decide what you want to keep.
 
 - **Keep this path** makes an editable page on your canvas. Check the links and reasons under **Show Markdown**, name the page and choose **Create page**. You can pair that page with another route note in **Find a path**.
 - **Save this path** offers the stops you visited in order for an offline reader. Choose which files to include and check the copy. The two route notes and their instructions stay behind.
