@@ -1,5 +1,4 @@
 import { describeApprovedDataset, parseDatasetDefinition } from "@dohc/security-contract/dataset";
-import type { WorkCard } from "@dohc/workspace-contracts/canvas";
 import { bridge } from "../bridge";
 import { runCsvImport, type CsvImportPlan } from "../datasetCsv";
 import { sha256 } from "../sha256";
@@ -98,8 +97,7 @@ export async function readSheet(workspaceId: string, source: TableSource, signal
     cursor = parsed.nextCursor;
   } while (cursor);
   const { columns, standardColumns } = table;
-  const fieldIds = info.dataset.tables[0]!.fields.map((field) => field.fieldId);
-  return { name, columns, fieldIds, standardColumns, rows, revisionSha256 };
+  return { name, columns, standardColumns, rows, revisionSha256 };
 }
 
 // Project the new list back onto the original record identities. Read order,
@@ -144,32 +142,7 @@ export function planSheet(
       errors: [],
     })),
   };
-  const fields = new Map(
-    list.definition.tables[0]!.fields.map((field, i) => [sheet.fieldIds[i]!, field.fieldId]),
-  );
-  return { list, plan, sheet, fields };
-}
-
-// All placements share one new list. Each view needs the new ids in the
-// same order as the copied columns, including fields added by the owner.
-export function draftView(view: WorkCard["view"], fields: ReadonlyMap<string, string>) {
-  if (!view) return;
-  function field(id: string) {
-    const fresh = fields.get(id);
-    if (!fresh)
-      throw new SheetUnavailable(
-        "A field used by this view is missing. Update the view and try again.",
-      );
-    return fresh;
-  }
-  return {
-    ...view,
-    ...(view.field && { field: field(view.field) }),
-    ...(view.filters && {
-      filters: view.filters.map((f) => ({ ...f, fieldId: field(f.fieldId) })),
-    }),
-    ...(view.sort && { sort: { ...view.sort, fieldId: field(view.sort.fieldId) } }),
-  };
+  return { list, plan, sheet };
 }
 
 export async function writeSheet(

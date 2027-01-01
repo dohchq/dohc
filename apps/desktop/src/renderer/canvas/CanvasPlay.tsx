@@ -27,10 +27,14 @@ import { playRoute, readingOrder, type PlayEdge, type PlayRoute } from "./canvas
 import { pathChoices, type PlayPath } from "./canvasPlayPaths";
 import { enclosingBounds, viewport } from "./stageGeometry";
 import { canPack } from "./storyFiles";
-import { LazyStoryExport } from "./lazyModals";
 import { ownedPage } from "./timeLens";
 import type { CanvasContext, Placement } from "./types";
 import "./play.css";
+
+const ExportDialog = preloadableDialog(
+  () => import("./StoryExport").then((m) => m.StoryExport),
+  "Save playable copy",
+);
 
 const PathDialog = preloadableDialog(
   () => import("./FindPlayPath").then((m) => m.FindPlayPath),
@@ -567,7 +571,7 @@ export function CanvasPlay(props: Props) {
         </footer>
       </Overlay>
       {exporting && home && (
-        <LazyStoryExport
+        <ExportDialog
           ctx={home}
           stops={path ? trail.map(at) : stops}
           edges={path ? [] : edges}

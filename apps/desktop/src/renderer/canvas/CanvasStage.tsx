@@ -1,9 +1,6 @@
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import {
   Bot,
-  Circle,
-  CircleCheck,
-  Columns3,
   CopyPlus,
   FilePlus2,
   Globe,
@@ -33,8 +30,6 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { createPortal } from "react-dom";
-import { canPack, isPlacedFile, type PlacedFile } from "./storyFiles";
 import type { AppViewEvent, BrowserViewEvent } from "../../ipc/bridgeContract";
 import { hasBlockingModal } from "../modalFocus";
 import { animate, refuse, refuseDrag } from "../reducedMotion";
@@ -106,7 +101,6 @@ export interface CanvasStageHandle {
   // Leave visible widgets in place. For a clipped widget, centre the frame or
   // pan just far enough to show the widget when placing it near other work.
   reveal(bounds: Bounds, frame?: Bounds | "nearest" | "read"): void;
-  frameWith(bounds: Bounds, others: readonly Pick<Placement, "bounds">[]): void;
   zoomBy(factor: number): void;
   reset(): void;
   fit(): void;
@@ -156,8 +150,6 @@ interface Props {
   onNewCanvas?(ids: readonly string[]): void;
   onTryNote?(note: Placement): void;
   onCompare?(items: readonly Placement[]): void;
-  boardSlot?: HTMLSpanElement | null;
-  onUseFiles?(action: "board" | "copy", files: readonly PlacedFile[]): void;
   compareDetails?: ReadonlyMap<string, string>;
   onAskInRoom?(references: readonly string[]): void;
   onExpand(id: string): void;
@@ -865,11 +857,6 @@ function CanvasStageInner(props: Props) {
     },
     refuse: refuseWidgets,
     centerOn,
-    frameWith(bounds, others) {
-      const together = fitCamera(rect(), [{ bounds }, ...others], 1, props.tabs);
-      // Prefer readable cards to shrinking a distant or crowded canvas to an overview.
-      glideTo(together.zoom >= 0.7 ? together : fitCamera(rect(), [{ bounds }], 1, props.tabs));
-    },
     reveal(bounds, frame = bounds) {
       const { center: middle, width, height } = viewport(rect(), props.tabs);
       const c = live.current;
@@ -1222,7 +1209,7 @@ function CanvasStageInner(props: Props) {
     paperClick.current = null;
     const target = event.target as Element;
     if (!event.currentTarget.contains(target) || gesture.current || !active()) return;
-    if (target.closest(".cv-selection, .cv-question-edges, .cv-held-file, .cv-pick-file")) return;
+    if (target.closest(".cv-selection, .cv-question-edges, .cv-held-file")) return;
     if (!target.closest('.cv-ink-tools, [role="menu"]')) halt();
     if (target.closest(".cv-ink-tools") || (!hand && target.closest(".cv-draw"))) return;
     const card = target.closest<HTMLElement>(".cv-card");
@@ -1769,21 +1756,6 @@ function CanvasStageInner(props: Props) {
     if (!(event.target as Element).closest(".cv-draw")) files(event);
   }
 
-  const { placedFiles, pickLabels, hasList } = useMemo(() => {
-    const placedFiles = props.onUseFiles ? placements.filter(isPlacedFile) : [];
-    const pickLabels = new Map<string, string>();
-    for (const { id, source } of placedFiles) {
-      const detail = props.compareDetails?.get(source.path);
-      pickLabels.set(id, [fileDisplayName(source.path), detail].filter(Boolean).join(" · "));
-    }
-    return { placedFiles, pickLabels, hasList: placements.some((p) => p.source?.kind === "table") };
-  }, [placements, props.onUseFiles, props.compareDetails]);
-  const boardFiles = picked.size ? placedFiles.filter((p) => isSelected(p.id)) : placedFiles;
-  const chooseFiles = (action: "board" | "copy") => {
-    if (!active() || gesture.current || peek.shown()) return;
-    props.onUseFiles?.(action, inCanvasOrder(boardFiles));
-    setPicked(NONE);
-  };
   const surface = (
     <div
       className="cv-stage"
@@ -1884,9 +1856,6 @@ function CanvasStageInner(props: Props) {
             askAction={askAction}
             onAsk={props.onAskInRoom && askInRoom}
             selected={selection}
-            onCopy={
-              props.onUseFiles && selection.every(canPack) ? () => chooseFiles("copy") : undefined
-            }
             onCompare={
               props.onCompare && canCompare(selection)
                 ? () => props.onCompare?.(selection)
@@ -2062,18 +2031,6 @@ function CanvasStageInner(props: Props) {
                         {title}
                       </div>
                     </div>
-                    {!expanded && movable(p.id) && pickLabels.has(p.id) && (
-                      <button
-                        type="button"
-                        className="cv-pick-file"
-                        aria-label={"Select " + pickLabels.get(p.id)}
-                        aria-pressed={isSelected(p.id)}
-                        title={isSelected(p.id) ? "Deselect file" : "Select files to use together"}
-                        onClick={() => toggle(p.id)}
-                      >
-                        {isSelected(p.id) ? <CircleCheck size={17} /> : <Circle size={16} />}
-                      </button>
-                    )}
                     {ctx && dragFile && (
                       <DragFileCopy
                         ctx={ctx}
@@ -2191,25 +2148,6 @@ function CanvasStageInner(props: Props) {
       <CanvasVisible.Provider value={props.visible !== false}>
         <CanvasReadableProvider camera={cameraLink} zoom={zoomToRead} cards={placements.length}>
           {surface}
-          {props.boardSlot &&
-            props.onUseFiles &&
-            boardFiles.length > 0 &&
-            createPortal(
-              <button
-                type="button"
-                className="cv-btn cv-board-start"
-                data-quiet={hasList && !picked.size ? "" : undefined}
-                aria-haspopup="dialog"
-                aria-label="Make a board"
-                title={`Make a board from ${boardFiles.length} ${picked.size ? "selected " : ""}${boardFiles.length === 1 ? "file" : "files"} or their checklists`}
-                onClick={() => chooseFiles("board")}
-              >
-                <Columns3 size={16} />
-                <span>Make a board</span>
-                <small>{boardFiles.length}</small>
-              </button>,
-              props.boardSlot,
-            )}
         </CanvasReadableProvider>
       </CanvasVisible.Provider>
     </PortalOverlays.Provider>

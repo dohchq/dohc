@@ -1,7 +1,6 @@
 import {
   ArrowUpRight,
   Columns2,
-  Download,
   LayoutGrid,
   LockKeyhole,
   Maximize,
@@ -22,7 +21,6 @@ export function roomLink({ source, reference, privateThread, decision }: Placeme
 export function SelectionCanvas({
   onFit,
   onCompare,
-  onCopy,
   onTidy,
   action,
   askAction,
@@ -34,7 +32,6 @@ export function SelectionCanvas({
 }: {
   onFit: () => void;
   onCompare?: () => void;
-  onCopy?: () => void;
   onTidy?: (ids: readonly string[]) => void;
   action: RefObject<HTMLButtonElement | null>;
   askAction: RefObject<HTMLButtonElement | null>;
@@ -124,7 +121,7 @@ export function SelectionCanvas({
     .filter(Boolean)
     .join(" ");
   return (
-    <div className="cv-selection cv-glass" ref={element} data-copy={onCopy ? "" : undefined}>
+    <div className="cv-selection cv-glass" ref={element}>
       {onAsk && links.length > 0 && (
         <button
           ref={askAction}
@@ -164,15 +161,6 @@ export function SelectionCanvas({
         <span role="status">Room skips {omitted}.</span>
       )}
       <div className="cv-arrange">
-        {onCopy && (
-          <button
-            className="cv-btn"
-            onClick={onCopy}
-            title="Review the selected files and save one offline HTML file"
-          >
-            <Download size={16} /> Save playable copy
-          </button>
-        )}
         {onCompare && (
           <button className="cv-btn" onClick={onCompare} title="Compare these two files">
             <Columns2 size={16} /> Compare

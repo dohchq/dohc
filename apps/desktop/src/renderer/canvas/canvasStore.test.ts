@@ -104,52 +104,6 @@ it("keeps the saved file identity on the way to the engine", async () => {
   await referenceFor(home, source);
   expect(desk.makeWorkReference).toHaveBeenCalledWith({ workspaceId: home, target: source });
 });
-it("reuses links from another version or device only while they identify the same work", async () => {
-  const reference = "d".repeat(43);
-  const source = {
-    kind: "table",
-    path: "shows/dataset.json",
-    datasetId: "shows",
-    tableId: "times",
-  } as const;
-  const open = {
-    to: "data",
-    datasetPath: source.path,
-    datasetId: source.datasetId,
-    tableId: source.tableId,
-  };
-  const link = { reference, kind: "data", label: "Times", versionId: "main", open };
-  const describe = vi.spyOn(desk, "describeWorkReferences");
-  try {
-    const note = { kind: "file", path: "Tickets.md" } as const;
-    const file = {
-      reference,
-      kind: "file",
-      label: "Tickets",
-      versionId: "main",
-      open: { to: "file", path: note.path },
-    };
-    describe.mockResolvedValue({ links: [file] } as never);
-    await expect(referenceFor(home, note, reference)).resolves.toBe(reference);
-    await expect(referenceFor(home, { ...note, path: "Old.md" }, reference)).rejects.toThrow();
-    describe.mockResolvedValue({ links: [link] } as never);
-    await expect(referenceFor(home, source, reference)).resolves.toBe(reference);
-    expect(describe).toHaveBeenCalledWith({ workspaceId: home, references: [reference] });
-    for (const change of [
-      { open: { ...open, datasetId: "other" } },
-      { open: { ...open, tableId: "tickets" } },
-      { open: { ...open, recordId: 0 } },
-      { open: { ...open, datasetPath: "elsewhere/dataset.json" } },
-      { open: null },
-      { versionId: "other" },
-    ]) {
-      describe.mockResolvedValue({ links: [{ ...link, ...change }] } as never);
-      await expect(referenceFor(home, source, reference)).rejects.toThrow();
-    }
-  } finally {
-    describe.mockRestore();
-  }
-});
 it.each(["0", 0])(
   "keeps the record ID %j on the reference, separate from the layout",
   async (recordId) => {

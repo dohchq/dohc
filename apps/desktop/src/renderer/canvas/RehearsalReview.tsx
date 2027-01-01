@@ -5,7 +5,7 @@ import { formatClock } from "../time";
 import { CopyButton } from "../ui/CopyButton";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { useRehearsalCell } from "./CanvasRehearsal";
+import { cell } from "./CanvasRehearsal";
 import { Marked } from "./CanvasTakeProse";
 import { canvasFolder, type CanvasRecord } from "./canvasStore";
 import { compareNotes } from "./canvasTakeDiff";
@@ -57,17 +57,7 @@ function sum(rows: Row[], column: number) {
   return total.toLocaleString(undefined, { maximumSignificantDigits: 15 });
 }
 
-function Lists({
-  a,
-  b,
-  pairs,
-  cell,
-}: {
-  a: Sheet;
-  b: Sheet;
-  pairs: RowPair[];
-  cell: ReturnType<typeof useRehearsalCell>;
-}) {
+function Lists({ a, b, pairs }: { a: Sheet; b: Sheet; pairs: RowPair[] }) {
   const rows = useMemo(() => alignRows(a.rows, b.rows, pairs), [a, b, pairs]);
   const differences = rows.filter((row) => row.different);
   const [all, setAll] = useState(false);
@@ -171,7 +161,6 @@ function Maps({ result }: { result: Result }) {
 
 export function RehearsalReview(props: Props) {
   const { book, original, ctx, layout, close, go } = props;
-  const cell = useRehearsalCell(ctx);
   const source: RoundSource = {
     ...props,
     ctx: {
@@ -300,7 +289,7 @@ export function RehearsalReview(props: Props) {
                 ) : a?.material.kind === "note" && b?.material.kind === "note" ? (
                   <Notes a={a.material.note} b={b.material.note} />
                 ) : a?.material.kind === "list" && b?.material.kind === "list" && rows ? (
-                  <Lists a={a.material.sheet} b={b.material.sheet} pairs={rows} cell={cell} />
+                  <Lists a={a.material.sheet} b={b.material.sheet} pairs={rows} />
                 ) : null}
               </section>
             ))}

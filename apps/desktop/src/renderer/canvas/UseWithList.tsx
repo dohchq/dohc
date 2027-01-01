@@ -12,7 +12,7 @@ import { useCollectionTask } from "../useCollectionRequest";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { datasetPages } from "./canvasLibrary";
-import { copyListApp, listAppChoices, matchingLists } from "./listAppCopy";
+import { copyListApp, listAppChoices } from "./listAppCopy";
 import type { CanvasContext } from "./types";
 
 const action = {
@@ -22,39 +22,6 @@ const action = {
   delete: "Delete records",
   action: "Run action",
 };
-
-async function homeLists(workspaceId: string, signal: AbortSignal) {
-  const lists: AddressedDatasetDescription[] = [];
-  for await (const page of datasetPages(workspaceId, signal)) lists.push(...page);
-  return lists;
-}
-
-// Look only at the saved approval and list descriptions. The hint is also
-// available under live reload, without rescanning the home or reading rows.
-// UseWithList checks the current source and its manifest when opened.
-export async function findMatches(workspaceId: string, appRoot: string, signal: AbortSignal) {
-  const status = await bridge().publishOwnerApp({
-    action: "listLocal",
-    workspaceId,
-    appRoot,
-    versionId: "main",
-  });
-  signal.throwIfAborted();
-  const app =
-    status.kind === "localListed" && status.publications.find((row) => row.approved && row.active);
-  if (
-    !app ||
-    !("datasetCapability" in app) ||
-    !app.datasetCapability.fieldNames ||
-    app.external ||
-    app.agent ||
-    app.workSummary ||
-    app.signIn
-  )
-    return [];
-  const lists = await homeLists(workspaceId, signal);
-  return matchingLists(app.datasetCapability, lists).choices.map((list) => list.name);
-}
 
 export function UseWithList({
   ctx,
@@ -73,13 +40,9 @@ export function UseWithList({
   const query = useWorkspaceQuery(useWorkspaceSession(), {
     key: JSON.stringify(["app-list-copy", workspaceId, appRoot]),
     load: async (signal) => {
-      return listAppChoices(
-        bridge(),
-        workspaceId,
-        appRoot,
-        await homeLists(workspaceId, signal),
-        signal,
-      );
+      const lists: AddressedDatasetDescription[] = [];
+      for await (const page of datasetPages(workspaceId, signal)) lists.push(...page);
+      return listAppChoices(bridge(), workspaceId, appRoot, lists, signal);
     },
   });
   const plan = query.value;

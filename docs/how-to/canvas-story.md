@@ -10,21 +10,6 @@ This places the originals on the canvas. If you change a sentence, the next pers
 
 Starting with an empty canvas instead? Type your first sentence straight onto the paper.
 
-## Turn your files into a board
-
-On a private local canvas in Main, drop a trip checklist, a packing note and a photo. Choose **Make a board** to preview one card per file. To start with fewer files, click the circles beside their titles or **Shift**-click each title first. If your home excludes a file from exports or redacts it, uncheck it under **Files** before copying tasks.
-
-- **Checklist items** copies the words of each task once. Finished tasks start in **Done**. A file without tasks gets one card.
-- **Canvas columns** appears when there’s a gap between groups of files from left to right. Name the columns and check the order of the cards.
-
-Uncheck anything you want to leave out, name the board and choose **Create board**. Each card links to the original file. Moving a card leaves the note’s checkboxes alone. **Undo** removes the board from the canvas. The list stays in **+** in the Library.
-
-Choose **… → Show table beside board**. Move a card to **Doing** and watch the same row change in the table. You can filter one view without changing the other.
-
-To try a rain plan, right-click the canvas tab and choose **Rehearse changes…**. Check the list and choose **Create draft**. Both views now use one separate copy, including rows hidden by filters. Links can still open the original files. Try a different route, then choose **Compare** and **Go to original**. Your draft stays on its own tab.
-
-An approved app that uses one list by field name can also show **matching lists**. Choose a match and **Copy and review access**. Check the list and operations before you allow the copy to open. The original app keeps its original list.
-
 ## Make a picture together
 
 Open **… → Compare with…** on a picture and choose the other one. You can also hold **Shift** and click the title of each picture, then choose **Compare**. With the keyboard, focus each title and press **Shift+Enter**.
@@ -96,9 +81,7 @@ The back arrow beside the map leaves the path and returns to normal Play.
 
 ## Get an answer from someone without dohc
 
-On a private local canvas in Main, put a question next to two pictures. Select all three by their title circles and choose **Save playable copy**. Or choose **Play canvas → Save playable copy** and select the three files there.
-
-Give the copy a title. Choose **Review copy** and check everything you are about to send, including the arrow labels and full text of the notes. A note’s links and comments travel as part of the text. The file leaves out the properties at the top of each note. Pictures become still images.
+On a private local canvas in Main, put a question next to two pictures. Choose **Play canvas → Save playable copy**. Give the copy a title and select just the three files. Choose **Review copy** and check everything you are about to send, including the arrow labels and full text of the notes. A note’s links and comments travel as part of the text. The file leaves out the properties at the top of each note. Pictures become still images.
 
 To tell a different story with the same files, choose **Arrange and trim** before review. Drag across cards or click them in reading order, then choose **Gather**. Slide the sun to choose the last stop. Start with a note followed by two pictures to try the reader’s sliding comparison. The copy follows your order and leaves out the arrows. The canvas stays as it was.
 
@@ -107,8 +90,6 @@ Pictures inside a note are left out. To include one, place the picture on the ca
 The reader can open the file offline in a browser, choose **Write back** and type a reply. They can pick a picture to add its name to the reply, select a passage, or choose **Start with this note**. **Save reply (.md)** downloads a Markdown file. The reader can put their name on the file and send it back separately. The draft lives only in that browser tab. Check the download before choosing **I have the file**.
 
 Drop the reply onto the original canvas or choose **+ → Import files**. Select the original note and the reply and choose **Compare**. Pick the words to keep in a new note.
-
-If your reader sent a checklist, select just the reply and choose **Make a board → Checklist items**. A line like `- [ ] Bring the stamps` becomes a card in **To do**. A checked task starts in **Done**. Open the link on either card to read the reply again.
 
 To keep the picture you made in dohc, open **Compare** on the private local canvas, line up both sides and choose **Copy image**. Paste onto the canvas or into another app. The PNG preserves the split, side-by-side view or difference you see, up to 2,048 pixels on its long edge. Animated pictures use their first frame.
 

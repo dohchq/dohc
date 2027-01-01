@@ -18,8 +18,7 @@
   & section label svg {flex:none;color:var(--cv-muted)}
   & section label bdi {flex:1;overflow-wrap:anywhere}
   & section label input {accent-color:var(--cv-accent)}
-  & section p,& section > details {margin:4px 0 0 22px;overflow-wrap:anywhere}
-  & td summary {color:inherit}
+  & section p,& details {margin:4px 0 0 22px;overflow-wrap:anywhere}
   & summary {cursor:pointer;width:fit-content}
   & summary:hover {color:var(--cv-accent)}
   & pre {font:inherit;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}

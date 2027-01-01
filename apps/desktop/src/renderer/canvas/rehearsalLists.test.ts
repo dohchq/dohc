@@ -11,7 +11,7 @@ import { tableRead } from "../transactionalCollectionModel";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
 import { canvasContext } from "./canvasContext.testSupport";
 import { listNames } from "./canvasNewList";
-import { draftView, planSheet, readSheet, sheetDigest, writeSheet } from "./rehearsalLists";
+import { planSheet, readSheet, sheetDigest, writeSheet } from "./rehearsalLists";
 import { alignRows, changeLabel, simpleTable } from "./rehearsalModel";
 
 afterEach(() => {
@@ -181,28 +181,10 @@ function supper(mode: Mode, edited = false) {
     const job = planSheet("home", original.name + " draft", sheet, lists.taken);
     const result = await writeSheet(job, lists.make, abort.signal);
     const after = await readSheet("home", result.source, abort.signal);
-    return { sheet, after, fields: job.fields, created: created!, ...result };
+    return { sheet, after, created: created!, ...result };
   }
   return { copy, writes, original, copied, fields, source, calls, batches };
 }
-
-it("binds draft views to copied fields and refuses a stale filter", async () => {
-  const { sheet, after, fields } = await supper("normal", true).copy();
-  const view = {
-    kind: "table" as const,
-    search: "Advance",
-    filters: [{ fieldId: sheet.fieldIds[1]!, value: "Advance" }],
-    sort: { fieldId: sheet.fieldIds[2]!, direction: "desc" as const },
-  };
-  assert.notEqual(sheet.fieldIds[2], after.fieldIds[2]);
-  assert.deepEqual(draftView(view, fields), {
-    ...view,
-    filters: [{ fieldId: after.fieldIds[1], value: "Advance" }],
-    sort: { fieldId: after.fieldIds[2], direction: "desc" },
-  });
-  fields.delete(sheet.fieldIds[1]!);
-  assert.throws(() => draftView(view, fields), /field used by this view is missing/);
-});
 
 it("continues a slow write from the first unrun row with the same keys, but stops on no progress", async () => {
   const { copy, batches, copied } = supper("slow");
@@ -239,7 +221,6 @@ it("plans 40,000 eight-column rows without requiring a CSV retry report", () => 
     "Show",
     {
       name: "Run",
-      fieldIds: ["id", ...columns.map((column) => column.name)],
       columns,
       rows,
       standardColumns: 8,

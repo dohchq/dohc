@@ -582,8 +582,6 @@ export function createWorkspaceFileMutationOwner<
         }) => {
           if (receivedShare && input.emptyFolderOnly)
             throw new Error(SHARE_VIEW_EMPTY_FOLDER_REFUSAL);
-          if (receivedShare && input.expectedVersionId !== undefined)
-            throw new Error("A received share cannot delete a file in a workspace version.");
           if (!receivedShare) {
             assertWritableWorkspace(workspace);
             const deleted = DeleteWorkspacePathResult.parse(
@@ -594,7 +592,6 @@ export function createWorkspaceFileMutationOwner<
                 {
                   capture,
                   emptyFolderOnly: input.emptyFolderOnly,
-                  expectedVersionId: input.expectedVersionId,
                   confirmNotVersioned: input.confirmNotVersioned,
                   requestId: randomUUID(),
                   trashItem: dependencies.trashItem,

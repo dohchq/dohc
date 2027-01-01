@@ -64,9 +64,7 @@ test("@canvas-round-trip draw a reading order and trim the private ending", asyn
   }
 });
 
-test("@canvas-round-trip compare an offline reply and make a board from its tasks", async ({
-  page: reader,
-}) => {
+test("@canvas-round-trip compare an offline reader’s reply", async ({ page: reader }) => {
   const workspace = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
   try {
@@ -107,22 +105,12 @@ test("@canvas-round-trip compare an offline reply and make a board from its task
     const copy = page.getByRole("dialog", { name: "Save playable copy", exact: true });
     await expect(copy.getByRole("checkbox", { name: "Outtakes" })).toBeEnabled();
     await expect(copy.getByRole("checkbox", { checked: true })).toHaveCount(0);
-    await copy.getByRole("button", { name: "Cancel" }).click();
-    await button("Exit Play").click();
-    await button("Fit to canvas").click();
-    await cameraStill(page);
-    for (const name of ["Postcard", "Dawn.png", "Dusk.png"]) {
-      await canvasWidget(page, name).locator(".cv-heading").hover();
-      await button("Select " + name).click();
+    for (const name of ["Postcard", "Dawn", "Dusk"]) {
+      await copy.getByRole("checkbox", { name }).check();
     }
-    await page.screenshot({ path: test.info().outputPath("selection.png"), scale: "css" });
-    await button("Save playable copy").click();
-    await expect(copy.getByRole("checkbox", { checked: true })).toHaveCount(3);
-    await expect(copy.getByRole("checkbox", { name: "Outtakes" })).toHaveCount(0);
     await copy.getByRole("button", { name: "Review copy" }).click();
     await copy.getByRole("button", { name: "Save HTML file" }).click();
     await expect(copy).toBeHidden();
-    await expect(canvas.locator("[data-cv-selected]")).toHaveCount(0);
     const html = await readFile(copyPath, "utf8");
     for (const omitted of [
       "Outtakes",
@@ -162,10 +150,7 @@ test("@canvas-round-trip compare an offline reply and make a board from its task
     await expect(reply).toHaveValue("");
     await reader.getByRole("button", { name: "Start with this note" }).click();
     await expect(reply).toHaveValue(original.contents);
-    const markdown = original.contents.replace(
-      question,
-      answer + "\n\n- [ ] Bring the stamps\n- [x] Print Dusk",
-    );
+    const markdown = original.contents.replace(question, answer);
     await reply.fill(markdown);
     const [download] = await Promise.all([
       reader.waitForEvent("download"),
@@ -177,6 +162,7 @@ test("@canvas-round-trip compare an offline reply and make a board from its task
     expect(requests).toEqual([]);
     expect(errors).toEqual([]);
 
+    await page.keyboard.press("Escape");
     await button("Add").click();
     const picker = page.getByRole("dialog", { name: "Add to canvas" });
     await picker.getByRole("button", { name: "Import files" }).click();
@@ -195,25 +181,6 @@ test("@canvas-round-trip compare an offline reply and make a board from its task
     const change = comparison.getByRole("group", { name: "Change 1", exact: true });
     await expect(change).toContainText(question);
     await expect(change).toContainText(answer);
-    await page.keyboard.press("Escape");
-    await expect(comparison).toBeHidden();
-    // Compare leaves the pair selected. Keep only the reply for the new board.
-    await canvasWidget(page, "Postcard").locator(".cv-heading").hover();
-    await button("Select Postcard").click();
-    await expect(button("Select Reply")).toHaveAttribute("aria-pressed", "true");
-    await button("Make a board").click();
-    const preview = page.getByRole("dialog", { name: "Make a board" });
-    await preview.getByRole("button", { name: "Checklist items" }).click();
-    await expect(preview.getByText("2 cards selected")).toBeVisible();
-    await preview.getByRole("textbox", { name: "Board name" }).fill("Print day");
-    await button("Create board").click();
-    const list = canvasWidget(page, "Print day");
-    await expect(list.getByRole("list", { name: "To do", exact: true })).toContainText(
-      "Bring the stamps",
-    );
-    await expect(list.getByRole("list", { name: "Done", exact: true })).toContainText("Print Dusk");
-    await expect(list.getByRole("link", { name: /Open original Reply/ })).toHaveCount(2);
-    await expect(list).not.toContainText(privateNote.contents);
     expect(await read(original.path)).toBe(original.contents);
     expect(await read(join(canvasFolder(canvasId), "Reply.md"))).toBe(markdown);
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);

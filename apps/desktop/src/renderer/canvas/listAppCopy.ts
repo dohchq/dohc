@@ -133,26 +133,6 @@ async function read(api: CopyApi, workspaceId: string, relativePath: string) {
   return result.text;
 }
 
-// The app hint and the picker compare the same saved field and operation definitions.
-export function matchingLists(
-  capability: AppDatasetCapability,
-  lists: AddressedDatasetDescription[],
-) {
-  const local = lists.filter(available);
-  const original = local.find((list) => list.datasetId === capability.datasetId);
-  const names = capability.operations.map((op) => op.name);
-  if (!original || !matches(capability, original, names)) throw Error(unsupported);
-  const shape = signature(original, names);
-  if (!shape) throw Error(unsupported);
-  const choices = local.filter(
-    (list) =>
-      list.datasetId !== original.datasetId &&
-      list.datasetPath !== original.datasetPath &&
-      signature(list, names) === shape,
-  );
-  return { original, names, choices };
-}
-
 export async function listAppChoices(
   api: CopyApi,
   workspaceId: string,
@@ -164,7 +144,12 @@ export async function listAppChoices(
   if (isSharedWithMePath(appRoot) || !isAppSourcePath(appRoot)) throw Error(unsupported);
   const { sourcePaths, sourceRevision, capability } = await checked(api, workspaceId, appRoot);
   signal.throwIfAborted();
-  const { original, names, choices } = matchingLists(capability, lists);
+  const local = lists.filter(available);
+  const original = local.find((list) => list.datasetId === capability.datasetId);
+  const names = capability.operations.map((op) => op.name);
+  if (!original || !matches(capability, original, names)) throw Error(unsupported);
+  const shape = signature(original, names);
+  if (!shape) throw Error(unsupported);
   const prefix = appRoot + "/";
   const inputs = sourcePaths
     .filter((path) => path !== prefix + manifest)
@@ -199,6 +184,12 @@ export async function listAppChoices(
     Object.values(packageMap ?? {}).some((path) => !included(path))
   )
     throw Error(unsupported);
+  const choices = local.filter(
+    (list) =>
+      list.datasetId !== original.datasetId &&
+      list.datasetPath !== original.datasetPath &&
+      signature(list, names) === shape,
+  );
   return {
     workspaceId,
     appRoot,

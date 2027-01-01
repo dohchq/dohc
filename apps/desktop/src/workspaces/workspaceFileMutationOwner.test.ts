@@ -989,25 +989,6 @@ describe("a person's own file writes", () => {
       }
     });
 
-    it("leaves the file in a different version alone when a cleanup arrives late", async () => {
-      const { test, engine, onDisk, stop } = await setup();
-      const remove = (expectedVersionId: string) =>
-        test.owner.deletePath(trustedEvent, {
-          workspaceId: test.workspace.workspaceId,
-          relativePath,
-          expectedVersionId,
-        });
-      try {
-        const { activeVersionId } = await engine.createVersion("Draft");
-        await expect(remove("main")).rejects.toThrow("workspace version changed");
-        expect(await onDisk()).toBe("first");
-        await remove(activeVersionId);
-        await expect(onDisk()).rejects.toMatchObject({ code: "ENOENT" });
-      } finally {
-        await stop();
-      }
-    });
-
     it("keeps reads behind the guarded disk create while History is unavailable", async () => {
       const test = await harness();
       const relativePath = "canvas.dohc.json";

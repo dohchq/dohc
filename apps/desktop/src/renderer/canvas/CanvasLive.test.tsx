@@ -367,17 +367,7 @@ it("names a placed app by its title, and by its folder only when it has none", a
   expect(await names(null)).toEqual(["orders"]);
 });
 
-it("retires stale match counts and the picker when the app leaves a private Main canvas", async () => {
-  const checking = deferred<string[]>();
-  const find = vi
-    .spyOn(await import("./UseWithList"), "findMatches")
-    .mockResolvedValueOnce(["Stall"])
-    .mockRejectedValueOnce(new Error("The original list changed."))
-    .mockImplementation(() => checking.promise);
-  onTestFinished(() => {
-    find.mockRestore();
-  });
-  let rules!: (event: { workspaceId: string }) => void;
+it("retires the list picker when the same running app leaves a private Main canvas", async () => {
   const placement = appPlacement("orders");
   const ctx = { workspaceId: "home", report: vi.fn(), open: vi.fn() } as unknown as CanvasContext;
   const dataset = vi.fn(() => new Promise(() => {}));
@@ -389,10 +379,6 @@ it("retires stale match counts and the picker when the app leaves a private Main
     onAppViewEvent: () => () => {},
     onLocalAppsChanged: () => () => {},
     onWorkspaceActivity: () => () => {},
-    onCollectionRulesChanged: (listen: typeof rules) => {
-      rules = listen;
-      return () => {};
-    },
     getSitePackage: async () => ({
       root: "orders",
       title: "Orders",
@@ -404,30 +390,18 @@ it("retires stale match counts and the picker when the app leaves a private Main
   });
   const show = (directOpen: boolean) => (
     <WorkspaceSessionProvider workspaceId="home">
-      <div className="cv-card">
-        <WidgetFrame title={<div className="cv-grip">Orders</div>} actions={[]}>
-          <CanvasLive
-            expanded={false}
-            ctx={{ ...ctx, directOpen }}
-            placement={placement}
-            focused
-            visible
-          />
-        </WidgetFrame>
-      </div>
+      <WidgetFrame title="Orders" actions={[]}>
+        <CanvasLive
+          expanded={false}
+          ctx={{ ...ctx, directOpen }}
+          placement={placement}
+          focused
+          visible
+        />
+      </WidgetFrame>
     </WorkspaceSessionProvider>
   );
   const view = render(show(true));
-  const hint = { name: "1 matching list" };
-  await screen.findByRole("button", hint);
-  act(() => rules({ workspaceId: "home" }));
-  await vi.waitFor(() => expect(find).toHaveBeenCalledTimes(2));
-  await vi.waitFor(() => expect(screen.queryByRole("button", hint)).toBeNull());
-  act(() => rules({ workspaceId: "home" }));
-  await vi.waitFor(() => expect(find).toHaveBeenCalledTimes(3));
-  expect(screen.queryByRole("button", hint)).toBeNull();
-  await act(async () => checking.resolve(["Stall", "Market"]));
-  await screen.findByRole("button", { name: "2 matching lists" });
   fireEvent.click(await screen.findByRole("button", { name: "Widget settings" }));
   fireEvent.click(await screen.findByText("Use with another list…"));
   await screen.findByText("Checking lists…");

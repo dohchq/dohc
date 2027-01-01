@@ -911,7 +911,6 @@ export interface WorkspaceEngineCapture {
       author: MomentWriteAuthor;
       operationId: string;
       folder?: boolean;
-      expectedVersionId?: string;
     },
     work: (engine: AuthoredPathChanges) => Promise<Result>,
     removed: (result: Result) => readonly string[],
@@ -7525,8 +7524,6 @@ export function createWorkspaceEngineCapture(
       return enqueueResult("authored path change", async () => {
         const engine = await engineStore();
         const versionId = await activeVersionIdOf(engine);
-        if (authored.expectedVersionId !== undefined && versionId !== authored.expectedVersionId)
-          throw new AuthoredVersionChangedError();
         const ensureAllowed = async (author?: MomentWriteAuthor) => {
           for (const [index, path] of paths.entries()) {
             const moving = index === 0 && authored.operation === "move";
