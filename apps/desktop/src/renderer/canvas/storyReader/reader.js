@@ -256,121 +256,21 @@
     get("save").disabled = !draft.value.trim();
   }
 
-  // Track the line we inserted, never search for it in the reader's own words.
+  // Changing sides can replace our last sentence until the reader edits it.
+  // A title is plain text, even in the Markdown that leaves this tab.
   let lastPick;
-  let edit;
-  // Native Undo can group many keystrokes and skip beforeinput. Remember the
-  // position (or its absence) in recent drafts, including identical quotations.
-  const drafts = [];
-  let current = -1;
-  function remember(value) {
-    drafts.length = current + 1;
-    drafts.push({ value, pick: lastPick });
-    // Bound the extra in-tab memory even if the reader starts from a long note.
-    let size = 0;
-    for (let i = drafts.length - 1; i >= 0; i--) {
-      size += drafts[i].value.length;
-      if (size > 1024 * 1024 || drafts.length - i > 512) {
-        drafts.splice(0, i + 1);
-        break;
-      }
-    }
-    current = drafts.length - 1;
-  }
-  draft.onbeforeinput = () => {
-    edit = { from: draft.selectionStart, to: draft.selectionEnd, value: draft.value };
-  };
-  draft.oninput = ({ inputType }) => {
-    const value = draft.value;
-    if (inputType === "historyUndo" || inputType === "historyRedo") {
-      const step = inputType === "historyUndo" ? -1 : 1;
-      let index = current + step;
-      while (drafts[index] && drafts[index].value !== value) index += step;
-      if (drafts[index]) {
-        current = index;
-        lastPick = drafts[index].pick;
-      } else {
-        // A long comment can be one Undo. Keep the pick only if the text
-        // through it or from it to the end stayed identical.
-        const previous = edit?.value ?? drafts[current]?.value;
-        lastPick = restoreLine(previous, value);
-        current = -1;
-        remember(value);
-      }
-    } else if (lastPick || drafts.length) {
-      if (lastPick && edit) {
-        const { start, text } = lastPick;
-        // A pasted quote can replace a selection or fill in a deleted line.
-        const selected = edit.from < edit.to && edit.to > start;
-        const pasted = inputType === "insertFromPaste" || value.length - edit.value.length > 1;
-        if (
-          edit.from < start + text.length &&
-          (selected || (pasted && !unchangedPick(edit.value, lastPick)))
-        )
-          lastPick = undefined;
-        else if (edit.to <= start) {
-          const shifted = start + value.length - edit.value.length;
-          if (shifted >= 0 && value.startsWith(text, shifted)) lastPick = { start: shifted, text };
-        }
-      }
-      if (lastPick && (value.length <= lastPick.start || value[lastPick.start] === "\n"))
-        lastPick = undefined;
-      remember(value);
-    }
-    edit = undefined;
-    changed();
-  };
-
-  function restoreLine(previous, value) {
-    if (!lastPick || !previous) return;
-    const { start, text } = lastPick;
-    if (!previous.startsWith(text, start)) return;
-    if (value.startsWith(previous.slice(0, start + text.length)) && unchangedPick(value, lastPick))
-      return lastPick;
-    const shifted = { start: start + value.length - previous.length, text };
-    if (
-      shifted.start >= 0 &&
-      value.endsWith(previous.slice(start)) &&
-      unchangedPick(value, shifted)
-    )
-      return shifted;
-  }
-
-  // Setting the textarea ourselves starts a new native undo history.
-  function wroteDraft() {
-    current = -1;
-    drafts.length = 0;
-    if (lastPick) remember(draft.value);
-    changed();
-  }
-
-  function unchangedPick(value, pick) {
-    if (!pick) return false;
-    const { start, text } = pick;
-    const end = start + text.length;
-    return (
-      (start === 0 || value[start - 1] === "\n") &&
-      value.slice(start, end) === text &&
-      (end === value.length || value[end] === "\n")
-    );
-  }
-
   function choose(label) {
     const title = label.replace(/[\\`*_~[\]<>]/g, "\\$&");
-    const text = `My pick is “${title}”.`;
-    const value = draft.value;
-    if (unchangedPick(value, lastPick)) {
-      const { start } = lastPick;
-      if (text !== lastPick.text) draft.setRangeText(text, start, start + lastPick.text.length);
-      lastPick = { start, text };
-    } else {
-      const gap = value && !value.endsWith("\n\n") ? (value.endsWith("\n") ? "\n" : "\n\n") : "";
-      lastPick = { start: value.length + gap.length, text };
-      draft.value = value + gap + text;
+    const before = lastPick?.text === draft.value ? lastPick.before : draft.value;
+    const gap = before && !before.endsWith("\n\n") ? (before.endsWith("\n") ? "\n" : "\n\n") : "";
+    const text = before + gap + `My pick is “${title}”.`;
+    if (draft.value !== text) {
+      draft.value = text;
+      lastPick = { before, text };
+      changed();
     }
-    if (value !== draft.value) wroteDraft();
     write();
-    draft.setSelectionRange(draft.value.length, draft.value.length);
+    draft.setSelectionRange(text.length, text.length);
     draft.scrollTop = draft.scrollHeight;
   }
 
@@ -398,15 +298,16 @@
     if (!excerpt) return;
     draft.value += (draft.value ? "\n\n" : "") + excerpt;
     document.getSelection().removeAllRanges();
-    wroteDraft();
+    changed();
     write();
   };
   get("use").onclick = () => {
     if (draft.value) return;
     draft.value = pages[get("source").value].querySelector(".prose").dataset.source;
-    wroteDraft();
+    changed();
     draft.focus();
   };
+  draft.oninput = changed;
   get("save").onclick = () => {
     const text = draft.value;
     const file = new Blob([text], { type: "text/markdown;charset=utf-8" });
