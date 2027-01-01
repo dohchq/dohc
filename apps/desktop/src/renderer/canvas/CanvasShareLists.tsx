@@ -149,7 +149,7 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         collections,
       ]);
       return {
-        inventory: { cards: layout.cards, sources, unread, policy, listFolders },
+        inventory: { sources, policy, listFolders },
         signature,
         hash,
         lists,

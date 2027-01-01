@@ -137,8 +137,6 @@ type MintedLinkResult = {
   url: string;
 };
 
-type MintedLink = MintedLinkResult & { access: ShareAccess | null };
-
 type LinkGroup = {
   shareId: string;
   rows: RelayShareLinkRow[];
@@ -215,6 +213,8 @@ function newLinkReach(target: RelayShareTarget): string {
     target.kind === "version" ? "Shares this version as it is now." : "Includes files added later.";
   return `${reach} Your server can read what you share by link.`;
 }
+
+const FILES_ONLY = "Files and layout. The Room and lists stay out.";
 
 const LINKS_BUSY = "Wait for the current change to finish.";
 const waits = (busy: boolean) => (busy ? { disabled: true, description: LINKS_BUSY } : {});
@@ -580,12 +580,13 @@ export function useRelayShareLinkPane(props: {
 }): {
   content: ReactNode;
   // One link's own page, which takes the dialog's place while it is open.
-  settings: { content: ReactNode; back: () => void } | null;
+  settings: { content: ReactNode; back: () => void; busy: boolean } | null;
   // The people who joined through these links, for the dialog's People list.
   people: ReactNode;
   // The grants of the people `people` lists.
   peopleGrantIds: ReadonlySet<string>;
   linkHolders: string;
+  leavePage: () => void;
   close: () => void;
 } {
   const agentDisconnects = useLinkAgentDisconnects(props.shareRemovals, props.disconnectedAgents);
@@ -671,7 +672,7 @@ export function useRelayShareLinkPane(props: {
     if ((!target.shown || nowhere) && focused !== copy) copy.focus();
     focusAfterRender.current = inRow ? null : { ...target, shown: true };
   });
-  const [minted, setMinted] = useState<MintedLink | null>(null);
+  const [minted, setMinted] = useState<MintedLinkResult | null>(null);
   const mintCopied = useRef<(MintedLinkResult & { again: boolean }) | null>(null);
   const mintCopy = useCopy<string>({
     getText: async (grantId) => {
@@ -1613,7 +1614,7 @@ export function useRelayShareLinkPane(props: {
     }
   }
 
-  async function mintLink(access: ShareAccess, request: () => Promise<MintedLinkResult>) {
+  async function mintLink(request: () => Promise<MintedLinkResult>) {
     if (linkBusy || mutationBusy !== null || confirmation !== null) return;
     const scopeGeneration = linkScopeGeneration.current;
     const requestId = ++latestMintRequest.current;
@@ -1632,7 +1633,7 @@ export function useRelayShareLinkPane(props: {
       }
       mintCopied.current = { grantId: result.grantId, url: result.url, again: false };
       void mintCopy.copy(result.grantId);
-      setMinted({ grantId: result.grantId, url: result.url, access });
+      setMinted({ grantId: result.grantId, url: result.url });
       focusAfterRender.current = { kind: "copy", grantId: result.grantId, shown: false };
       // It joins the links past the first, so they show.
       setMoreOpen(true);
@@ -1687,12 +1688,12 @@ export function useRelayShareLinkPane(props: {
       payload = { workspaceId: props.workspaceId, paths: props.target.paths, access };
     }
     if (!(await checkAutomations({ recipientEmail: null, access }, "check"))) return;
-    await mintLink(access, () => bridge().createRelayShareLink(payload));
+    await mintLink(() => bridge().createRelayShareLink(payload));
   }
 
   async function addLink(shareId: string, access: ShareAccess) {
     if (!(await checkAutomations({ recipientEmail: null, access, shareId }, "check"))) return;
-    await mintLink(access, () =>
+    await mintLink(() =>
       bridge().addRelayShareLink({
         workspaceId: props.workspaceId,
         shareId,
@@ -1708,8 +1709,16 @@ export function useRelayShareLinkPane(props: {
     setLifecycleError(null);
   }
 
+  // A check still running makes nothing once its page is gone.
+  function dropCheck() {
+    if (linkRequestBusy === null || linkRequestBusy === "create") return;
+    latestMintRequest.current += 1;
+    setLinkRequestBusy(null);
+  }
+
   function closePage() {
     if (pageGrantId === null) return;
+    dropCheck();
     focusAfterRender.current = {
       kind: "control",
       testIds: [settingsId(pageGrantId), "share-links-more", "share-link-create"],
@@ -1855,7 +1864,6 @@ export function useRelayShareLinkPane(props: {
         setMinted({
           grantId: row.grantId,
           url: rotatedUrl,
-          access: action.kind === "retune" ? action.access : linkAccessOf(row.access),
         });
         // The answer names the current URL, so it is no longer in doubt.
         setUnsureUrls((current) => {
@@ -1864,13 +1872,7 @@ export function useRelayShareLinkPane(props: {
           next.delete(row.grantId);
           return next;
         });
-      } else if (result.outcome === "widened") {
-        setMinted((current) =>
-          current?.grantId === row.grantId && action.kind === "retune"
-            ? { ...current, access: action.access }
-            : current,
-        );
-      } else if (result.outcome !== "narrowed") {
+      } else if (result.outcome !== "widened" && result.outcome !== "narrowed") {
         setMinted((current) => (current?.grantId === row.grantId ? null : current));
       }
       // The row takes the answer now, so a list that fails to read again
@@ -1954,6 +1956,16 @@ export function useRelayShareLinkPane(props: {
 
   const linkControlsBusy = linkBusy || mutationBusy !== null || confirmation !== null;
 
+  // Focus goes back to the control that asked.
+  function cancelConfirmation(row: RelayShareLinkRow) {
+    const asked =
+      confirmation?.kind === "retune"
+        ? `share-link-access-${row.grantId}`
+        : `share-link-${confirmation?.kind}`;
+    focusAfterRender.current = { kind: "control", testIds: [asked, "share-link-back"] };
+    setConfirmation(null);
+  }
+
   function renderLinkConfirmation(row: RelayShareLinkRow) {
     if (!confirmation) return null;
     return (
@@ -1963,7 +1975,7 @@ export function useRelayShareLinkPane(props: {
           if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
-            if (mutationBusy === null) setConfirmation(null);
+            if (mutationBusy === null) cancelConfirmation(row);
           }
         }}
         className="flex flex-col gap-3"
@@ -2055,7 +2067,7 @@ export function useRelayShareLinkPane(props: {
           <SecondaryButton
             autoFocus
             disabled={mutationBusy !== null}
-            onClick={() => setConfirmation(null)}
+            onClick={() => cancelConfirmation(row)}
           >
             Cancel
           </SecondaryButton>
@@ -2072,6 +2084,7 @@ export function useRelayShareLinkPane(props: {
     );
   }
 
+  const canvasTarget = props.target.kind === "paths" && props.target.canvas !== undefined;
   const createBusyWords =
     linkRequestBusy === "check"
       ? "Checking automations…"
@@ -2192,6 +2205,10 @@ export function useRelayShareLinkPane(props: {
           >
             {primary ? "Anyone with the link" : linkName(row)}
           </span>
+          {/* Can view is what a link gives unless it says more. */}
+          {primary && access !== null && access !== "view" ? (
+            <span className="shrink-0 text-[12px] text-muted">{SHARE_ACCESS_WORDS[access]}</span>
+          ) : null}
           {url !== null ? (
             // Keyed by the link, so a reset link is a new control.
             <LinkCopy
@@ -2306,11 +2323,11 @@ export function useRelayShareLinkPane(props: {
               )}
             </ShareSettingRow>
           )}
-          {active && !damaged && props.target.kind === "paths" && props.target.canvas ? (
+          {active && !damaged && canvasTarget ? (
             <ShareSettingRow name="Shares" title={newLinkReach(props.target)}>
               <span
                 data-testid="canvas-share-link-terms"
-                title="Files and layout. The Room and lists stay out."
+                title={FILES_ONLY}
                 className="text-[12px] text-muted"
               >
                 Files only
@@ -2377,7 +2394,12 @@ export function useRelayShareLinkPane(props: {
               </span>
             ) : null}
             {active && canResetLink(row) ? (
-              <SecondaryButton size="compact" disabled={busy} onClick={() => confirmReset(row)}>
+              <SecondaryButton
+                size="compact"
+                data-testid="share-link-reset"
+                disabled={busy}
+                onClick={() => confirmReset(row)}
+              >
                 Reset
               </SecondaryButton>
             ) : null}
@@ -2385,6 +2407,7 @@ export function useRelayShareLinkPane(props: {
               <SecondaryButton
                 size="compact"
                 className="text-danger"
+                data-testid="share-link-end"
                 disabled={busy}
                 aria-busy={ending || undefined}
                 onClick={() => void endLink(row)}
@@ -2944,6 +2967,7 @@ export function useRelayShareLinkPane(props: {
     for (const shareId of hiddenComments) toggleOwnerDiscussion(shareId);
     if (hiddenQuestion) setConfirmation(null);
     if (pageGone) {
+      dropCheck();
       setPageGrantId(null);
       closeDraft();
     }
@@ -3001,6 +3025,7 @@ export function useRelayShareLinkPane(props: {
         ) : null}
 
         {page ? null : problems}
+        {page || canCreate ? null : linkErrorLine}
 
         {mintedElsewhere ? (
           <div data-testid="share-link-new">
@@ -3031,7 +3056,10 @@ export function useRelayShareLinkPane(props: {
         {canCreate ? (
           <>
             <ShareLinkRow>
-              <span className="min-w-0 flex-1 truncate text-[13px] text-ink">
+              <span
+                className="min-w-0 flex-1 truncate text-[13px] text-ink"
+                title={`${canvasTarget ? `${FILES_ONLY} ` : ""}${newLinkReach(props.target)}`}
+              >
                 {endedHere ? "Link ended" : "Anyone with the link"}
               </span>
               {endedHere ? undoButton(endedHere.row, endedHere.undo) : null}
@@ -3079,18 +3107,13 @@ export function useRelayShareLinkPane(props: {
       props.visible && page
         ? {
             back: closePage,
+            // Its answer shows on the page, so the page waits for it.
+            busy: linkBusy || mutationBusy !== null,
             content: (
               <section
                 data-testid="share-link-page"
                 aria-label="Link settings"
                 className="flex flex-col gap-3"
-                onKeyDown={(event) => {
-                  // The first Escape goes back, and the next closes Share.
-                  if (event.key !== "Escape" || linkBusy || mutationBusy !== null) return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  closePage();
-                }}
               >
                 {problems}
                 {renderPage(page.group, page.row)}
@@ -3104,6 +3127,7 @@ export function useRelayShareLinkPane(props: {
     linkHolders: links
       .map((row) => [row.grantId, row.status, ...row.dependents.map((d) => d.grantId)].join())
       .join(" "),
+    leavePage: closePage,
     close: closeDialog,
   };
 }

@@ -52,11 +52,12 @@ async function copiedLink(
   name: "Create link" | "Copy link",
 ): Promise<URL> {
   return holdSystemClipboard(test.info(), async (remainingMs) => {
+    // An earlier copy can still say Copied, so wait for the link itself.
+    await app.evaluate(({ clipboard }) => clipboard.writeText(""));
     await dialog.getByRole("button", { name, exact: true }).click({ timeout: remainingMs() });
-    await expect(dialog.getByText("Copied", { exact: true }).first()).toBeVisible({
-      timeout: remainingMs(),
-    });
-    return new URL(await app.evaluate(({ clipboard }) => clipboard.readText()));
+    const copied = () => app.evaluate(({ clipboard }) => clipboard.readText());
+    await expect.poll(copied, { timeout: remainingMs() }).toMatch(/^https?:/);
+    return new URL(await copied());
   });
 }
 

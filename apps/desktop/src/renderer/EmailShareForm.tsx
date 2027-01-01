@@ -318,6 +318,8 @@ export function EmailShareForm(props: {
       <div
         ref={form}
         className="flex flex-col gap-3"
+        // The dialog leaves Escape to what this marks.
+        data-edit-in-place={composing && phase !== "creating" ? "" : undefined}
         onKeyDown={(event) => {
           // The first Escape takes back the address, and the next closes Share.
           if (event.key !== "Escape" || !composing || phase === "creating") return;

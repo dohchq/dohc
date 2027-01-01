@@ -16,6 +16,7 @@ import {
   RelayShareDialog as ProductionRelayShareDialog,
   type RelayShareTarget,
 } from "./RelayShareDialog";
+import { Overlay } from "./Overlay";
 import { ShellErrorReporter, type ReportShellFailure } from "./shell/useShellError";
 import type { AccessContext, AccessFacts } from "./workbench/accessReason";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
@@ -1476,6 +1477,75 @@ describe("people and links on one surface", () => {
       collections: ["Tasks"],
     });
     expect(bridgeMock.retuneRelayShareGrant).not.toHaveBeenCalled();
+  });
+
+  it("closes a link's question, then its page, then Share on Escape", async () => {
+    bridgeMock.listRelayShareLinks.mockResolvedValue({
+      links: [
+        readableLink("kept", {
+          access: "edit",
+          selector: { paths: ["docs/plan.md"], versionId: null },
+        }),
+      ],
+      supportedLinkAccess: ["view", "comment", "edit"],
+    });
+    const user = userEvent.setup();
+    const closed = vi.fn();
+    render(
+      <Overlay onClose={closed}>
+        <RelayShareDialog
+          workspaceId="ws-1"
+          target={{ kind: "paths", paths: ["docs/plan.md"] }}
+          onClose={closed}
+        />
+      </Overlay>,
+    );
+    // Whoever has the link can edit, so the sheet says so without opening it.
+    expect((await screen.findByTestId("share-link-row-kept")).textContent).toContain("Can edit");
+    await openLinkPage(user, "kept");
+    await user.click(screen.getByRole("button", { name: "Access for this link: Can edit" }));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu", { hidden: true })).toBeNull();
+    expect(screen.getByTestId("share-link-page")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Reset" }));
+    expect(screen.getByTestId("share-link-confirmation")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("share-link-confirmation")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Reset" }));
+
+    // The page opens with focus on Back, in the title bar above it.
+    screen.getByTestId("share-link-back").focus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("share-link-page")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("share-link-settings-kept"));
+    expect(closed).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(closed).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a link's page open while it makes another, so a failure shows", async () => {
+    bridgeMock.listRelayShareLinks.mockResolvedValue({
+      links: [readableLink("kept", { selector: { paths: ["docs/plan.md"], versionId: null } })],
+    });
+    const made = Promise.withResolvers<never>();
+    bridgeMock.createRelayShareLink.mockReturnValueOnce(made.promise);
+    const user = userEvent.setup();
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["docs/plan.md"] }}
+        onClose={() => {}}
+      />,
+    );
+    await openLinkPage(user, "kept");
+    await openSeparateLink(user);
+    await user.click(screen.getByTestId("share-link-draft-create"));
+    await waitFor(() => expect(bridgeMock.createRelayShareLink).toHaveBeenCalledOnce());
+    expect(screen.getByTestId("share-link-back")).toHaveProperty("disabled", true);
+    await act(async () => made.reject(new Error("The server is offline.")));
+    expect(screen.getByTestId("share-link-error").textContent).toContain("The server is offline.");
+    expect(screen.getByTestId("share-link-back")).toHaveProperty("disabled", false);
   });
 
   it("offers the canvas's apps once to the person just invited", async ({ onTestFinished }) => {

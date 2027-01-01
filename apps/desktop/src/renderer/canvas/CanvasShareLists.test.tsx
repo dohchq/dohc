@@ -404,6 +404,19 @@ describe("What this invitation includes", () => {
       expect.objectContaining({ operationIds: [EDIT] }),
     ]);
   });
+  it("calls no file private when it can't read the sharing rules", async () => {
+    store.resolveCardsReporting.mockResolvedValue({
+      sources: new Map([[first, { kind: "file", path: folder + "/Plan.md" }]]),
+      unread: new Set(),
+      missed: false,
+    });
+    bridgeMock.listWorkspaceFiles.mockRejectedValue(new Error("offline"));
+    live();
+    await waitFor(() =>
+      expect((screen.getByTestId("share-create") as HTMLButtonElement).disabled).toBe(false),
+    );
+    expect(preview().textContent).toBe("All filesAlways includedRoom historyAlways included");
+  });
   it("names only the exceptions in the canvas folder, without sensitive saved text", async () => {
     const sources = new Map<string, Source>([
       [first, { kind: "file", path: folder + "/Plan.md" }],
@@ -445,7 +458,7 @@ describe("What this invitation includes", () => {
     live();
     await waitFor(() =>
       expect(preview().textContent).toBe(
-        "All filesAlways includedFridayNot sharedHidden fileNot sharedRoom historyAlways included",
+        "All filesAlways includedFridayNot sharedRoom historyAlways included",
       ),
     );
     const outside = screen.getByRole("region", { name: "Files outside this canvas" });
@@ -906,7 +919,7 @@ describe("What this invitation includes", () => {
     await waitFor(() => expect(result.current.lists).toHaveLength(1));
     await act(async () => slow.resolve({ layout: { cards: [] } }));
     expect(store.resolveCardsReporting).toHaveBeenCalledOnce();
-    expect(result.current.inventory?.cards).toHaveLength(3);
+    expect(result.current.lists).toHaveLength(1);
   });
 });
 

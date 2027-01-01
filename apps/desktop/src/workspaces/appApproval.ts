@@ -133,7 +133,7 @@ export function sharedAccessRefusal(
 ): Error | null {
   const share =
     audience === "canvas"
-      ? "Only a person can include it, in dohc: open the canvas, choose Share, then Manage apps in that person’s menu."
+      ? "Only a person can include it, in dohc: open the canvas, choose Share, then Apps… in that person’s menu."
       : "Only a person can publish it, in dohc: open the app’s widget menu and choose Publish app.";
   const added = addedAppAccess(
     live ?? { capabilities: [] },

@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EmailShareForm } from "./EmailShareForm";
+import { Overlay } from "./Overlay";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 const SHARE_CODE = "dohc-share:share-1:http://relay.test";
@@ -118,11 +119,11 @@ describe("EmailShareForm", () => {
     const user = userEvent.setup();
     const closed = vi.fn();
     render(
-      <div onKeyDown={(event) => event.key === "Escape" && closed()}>
+      <Overlay onClose={closed}>
         <EmailShareForm workspaceId="ws-1" target={{ kind: "paths", paths: ["docs/plan.md"] }}>
           <p>Ana</p>
         </EmailShareForm>
-      </div>,
+      </Overlay>,
     );
     const resting = screen.getByTestId("share-resting");
     const compose = screen.getByTestId("share-compose");

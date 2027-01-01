@@ -38,6 +38,7 @@ import { ObjectGlyph } from "./ui/KindGlyph";
 import { useCopy } from "./ui/CopyButton";
 import { PendingState } from "./ui/PendingState";
 import { NameLine } from "./ui/NameLine";
+import { isComposingKey } from "./ui/keys";
 import { FolderLabel } from "./ui/PathLine";
 import { basenameOf, dirnameOf } from "./path";
 import {
@@ -340,6 +341,8 @@ export function RelayShareDialog(props: {
   const [invitedRevision, setInvitedRevision] = useState(0);
   // Once this invitation is retried, its row owns the email status, even after a copy.
   const [initialEmailGrant, setInitialEmailGrant] = useState<string | null>(null);
+  // The person just invited, who stays marked and keeps the offer of apps.
+  const [freshGrant, setFreshGrant] = useState<string | null>(null);
   const [appsGrantId, setAppsGrantId] = useState<string | null>(null);
   // Each open brings its own canvas, also while this dialog shows.
   useEffect(() => {
@@ -395,6 +398,12 @@ export function RelayShareDialog(props: {
   );
   const invitedFailed = !held && invited.failed;
   // The owner's apps on this canvas, which an invitation never brings by itself.
+  // A Notice opens someone's apps, which show with the people and not on a link's page.
+  const leaveLinkPage = useRef(linkPane.leavePage);
+  leaveLinkPage.current = linkPane.leavePage;
+  useEffect(() => {
+    if (canvas?.appsFor) leaveLinkPage.current();
+  }, [canvas]);
   const placedApps = [...(canvasLists.inventory?.sources.values() ?? [])].flatMap((source) =>
     source.kind === "app" && isMain(source.versionId) && !isSharedWithMePath(source.path)
       ? [source.path]
@@ -420,6 +429,15 @@ export function RelayShareDialog(props: {
     <div
       data-testid="share-dialog"
       data-scrolls={scrolls ? "" : undefined}
+      // On a link's page Escape goes back, from the title bar too. The dialog leaves it to this.
+      data-edit-in-place={linkPane.settings && !linkPane.settings.busy ? "" : undefined}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !linkPane.settings || linkPane.settings.busy) return;
+        if (isComposingKey(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        linkPane.settings.back();
+      }}
       className={`dohc-elevated flex w-110 max-w-[calc(100vw-2rem)] flex-col rounded-xl border border-line bg-panel ${scrolls ? "" : "gap-3 p-5"} ${DIALOG_HEIGHT_CLASS}`}
     >
       <div
@@ -432,6 +450,7 @@ export function RelayShareDialog(props: {
               title="Back"
               data-testid="share-link-back"
               className="-ml-1.5"
+              disabled={linkPane.settings.busy}
               onClick={linkPane.settings.back}
             >
               <ArrowLeft size={15} aria-hidden />
@@ -510,6 +529,7 @@ export function RelayShareDialog(props: {
                 }}
                 onCreated={({ browserInvitation, ...person }) => {
                   setInitialEmailGrant(person.grantId);
+                  setFreshGrant(person.grantId);
                   local.keep({ ...person, email: person.name, generation: 1 });
                   if (!browserInvitation && invitationCanBeBrowserLink(person.access, target))
                     setInvitedByCodeOnly((current) => ({
@@ -549,8 +569,8 @@ export function RelayShareDialog(props: {
                           workspaceId={props.workspaceId}
                           target={target}
                           person={person}
-                          apps={initialEmailGrant === person.grantId ? placedApps : NO_APPS}
-                          fresh={initialEmailGrant === person.grantId}
+                          apps={freshGrant === person.grantId ? placedApps : NO_APPS}
+                          fresh={freshGrant === person.grantId}
                           onResend={
                             initialEmailGrant === person.grantId
                               ? () => setInitialEmailGrant(null)

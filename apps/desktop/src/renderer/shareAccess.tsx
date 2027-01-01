@@ -26,7 +26,6 @@ export function ShareAccessMenu(props: {
   actions?: readonly MenuEntry[];
   disabled: boolean;
   testId: string;
-  width?: number;
   align?: "start" | "end";
   onPick: (access: ShareAccess) => void;
 }) {
@@ -45,7 +44,7 @@ export function ShareAccessMenu(props: {
       label={props.label}
       open={open}
       onOpenChange={setOpen}
-      width={props.width ?? 224}
+      width={224}
       topLayer
       align={props.align ?? "start"}
       items={items}

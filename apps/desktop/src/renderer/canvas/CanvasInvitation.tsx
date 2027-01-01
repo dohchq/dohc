@@ -24,9 +24,10 @@ function keptOut(
       continue;
     let folder = dirnameOf(pathCollisionKey(path));
     while (folder && !listFolders.has(folder)) folder = dirnameOf(folder);
-    // A hidden file's name stays out of the sheet too.
-    if (!policy || policy(path).visibility === "hidden") out.set(path, "Hidden file");
-    else if (folder) out.set(path, fileDisplayName(path));
+    if (!folder) continue;
+    // A rule that hides a file keeps its name out of the sheet, not the file out of a share.
+    const named = policy && policy(path).visibility !== "hidden";
+    out.set(path, named ? fileDisplayName(path) : "Hidden file");
   }
   return [...out].map(([path, name]) => ({ path, name }));
 }
