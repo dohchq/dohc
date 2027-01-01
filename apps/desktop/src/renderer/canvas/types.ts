@@ -46,6 +46,13 @@ export type TypeAheadHold = {
   blank: boolean;
   end: () => void;
 };
+// A board made from files. `discard` takes its new list back after Undo, unless another widget
+// (`shared`) shows it too. `change` starts over with the choices open.
+export type NewBoard = {
+  message: string;
+  discard?: (shared: boolean) => Promise<void>;
+  change?: () => void;
+};
 export interface CanvasContext {
   changeView?(id: string, view: CanvasView, defer?: DateChoice): void;
   canvasTitles?: ReadonlyMap<string, string>;
@@ -67,7 +74,7 @@ export interface CanvasContext {
       | "edit"
       | "background"
       | "openApp"
-      | "newBoard"
+      | { board: NewBoard }
       | { beside: string }
       | { original: string },
     // A new note's held typing, which its editor takes once ready.

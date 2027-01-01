@@ -473,3 +473,14 @@ it("forgets every step, one waiting for a save too, and takes its notice away", 
   expect(forward()).toBe(false);
   expect(xs()).toEqual({ a: 50, b: 400 });
 });
+
+it("runs a step's own cleanup once on Undo and offers no Redo", () => {
+  const { does, back, forward, layout } = setup();
+  const undone = vi.fn();
+  const step = does((l) => ({ ...l, cards: [...l.cards, card("board", 900)] }), { undone });
+  back(step);
+  forward();
+  back(step);
+  expect(layout().cards.map((c) => c.id)).toEqual(["a", "b"]);
+  expect(undone).toHaveBeenCalledOnce();
+});

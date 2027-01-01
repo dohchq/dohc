@@ -1206,11 +1206,16 @@ function Desk({
     return { changed, step, saving };
   }
   // Says what a change did. Its Undo and the Undo key take back the same step, once.
-  function announce(message: string, canvas: string, step: Step, until?: number) {
+  function announce(
+    message: string,
+    canvas: string,
+    step: Step,
+    more?: { until?: number; or?: { label: string; run: () => void } },
+  ) {
     const run = () => void undo.run(canvas, "before", step);
     step.dismiss = runtime.notices.showSuccess(
       message,
-      !step.cards.length && !step.threads.length ? undefined : until ? { run, until } : run,
+      !step.cards.length && !step.threads.length ? undefined : { run, ...more },
     );
   }
   function removeWidgets(canvas: string, cards: readonly Card[], threads: ThreadChange[]) {
@@ -1231,7 +1236,7 @@ function Desk({
       void saving?.then(() => {
         const until = threads.find((thread) => thread.until)?.until;
         if (until && live.current && selected.current === canvas)
-          announce("Removed from canvas. The thread stays in T3 Code.", canvas, step, until);
+          announce("Removed from canvas. The thread stays in T3 Code.", canvas, step, { until });
       });
   }
   const isOpen = (canvas: string, card: string) =>
@@ -3167,7 +3172,8 @@ function Desk({
         ? layout.cards.find((card) => card.id === alongside)?.reference
         : original;
       if (alongside && !retained) return;
-      const paired = intent === "newBoard" || !!alongside;
+      const board = typeof intent === "object" && "board" in intent ? intent.board : undefined;
+      const paired = !!board || !!alongside;
       if (visit !== undefined) setOpeningApp(undefined);
       const pending = (Array.isArray(input) ? input : [input]).flatMap((source): Source[] => {
         if (source.kind !== "browser") return [source];
@@ -3181,8 +3187,7 @@ function Desk({
       // A finished list whose canvas is gone, or being deleted, is still in the Library.
       const unplaced = () => {
         const list =
-          (intent === "background" || intent === "newBoard") &&
-          pending.find(({ kind }) => kind === "table");
+          (intent === "background" || board) && pending.find(({ kind }) => kind === "table");
         if (list && appEdits.live.current)
           notice(`${sourceName(list)} is ready. Add it to a canvas from the Library.`);
       };
@@ -3350,7 +3355,7 @@ function Desk({
           }
           if (!existing && items.length === 1) {
             const bounds = freeSpace([...now.cards, ...threads], focus.bounds, center, size, at);
-            if (intent === "newBoard") stage.current?.frameWith(bounds, now.cards);
+            if (board) stage.current?.frameWith(bounds, now.cards);
             else stage.current?.reveal(bounds, "nearest");
             return { ...now, cards: [...now.cards, { ...focus, bounds }] };
           }
@@ -3375,14 +3380,40 @@ function Desk({
         }
         return placed.layout;
       };
-      const { changed: placedAll, step } = change(canvas, placeHere, prior);
+      let startOver = false;
+      const undone =
+        board?.discard &&
+        (() => {
+          const ids = new Set(step.cards.map((card) => card.id));
+          const shared = [...layerDeskRef.current.recordsById.values()].some((each) =>
+            each.layout.cards.some(
+              (card) => !ids.has(card.id) && card.reference === items[0]?.reference,
+            ),
+          );
+          void board.discard!(shared).then(() => {
+            if (startOver) board.change?.();
+          });
+        });
+      const { changed: placedAll, step } = change(canvas, placeHere, {
+        ...prior,
+        ...(undone && { undone }),
+      });
       if (placedAll && hold && passageHolds.has(hold))
         announce("Copied text to a new note. Undo removes it from the canvas.", canvas, step);
-      if (placedAll && intent === "newBoard")
+      if (placedAll && board)
         announce(
-          "Board added. Undo takes it off the canvas and keeps the list in your Library.",
+          board.message,
           canvas,
           step,
+          board.change && {
+            or: {
+              label: "Change…",
+              run: () => {
+                startOver = true;
+                undo.run(canvas, "before", step);
+              },
+            },
+          },
         );
       if (placedAll && alongside)
         announce("Both views use the same list. Undo removes the new view.", canvas, step);
@@ -5446,7 +5477,7 @@ const CanvasLayer = memo(function CanvasLayer({
     | "lens"
     | "story"
     | readonly Placement[]
-    | { action: "board" | "copy"; files: readonly PlacedFile[] };
+    | { action: "board" | "copy"; files: readonly PlacedFile[]; choose?: boolean };
   const [opened, setOpened] = useState<{ tool: Tool; epoch?: number } | null>(null);
   const [story, setStory] = useState<{ paths: string[]; endings: boolean; epoch?: number }>();
   const tool = opened?.tool;
@@ -6256,6 +6287,8 @@ const CanvasLayer = memo(function CanvasLayer({
           key={toolKey}
           ctx={contextForCard}
           files={batch.files}
+          choose={batch.choose}
+          change={() => setTool({ ...batch, choose: true })}
           close={closeTool}
         />
       )}

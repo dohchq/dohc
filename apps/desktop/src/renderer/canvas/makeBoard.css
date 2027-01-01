@@ -1,3 +1,8 @@
+.cv-making {
+  display:flex;align-items:center;gap:10px;padding:10px 16px;
+  color:var(--cv-ink);background:var(--cv-card);border:1px solid var(--cv-line);border-radius:12px;
+  font-size:13px;
+}
 .cv-panel.cv-make-board {
   width:min(790px,100%);
   & form {gap:10px}

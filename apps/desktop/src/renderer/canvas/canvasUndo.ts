@@ -26,6 +26,8 @@ export interface Step {
   nudge?: boolean;
   // For Tidy, the view it was used from.
   view?: CanvasPosition | null;
+  // Runs once Undo has taken the step back. What the step made goes too, so it has no Redo.
+  undone?: () => void;
   // Takes its notice off screen, once that notice's Undo is used up.
   dismiss?: () => void;
   // When it was made, counted in steps and presses of Undo and Redo.
@@ -210,7 +212,8 @@ export function createCanvasUndo(session: WorkspaceSession) {
           step.dismiss?.();
           const result = apply(canvas, step, to);
           const { done, failed } = result instanceof Promise ? await result : result;
-          if (done) put(c, other(to), done, pressed);
+          if (done && step.undone) step.undone();
+          else if (done) put(c, other(to), done, pressed);
           // What could not be saved stays, to try again.
           if (failed) put(c, to, failed, pressed);
           if (done || failed) return;

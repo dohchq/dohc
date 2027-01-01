@@ -202,12 +202,10 @@ test("@canvas-round-trip compare an offline reply and make a board from its task
     await button("Select Postcard").click();
     await expect(button("Select Reply")).toHaveAttribute("aria-pressed", "true");
     await button("Make a board").click();
-    const preview = page.getByRole("dialog", { name: "Make a board" });
-    await preview.getByRole("button", { name: "Checklist items" }).click();
-    await expect(preview.getByText("2 cards selected")).toBeVisible();
-    await preview.getByRole("textbox", { name: "Board name" }).fill("Print day");
-    await button("Create board").click();
-    const list = canvasWidget(page, "Print day");
+    await expect(
+      page.getByTestId("workspace-shell-notice").filter({ hasText: "Board added" }),
+    ).toContainText("Board added with 2 copied tasks.");
+    const list = canvas.locator('[data-cv-kind="table"]');
     await expect(list.getByRole("list", { name: "To do", exact: true })).toContainText(
       "Bring the stamps",
     );

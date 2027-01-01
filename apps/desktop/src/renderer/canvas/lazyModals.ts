@@ -20,9 +20,8 @@ export const LazyCanvasTablePaste = preloadableDialog(
   () => import("./CanvasTablePaste").then((mod) => mod.CanvasTablePaste),
   "Paste as table",
 );
-export const LazyCanvasMakeBoard = preloadableDialog(
-  () => import("./CanvasMakeBoard").then((mod) => mod.CanvasMakeBoard),
-  "Make a board",
+export const LazyCanvasMakeBoard = preloadableDialog(() =>
+  import("./CanvasMakeBoard").then((mod) => mod.CanvasMakeBoard),
 );
 export const LazyCanvasHistory = preloadableDialog(() =>
   import("./CanvasHistory").then((mod) => mod.CanvasHistory),
