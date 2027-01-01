@@ -1,9 +1,8 @@
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, type ReactNode } from "react";
 import { TextValueLink, type TextLinkPlace } from "@dohc/collection-views/text-link";
 import { extractChatWorkReferenceTokens } from "@dohc/workspace-contracts/chat-mentions";
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { isMain } from "../../canvasLayout";
-import { assetUrl } from "../editor/imageSrc";
 import { dirnameOf } from "../path";
 import { KindGlyph } from "../ui/KindGlyph";
 import {
@@ -11,6 +10,7 @@ import {
   useWorkReferenceView,
   type WorkReferenceLinks,
 } from "../workbench/workReferences";
+import { BoardPicture } from "./BoardPicture";
 import { isImage } from "./canvasImageCompareModel";
 import { canvasFolderLabel } from "./canvasPages";
 import { canLinkInRoom } from "./CanvasRoom";
@@ -71,7 +71,6 @@ function FileLink({
   place: TextLinkPlace;
 }) {
   const view = useWorkReferenceView(links, reference);
-  const [broken, setBroken] = useState<string>();
   if (!view) return <span className="text-xs text-muted">Finding file…</span>;
   if (view.open?.to !== "file" || !isMain(view.versionId) || !ordinaryFile(view.open.path))
     return <span className="text-xs text-muted">File unavailable</span>;
@@ -79,7 +78,7 @@ function FileLink({
   const folder = dirnameOf(path);
   const where = canvasFolderLabel(folder, canvasTitles) ?? folder;
   const name = [fileDisplayName(path), where].filter(Boolean).join(" · ");
-  const picture = place === "board" && broken !== path && isImage({ kind: "file", path });
+  const picture = place === "board" && isImage({ kind: "file", path });
   return (
     <button
       type="button"
@@ -98,14 +97,10 @@ function FileLink({
       }}
     >
       {picture && (
-        <img
-          src={assetUrl(workspaceId, path)}
-          loading="lazy"
-          decoding="async"
-          draggable={false}
-          alt=""
+        <BoardPicture
+          workspaceId={workspaceId}
+          path={path}
           className="h-24 w-full rounded-md bg-panel-2 object-contain"
-          onError={() => setBroken(path)}
         />
       )}
       <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-line bg-panel-2 px-1.5 py-0.5">

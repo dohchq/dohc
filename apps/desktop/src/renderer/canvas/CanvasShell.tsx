@@ -206,6 +206,7 @@ import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
 import { inkPath } from "../../canvasFolder";
 import { backgroundPictureUrl, CanvasBackground } from "./CanvasBackground";
+import { CanvasFileRevision } from "./BoardPicture";
 import { copyCanvasBackground } from "./copyCanvasBackground";
 import {
   canvasHears,
@@ -2953,8 +2954,10 @@ function Desk({
     [files],
   );
   const backgroundOf = (canvas: string) => canvasBackground(canvasFolder(canvas), filePaths);
-  const fileRevision = (path: string) =>
-    [runtime.versionEpoch, anyFile, changedFiles[path] ?? 0].join(".");
+  const fileRevision = useCallback(
+    (path: string) => [runtime.versionEpoch, anyFile, changedFiles[path] ?? 0].join("."),
+    [runtime.versionEpoch, anyFile, changedFiles],
+  );
   const backgroundPicture = (canvas: string) => {
     const picture = backgroundOf(canvas)?.picture;
     return picture && backgroundPictureUrl(workspaceId, picture, fileRevision(picture));
@@ -3160,6 +3163,10 @@ function Desk({
         typeof intent === "object" && "beside" in intent ? intent.beside : undefined;
       const original =
         typeof intent === "object" && "original" in intent ? intent.original : undefined;
+      const retained = alongside
+        ? layout.cards.find((card) => card.id === alongside)?.reference
+        : original;
+      if (alongside && !retained) return;
       const paired = intent === "newBoard" || !!alongside;
       if (visit !== undefined) setOpeningApp(undefined);
       const pending = (Array.isArray(input) ? input : [input]).flatMap((source): Source[] => {
@@ -3195,10 +3202,7 @@ function Desk({
         const batch = pending.slice(i, i + 16);
         const results = await Promise.allSettled(
           batch.map(async (source) => {
-            const reference = await referenceFor(workspaceId, source);
-            // Even a fresh link lookup can race a new file taking its old path.
-            if (original && original !== reference)
-              throw Error("This file moved. Open the link again to find the original.");
+            const reference = await referenceFor(workspaceId, source, retained);
             await keepSource(reference, source);
             return reference;
           }),
@@ -3217,7 +3221,7 @@ function Desk({
                 ? (readError(result.reason).words ?? "")
                 : "Couldn’t add " + sourceName(source) + " to " + layout.title + ".",
               result.reason,
-              refused
+              refused || retained
                 ? null
                 : () =>
                     void (intent === "background" && source.kind === "table"
@@ -4145,82 +4149,84 @@ function Desk({
         onProblem={setDeliveryProblem}
       />
       <PendingSendNotices />
-      {visited.map((record) => {
-        const canvas = record.layout.id;
-        const fileView = fileViews.get(canvas);
-        const visible = canvas === id;
-        const warmHere = visible || warmCanvases.includes(canvas) || unsavedInk.includes(canvas);
-        const inkHere = filePaths.has(inkPath(canvasFolder(canvas)));
-        const openingAppHere =
-          openingApp && openingApp.key.startsWith(canvas + "/") ? openingApp : undefined;
-        const background = shownBackground(canvas);
-        return (
-          <CanvasLayer
-            key={canvas}
-            record={record}
-            seenIn={seenIn}
-            standIn={standIn}
-            versionId={initial.version.id}
-            local={!workspace.sync}
-            visible={visible}
-            warmHere={warmHere}
-            onUnsavedInk={onUnsavedInk}
-            style={styleFor(canvas)}
-            backgroundPage={background?.page}
-            backgroundPageRevision={background?.page ? fileRevision(background.page) : ""}
-            backgroundPicture={background && backgroundPicture(canvas)}
-            camera={cameraFor(canvas)}
-            wheelZoom={prefs.wheelZoom}
-            activeId={visible ? active : null}
-            offerHistory={visible && sheet === "history" ? offerHistory : undefined}
-            expandedId={visible ? expanded : null}
-            drawingHere={visible && drawing === canvas}
-            drawHere={drawHere}
-            inkHere={inkHere}
-            canAsk={canAskFor(record)}
-            canExitFocus={visible && focusMode && !list && !menu}
-            agentLights={agentWatch.lights}
-            localThreads={visible ? (localThreads ?? undefined) : undefined}
-            loading={visible && localThreads === undefined && threads.error === null}
-            threadsPending={visible ? threads.pending : false}
-            threadsError={visible ? threads.error !== null : false}
-            typingPaused={visible && (versionMoves || !!recovery?.active || unreadable)}
-            offerThreads={visible ? Boolean(offerThreads) : false}
-            pendingPlanMatches={pendingPlan?.id === canvas}
-            canCreate={visible && !creating && !pendingPlan}
-            offerFiles={visible && starterFiles.length > 0}
-            fileView={fileView?.epoch === runtime.versionEpoch ? fileView.view : undefined}
-            rememberFileView={rememberFileView}
-            focusRoomHere={visible && focusRoom === canvas}
-            roomFocusHere={visible && roomFocus?.canvasId === canvas ? roomFocus : null}
-            questionHere={visible && questionFocus?.canvas === canvas ? questionFocus : null}
-            roomRunning={Boolean(runFor(record))}
-            focusFileHere={visible ? focusFile : undefined}
-            sheetOpenHere={visible ? !!sheet : false}
-            landingHere={visible ? landing : null}
-            opening={opening}
-            lookupError={lookup.error !== null}
-            lookupUnread={lookup.value?.unread}
-            resolved={resolved}
-            sourcesRef={sources}
-            runningKeys={runningKeysForCanvas(canvas)}
-            canvasNames={namesForCanvas(canvas)}
-            canvasChangedFiles={changedFilesForCanvas(record)}
-            filePaths={filePaths}
-            deletedFolders={deletedFolders}
-            exportPolicy={exportPolicy}
-            largeFiles={largeFiles}
-            missingFiles={missingFiles}
-            homeContext={homeContext}
-            openingAppHere={openingAppHere}
-            stageRef={visible ? stage : null}
-            updateSlot={visible ? updateSlot : null}
-            zoomLabel={visible ? zoomLabel : undefined}
-            actions={stableActionsFor(record.layout.id)}
-            deskRef={layerDeskRef}
-          />
-        );
-      })}
+      <CanvasFileRevision.Provider value={fileRevision}>
+        {visited.map((record) => {
+          const canvas = record.layout.id;
+          const fileView = fileViews.get(canvas);
+          const visible = canvas === id;
+          const warmHere = visible || warmCanvases.includes(canvas) || unsavedInk.includes(canvas);
+          const inkHere = filePaths.has(inkPath(canvasFolder(canvas)));
+          const openingAppHere =
+            openingApp && openingApp.key.startsWith(canvas + "/") ? openingApp : undefined;
+          const background = shownBackground(canvas);
+          return (
+            <CanvasLayer
+              key={canvas}
+              record={record}
+              seenIn={seenIn}
+              standIn={standIn}
+              versionId={initial.version.id}
+              local={!workspace.sync}
+              visible={visible}
+              warmHere={warmHere}
+              onUnsavedInk={onUnsavedInk}
+              style={styleFor(canvas)}
+              backgroundPage={background?.page}
+              backgroundPageRevision={background?.page ? fileRevision(background.page) : ""}
+              backgroundPicture={background && backgroundPicture(canvas)}
+              camera={cameraFor(canvas)}
+              wheelZoom={prefs.wheelZoom}
+              activeId={visible ? active : null}
+              offerHistory={visible && sheet === "history" ? offerHistory : undefined}
+              expandedId={visible ? expanded : null}
+              drawingHere={visible && drawing === canvas}
+              drawHere={drawHere}
+              inkHere={inkHere}
+              canAsk={canAskFor(record)}
+              canExitFocus={visible && focusMode && !list && !menu}
+              agentLights={agentWatch.lights}
+              localThreads={visible ? (localThreads ?? undefined) : undefined}
+              loading={visible && localThreads === undefined && threads.error === null}
+              threadsPending={visible ? threads.pending : false}
+              threadsError={visible ? threads.error !== null : false}
+              typingPaused={visible && (versionMoves || !!recovery?.active || unreadable)}
+              offerThreads={visible ? Boolean(offerThreads) : false}
+              pendingPlanMatches={pendingPlan?.id === canvas}
+              canCreate={visible && !creating && !pendingPlan}
+              offerFiles={visible && starterFiles.length > 0}
+              fileView={fileView?.epoch === runtime.versionEpoch ? fileView.view : undefined}
+              rememberFileView={rememberFileView}
+              focusRoomHere={visible && focusRoom === canvas}
+              roomFocusHere={visible && roomFocus?.canvasId === canvas ? roomFocus : null}
+              questionHere={visible && questionFocus?.canvas === canvas ? questionFocus : null}
+              roomRunning={Boolean(runFor(record))}
+              focusFileHere={visible ? focusFile : undefined}
+              sheetOpenHere={visible ? !!sheet : false}
+              landingHere={visible ? landing : null}
+              opening={opening}
+              lookupError={lookup.error !== null}
+              lookupUnread={lookup.value?.unread}
+              resolved={resolved}
+              sourcesRef={sources}
+              runningKeys={runningKeysForCanvas(canvas)}
+              canvasNames={namesForCanvas(canvas)}
+              canvasChangedFiles={changedFilesForCanvas(record)}
+              filePaths={filePaths}
+              deletedFolders={deletedFolders}
+              exportPolicy={exportPolicy}
+              largeFiles={largeFiles}
+              missingFiles={missingFiles}
+              homeContext={homeContext}
+              openingAppHere={openingAppHere}
+              stageRef={visible ? stage : null}
+              updateSlot={visible ? updateSlot : null}
+              zoomLabel={visible ? zoomLabel : undefined}
+              actions={stableActionsFor(record.layout.id)}
+              deskRef={layerDeskRef}
+            />
+          );
+        })}
+      </CanvasFileRevision.Provider>
       {starting && (
         <div className="cv-empty" role="status">
           Creating canvas…

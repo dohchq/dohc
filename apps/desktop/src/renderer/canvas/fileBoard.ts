@@ -2,6 +2,7 @@ import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-men
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { listDefaults } from "../collections/datasetDefinitionFromDrafts";
 import { CSV_IMPORT_MAX_ROWS } from "../datasetCsv";
+import { maxTakeParseLength } from "./canvasTakeLinks";
 import { readTakeNotes } from "./canvasTakeNotes";
 import { checklistItems } from "./nextNote";
 import type { PlacedFile } from "./storyFiles";
@@ -38,7 +39,7 @@ export function fileItems(groups: readonly (readonly PlacedFile[])[]): BoardItem
   return groups.flatMap((group, column) =>
     group.map((file) => ({
       file,
-      key: file.reference,
+      key: file.id,
       column,
       title: fileDisplayName(file.source.path),
     })),
@@ -59,7 +60,12 @@ export async function checklistCards(
       const { snapshots, direct } = await readTakeNotes(ctx, [file], signal);
       signal.throwIfAborted();
       if (!direct) throw Error("Open this note on a private local canvas in Main.");
-      const tasks = checklistItems(snapshots[0]!.text);
+      const { text, label } = snapshots[0]!;
+      if (text.length > maxTakeParseLength)
+        throw Error(
+          `“${label}” has ${text.length.toLocaleString()} UTF-16 units. Checklist preview reads up to ${maxTakeParseLength.toLocaleString()}. Uncheck it under Files or make one card per file.`,
+        );
+      const tasks = checklistItems(text);
       if (tasks.length) {
         // Re-reading a preview creates new objects. Keep each choice, even
         // when two tasks have the same words or a different task moved.
@@ -69,7 +75,7 @@ export async function checklistCards(
           counts.set(task.title, index + 1);
           items.push({
             file,
-            key: JSON.stringify([file.reference, task.title, index]),
+            key: JSON.stringify([file.id, task.title, index]),
             title: task.title,
             column: task.done ? statuses.length - 1 : 0,
           });
@@ -77,7 +83,7 @@ export async function checklistCards(
         continue;
       }
     }
-    items.push({ file, key: file.reference, title: fileDisplayName(file.source.path), column: 0 });
+    items.push({ file, key: file.id, title: fileDisplayName(file.source.path), column: 0 });
   }
   return items;
 }
@@ -99,7 +105,10 @@ export function boardProblem(rows: number, names: readonly string[]) {
   }
   if (rows > CSV_IMPORT_MAX_ROWS)
     return `You picked ${rows.toLocaleString()} cards. Choose up to ${CSV_IMPORT_MAX_ROWS.toLocaleString()} per board.`;
-  if (names.some((name) => !name || /[,\r\n]/.test(name)) || new Set(names).size !== names.length)
-    return "Give each column a different name without commas.";
+  if (
+    names.some((name) => !name || /[,\p{Cc}]/u.test(name)) ||
+    new Set(names).size !== names.length
+  )
+    return "Give each column a different name without commas or control characters.";
   return null;
 }

@@ -379,6 +379,7 @@ it("retires the list picker when the same running app leaves a private Main canv
     onAppViewEvent: () => () => {},
     onLocalAppsChanged: () => () => {},
     onWorkspaceActivity: () => () => {},
+    onCollectionRulesChanged: () => () => {},
     getSitePackage: async () => ({
       root: "orders",
       title: "Orders",

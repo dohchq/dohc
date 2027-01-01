@@ -53,11 +53,14 @@ export async function verifyCanvasFiles(
       const policy = visible(path);
       if (policy.visibility !== "visible")
         throw Error("A file is no longer visible. Check the canvas and choose again.");
-      if (purpose === "export" && policy.export !== "included")
+      if (purpose !== "play" && policy.export !== "included")
         throw Error(
           "This home leaves “" +
             fileDisplayName(path) +
-            "” out of exports. Deselect it and try again.",
+            "” out of exports. " +
+            (purpose === "board"
+              ? "Uncheck it under Files and try again."
+              : "Deselect it and try again."),
         );
       if (
         !present.has(path) ||

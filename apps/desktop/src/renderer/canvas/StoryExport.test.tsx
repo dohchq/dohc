@@ -69,6 +69,28 @@ function choose(stops = ["Ferry", "Diary", "Harbor"].map(stop)) {
   return { room, rules, readWorkspaceText, exportDocumentFile };
 }
 
+it("does not put unchecked files back in a selected copy when its route changes", () => {
+  const ctx = canvasContext({ folder: "canvas-1", title: "At sea", directOpen: true });
+  const stops = ["Harbor", "Diary"].map(stop);
+  const view = (label: string) => (
+    <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
+      <StoryExport
+        ctx={ctx}
+        fromSelection
+        stops={stops}
+        edges={[{ from: "Harbor", to: "Diary", label }]}
+        close={vi.fn()}
+      />
+    </WorkspaceSessionProvider>
+  );
+  const { rerender } = render(view("First crossing"));
+  const diary = () => screen.getByRole<HTMLInputElement>("checkbox", { name: /Diary/ });
+  expect(diary().checked).toBe(true);
+  fireEvent.click(diary());
+  rerender(view("Last crossing"));
+  expect(diary().checked).toBe(false);
+});
+
 function open() {
   const view = choose();
   for (const name of [/Ferry/, /Harbor/]) fireEvent.click(screen.getByRole("checkbox", { name }));

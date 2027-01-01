@@ -155,6 +155,7 @@ export const MoveWorkspacePathPayload = z.object({
 export const DeleteWorkspacePathPayload = z.object({
   workspaceId: WORKSPACE_ID,
   relativePath: PATH_STRING,
+  expectedVersionId: z.string().min(1).max(200).optional(),
   emptyFolderOnly: z.boolean().optional(),
   confirmNotVersioned: z.literal(true).optional(),
 });

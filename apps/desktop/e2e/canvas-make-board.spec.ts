@@ -12,6 +12,7 @@ import {
   createCanvasList,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
+  placeCanvasFile,
   widgetMenu,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
@@ -99,6 +100,14 @@ test("bring a weekend trip into a board and keep its original files", async () =
     );
     for (const file of files)
       expect(await readFile(join(workspace.rootPath, file.path), "utf8")).toEqual(file.contents);
+    const picture = board.getByRole("link", { name: "Open original Beach.svg" }).locator("img");
+    await expect(picture).toHaveJSProperty("naturalWidth", 384);
+    await widgetMenu(canvasWidget(page, "Beach.svg"), "Remove from canvas");
+    await writeFile(
+      join(workspace.rootPath, "Beach.svg"),
+      fileSetTrip[1]!.contents.replace('width="384"', 'width="192"'),
+    );
+    await expect(picture).toHaveJSProperty("naturalWidth", 192);
     await page.evaluate(async () => {
       const api = window.dohcDesktop!;
       const { workspaceId } = (await api.getWorkspaceRegistry()).workspaces[0]!;
@@ -134,6 +143,51 @@ test("bring a weekend trip into a board and keep its original files", async () =
     await cameraStill(page);
     await page.screenshot({ path: test.info().outputPath("reused.png"), scale: "css" });
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("a board skips a restricted checklist and suggests a usable name", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [
+      { path: "Errands.md", contents: "- [ ] Tickets\n" },
+      { path: "Quiet.md", contents: "- [ ] Private cost\n" },
+      {
+        path: ".dohc/visibility.toml",
+        contents: '[[rule]]\npath = "Quiet.md"\nexport = "redacted"\n',
+      },
+    ]);
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await openWorkspaceFromFirstRun(page, workspace);
+    await createCanvas(page);
+    await button("Canvas").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
+    const title = "Track / Sound: " + "海".repeat(46);
+    const input = page.getByRole("textbox", { name: "Canvas name" });
+    await input.fill(title);
+    await input.press("Enter");
+    await expect(button(title)).toBeVisible();
+    await placeCanvasFile(page, "Errands.md");
+    await placeCanvasFile(page, "Quiet.md");
+    await button("Make a board").click();
+    const review = page.getByRole("dialog", { name: "Make a board" });
+    const name = await review.getByRole("textbox", { name: "Board name" }).inputValue();
+    await button("Checklist items").click();
+    await expect(review.getByRole("alert")).toContainText("Quiet");
+    await expect(review).not.toContainText("Private cost");
+    await button("Files").click();
+    await review.getByRole("checkbox", { name: "Include Quiet" }).uncheck();
+    await button("Checklist items").click();
+    await expect(review.getByText("1 card selected")).toBeVisible();
+    await button("Create board").click();
+    const board = canvasWidget(page, name);
+    await expect(board).toContainText("Tickets");
+    await expect(board).not.toContainText("Private cost");
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }

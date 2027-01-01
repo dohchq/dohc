@@ -1,13 +1,16 @@
 import { useLayoutEffect, useMemo, useState } from "react";
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import { truncateName } from "@dohc/workspace-contracts/names";
 import { AccountGate } from "../AccountGate";
+import { bridge } from "../bridge";
+import { pageFileStem } from "../workbench/new-file-name";
 import { ipcErrorMessage } from "../ipcError";
 import { useListAccount } from "../listAccount";
 import { dialogPanel, Overlay } from "../Overlay";
 import { KindGlyph } from "../ui/KindGlyph";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { assetUrl } from "../editor/imageSrc";
+import { BoardPicture } from "./BoardPicture";
 import { isImage } from "./canvasImageCompareModel";
 import { fileDetails } from "./fileScope";
 import { ImportList } from "./ImportList";
@@ -70,7 +73,7 @@ function BoardPreview({ ctx, files, close }: Props) {
   );
   const sources = checklists ? mode.sources : [];
   const read = useWorkspaceQuery(useWorkspaceSession(), {
-    key: JSON.stringify([ctx.folder, mode.kind, sources.map((f) => f.reference)]),
+    key: JSON.stringify([ctx.folder, mode.kind, sources.map((f) => [f.id, f.reference])]),
     manual: !checklists || !sources.length,
     load: (signal) => checklistCards(ctx, sources, signal),
   });
@@ -86,7 +89,10 @@ function BoardPreview({ ctx, files, close }: Props) {
   const groups = headings.map((): BoardItem[] => []);
   for (const item of items) groups[item.column]!.push(item);
   const pending = checklists && sources.length > 0 && !read.value;
-  const initialName = ctx.title === "Canvas" ? "File board" : ctx.title + " board";
+  const initialName =
+    ctx.title === "Canvas"
+      ? "File board"
+      : pageFileStem(truncateName(ctx.title, 110), bridge().platform, "File") + " board";
 
   return (
     <ImportList
@@ -129,7 +135,7 @@ function BoardPreview({ ctx, files, close }: Props) {
                         choice === "checklists"
                           ? {
                               kind: choice,
-                              sources: files.filter((file) => !excluded.has(file.reference)),
+                              sources: files.filter((file) => !excluded.has(file.id)),
                             }
                           : { kind: choice },
                       );
@@ -188,7 +194,7 @@ function BoardPreview({ ctx, files, close }: Props) {
                     {cards.slice(0, limit).map((item) => {
                       const { path, expectedObjectId } = item.file.source;
                       const detail = details.get(path);
-                      const task = item.key !== item.file.reference;
+                      const task = item.key !== item.file.id;
                       return (
                         <label key={item.key} title={path}>
                           <input
@@ -204,13 +210,10 @@ function BoardPreview({ ctx, files, close }: Props) {
                           />
                           <span>
                             {isImage(item.file.source) && (
-                              <img
-                                src={assetUrl(ctx.workspaceId, path, expectedObjectId)}
-                                alt=""
-                                loading="lazy"
-                                onError={(event) => {
-                                  event.currentTarget.hidden = true;
-                                }}
+                              <BoardPicture
+                                workspaceId={ctx.workspaceId}
+                                path={path}
+                                expectedObjectId={expectedObjectId}
                               />
                             )}
                             {item.title}

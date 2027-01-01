@@ -43,7 +43,21 @@ export function StoryExport(props: Props) {
     files.map((f) => [f.id, f.reference, f.source.path, f.source.expectedObjectId]),
     edges,
   ]);
-  return <Choose key={key} {...props} files={files} />;
+  // Apply the canvas selection once. A changed route must not put a file
+  // the author unchecked back into the copy on remount.
+  const [selection, setSelection] = useState(() => ({
+    key,
+    ids: new Set(props.fromSelection ? files.map((f) => f.id) : []),
+  }));
+  return (
+    <Choose
+      key={key}
+      {...props}
+      files={files}
+      chosen={selection.key === key ? selection.ids : new Set()}
+      setChosen={(ids) => setSelection({ key, ids })}
+    />
+  );
 }
 
 const steps = {
@@ -67,10 +81,10 @@ function Choose({
   stops,
   files,
   edges,
-  fromSelection,
+  chosen,
+  setChosen,
   close,
-}: Props & { files: StoryFile[] }) {
-  const [chosen, setChosen] = useState(() => new Set(fromSelection ? files.map((f) => f.id) : []));
+}: Props & { files: StoryFile[]; chosen: Set<string>; setChosen(ids: Set<string>): void }) {
   const [step, setStep] = useState<Step>("files");
   const [busy, setBusy] = useState(false);
   const [title, setTitle] = useState(ctx.title);

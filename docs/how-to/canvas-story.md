@@ -12,7 +12,7 @@ Starting with an empty canvas instead? Type your first sentence straight onto th
 
 ## Turn your files into a board
 
-Drop a trip checklist, a packing note and a photo onto the canvas. Choose **Make a board** to preview one card per file. To start with fewer files, click the circles beside their titles or **Shift**-click each title first.
+On a private local canvas in Main, drop a trip checklist, a packing note and a photo. Choose **Make a board** to preview one card per file. To start with fewer files, click the circles beside their titles or **Shift**-click each title first. If your home excludes a file from exports or redacts it, uncheck it under **Files** before copying tasks.
 
 - **Checklist items** copies the words of each task once. Finished tasks start in **Done**. A file without tasks gets one card.
 - **Canvas columns** appears when there’s a gap between groups of files from left to right. Name the columns and check the order of the cards.
@@ -107,6 +107,8 @@ Pictures inside a note are left out. To include one, place the picture on the ca
 The reader can open the file offline in a browser, choose **Write back** and type a reply. They can pick a picture to add its name to the reply, select a passage, or choose **Start with this note**. **Save reply (.md)** downloads a Markdown file. The reader can put their name on the file and send it back separately. The draft lives only in that browser tab. Check the download before choosing **I have the file**.
 
 Drop the reply onto the original canvas or choose **+ → Import files**. Select the original note and the reply and choose **Compare**. Pick the words to keep in a new note.
+
+If your reader sent a checklist, select just the reply and choose **Make a board → Checklist items**. A line like `- [ ] Bring the stamps` becomes a card in **To do**. A checked task starts in **Done**. Open the link on either card to read the reply again.
 
 To keep the picture you made in dohc, open **Compare** on the private local canvas, line up both sides and choose **Copy image**. Paste onto the canvas or into another app. The PNG preserves the split, side-by-side view or difference you see, up to 2,048 pixels on its long edge. Animated pictures use their first frame.
 

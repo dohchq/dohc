@@ -27,7 +27,8 @@ import { retainedOrphanedDraftPaths } from "../orphanedDrafts";
 import { refuseWidget } from "../reducedMotion";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
-import { basenameOf } from "../path";
+import { basenameOf, isDatasetDescriptor } from "../path";
+import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { PreloadableFallback } from "../preloadableLazy";
 import { preloadableDialog } from "../DialogBoundary";
 import { AccountGate } from "../AccountGate";
@@ -538,7 +539,7 @@ function CanvasApp({
     site.value.declaredCollections?.datasetPaths.length === 1;
   const hint =
     visible && focused && canCopy && !review && source?.status !== "changed" && !view.liveIssue;
-  const matches = useWorkspaceQuery(useWorkspaceSession(), {
+  const { value: matches, retry: checkMatches } = useWorkspaceQuery(useWorkspaceSession(), {
     key: JSON.stringify([ctx.versionEpoch, appRoot, hint, approvals, launch]),
     manual: !hint,
     load: async (signal) => {
@@ -546,7 +547,25 @@ function CanvasApp({
       signal.throwIfAborted();
       return findMatches(workspaceId, appRoot, signal);
     },
-  }).value;
+  });
+  useEffect(() => {
+    if (!hint) return;
+    // A list can be created or its fields edited while the app stays focused.
+    // Row edits don't change which lists the app can use.
+    const changes = createActivityCoalescer(() => void checkMatches());
+    const stopFiles = bridge().onWorkspaceActivity((event) => {
+      if (event.workspaceId && event.workspaceId !== workspaceId) return;
+      if (!event.paths || event.paths.some(isDatasetDescriptor)) changes.schedule();
+    });
+    const stopRules = bridge().onCollectionRulesChanged((event) => {
+      if (event.workspaceId === workspaceId) changes.schedule();
+    });
+    return () => {
+      stopFiles();
+      stopRules();
+      changes.cancel();
+    };
+  }, [hint, workspaceId, checkMatches]);
   // A copy belongs to the private canvas and Main session that started it.
   useLayoutEffect(() => {
     setReview((active) => (active === "current" ? active : null));

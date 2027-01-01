@@ -1644,6 +1644,7 @@ export async function deleteWorkspacePathByHand(
   options: Omit<PathChangeOptions, "capture"> & {
     capture: PathChangeOptions["capture"] | null;
     emptyFolderOnly?: boolean;
+    expectedVersionId?: string;
     markChanged?: () => void;
     admit?: () => Promise<void>;
     confirmNotVersioned?: boolean;
@@ -1652,7 +1653,9 @@ export async function deleteWorkspacePathByHand(
   const workspace = operation.workspace,
     rootPath = workspace.rootPath;
   assertWritable(operation);
-  const { capture } = options;
+  const { capture, expectedVersionId } = options;
+  if (expectedVersionId !== undefined && (options.emptyFolderOnly || !capture))
+    throw new Error("Could not check the open version. Nothing was deleted.");
   if (!options.emptyFolderOnly && !options.confirmNotVersioned) {
     const paths = await notVersionedAt(rootPath, capture, async () => [
       await prepareWorkspaceDelete(rootPath, path),
@@ -1667,6 +1670,8 @@ export async function deleteWorkspacePathByHand(
       return { trashed: false, refused: undefined };
     }
     const endpoint = await prepareWorkspaceDelete(rootPath, path);
+    if (expectedVersionId !== undefined && !engineAddresses(endpoint))
+      throw new Error("Could not check the open version. Nothing was deleted.");
     const trash = async (recorded: readonly string[], keeps?: KeepsProtectedBytes) => {
       assertWritable(operation);
       await options.admit?.();
@@ -1741,7 +1746,12 @@ export async function deleteWorkspacePathByHand(
     let gone: string[] = [];
     return await capture.changePathsAs(
       [endpoint],
-      { operation: "delete", author: person, operationId },
+      {
+        operation: "delete",
+        author: person,
+        operationId,
+        ...(expectedVersionId !== undefined && { expectedVersionId }),
+      },
       async (engine) => {
         // Checked again here, with capture held, right before the disk changes.
         assertWritable(operation);

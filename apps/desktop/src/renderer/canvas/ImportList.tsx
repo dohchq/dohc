@@ -112,10 +112,6 @@ export function ImportList(props: Props) {
 
   async function save(signal: AbortSignal) {
     setError(null);
-    if (board && !attempt.current?.source) {
-      await props.validate(signal);
-      signal.throwIfAborted();
-    }
     const job: Attempt =
       attempt.current ??
       prepareTable(
@@ -128,8 +124,12 @@ export function ImportList(props: Props) {
         board ? false : props.header,
         noun,
       );
-    attempt.current = job;
     try {
+      if (board && !job.source) {
+        await props.validate(signal);
+        signal.throwIfAborted();
+      }
+      attempt.current = job;
       if (!job.source) {
         const { source, revision } = await make(job.list);
         job.source = source;
@@ -140,6 +140,7 @@ export function ImportList(props: Props) {
       if (!job.report) {
         const report = await bridge().createWorkspaceFile({
           workspaceId,
+          ...(board && { expectedVersionId: "main" }),
           relativePath: "Table-import-" + crypto.randomUUID() + ".json",
           initialText: JSON.stringify(job.plan, null, 2),
           exclusive: true,
@@ -179,7 +180,11 @@ export function ImportList(props: Props) {
         return;
       }
       try {
-        await bridge().deleteWorkspacePath({ workspaceId, relativePath: job.report });
+        await bridge().deleteWorkspacePath({
+          workspaceId,
+          relativePath: job.report,
+          ...(board && { expectedVersionId: "main" }),
+        });
         delete job.report;
       } catch (cause) {
         if (!signal.aborted)

@@ -1,5 +1,6 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { APP_PUBLISH_VERSION } from "@dohc/workspace-contracts/file-version";
+import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
 import { appFrame } from "./helpers/appFrame";
 import { createRecord } from "./helpers/dataCollection";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
@@ -58,7 +59,6 @@ createRoot(document.getElementById("root")!).render(<AppProvider><Guests /></App
     for (const [name, person] of [
       ["Choir", "Amira"],
       ["Orchestra", "David"],
-      ["Quartet", "Lou"],
     ] as const) {
       await createCanvas(page);
       const table = await createCanvasList(page, name);
@@ -77,6 +77,26 @@ createRoot(document.getElementById("root")!).render(<AppProvider><Guests /></App
     await allow(original).click();
     await expect.poll(() => guests(original)).toBe("Amira");
     await cameraStill(page);
+    await expect(
+      original.getByRole("button", { name: "1 matching list", exact: true }),
+    ).toBeVisible();
+    // A tool creates another compatible list without taking focus from the running app.
+    const quartet = datasetDefinitionFromDrafts({
+      name: "Quartet",
+      schemaPath: "Quartet/schema.sql",
+      operationsPath: "Quartet/operations.js",
+      fields: [{ name: "Name", type: "text", required: false, unique: false }],
+    });
+    await page.evaluate(async (request) => {
+      const api = window.dohcDesktop!;
+      const { workspaceId } = (await api.getWorkspaceRegistry()).workspaces[0]!;
+      const result = await api.dataset({
+        workspaceId,
+        action: "create",
+        definition: JSON.parse(request),
+      });
+      if (result.kind !== "approved") throw Error(result.kind);
+    }, JSON.stringify(quartet));
     const matches = original.getByRole("button", { name: "2 matching lists" });
     await expect(matches).toBeVisible();
     await page.screenshot({ path: test.info().outputPath("matches.png"), scale: "css" });
