@@ -2,7 +2,7 @@ import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { type EditorState, Selection } from "@tiptap/pm/state";
 import { useEditorState } from "@tiptap/react";
-import { ArrowDown, ArrowUp, GripVertical, Mail, MailOpen, Printer, Scissors } from "lucide-react";
+import { ArrowDown, ArrowUp, GripVertical, Mail, MailOpen, Scissors } from "lucide-react";
 import { memo, useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type * as Y from "yjs";
 import { dialogPanel, Overlay } from "../Overlay";
@@ -16,8 +16,6 @@ import { isComposingKey } from "../ui/keys";
 import { serializeBlockToMarkdown } from "./blockControls";
 import { leafText } from "./clipboardText";
 import { ParagraphExchange } from "./ParagraphExchange";
-import { PaperSlips } from "./PaperSlips";
-import { MAX_SLIPS } from "./paper/order";
 import { useSlipDrag } from "./slipDrag";
 import {
   canType,
@@ -28,7 +26,7 @@ import {
   pullApart,
   type Slip,
 } from "./slipDraft";
-import { PrivatePaper, type OpenSlips, type SlipDesk } from "./useSlipHost";
+import type { OpenSlips, SlipDesk } from "./useSlipHost";
 import { slipMarkdown, useSlipRecovery } from "./useSlipRecovery";
 import "./noteSlips.css";
 
@@ -101,14 +99,14 @@ const Block = memo(function Block({ node }: { node: ProseMirrorNode }) {
   return spans.length ? spans : <br />;
 });
 
-function Preview({ shown, selected, title }: { shown: Slip[]; selected: number; title?: string }) {
+function Preview({ shown, selected }: { shown: Slip[]; selected: number }) {
   const preview = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     preview.current?.children[selected]?.scrollIntoView?.({ block: "nearest" });
   }, [selected, shown[selected]?.node]);
   return (
-    <section aria-label={title ?? "Live preview"} className="slip-sheet">
-      <h3>{title ?? "Live preview"}</h3>
+    <section aria-label="Live preview" className="slip-sheet">
+      <h3>Live preview</h3>
       <div ref={preview} tabIndex={0}>
         {shown.map(({ node, id }, index) => (
           <div
@@ -117,11 +115,6 @@ function Preview({ shown, selected, title }: { shown: Slip[]; selected: number; 
             data-level={node.type.name === "heading" ? node.attrs.level : undefined}
             data-active={index === selected || undefined}
           >
-            {title && (
-              <small className="slip-position" dir="ltr">
-                {id === index ? id + 1 : `${id + 1} → ${index + 1}`}
-              </small>
-            )}
             <Block node={node} />
           </div>
         ))}
@@ -139,14 +132,6 @@ function current({ editor, history, state }: Session) {
   );
 }
 
-function paperProblem(slips: Slip[]) {
-  if (slips.length > MAX_SLIPS)
-    return `This note has ${slips.length} slips. The limit for printing is ${MAX_SLIPS} slips.`;
-  if (slips.length < 2 || slips.some(({ node }) => !canType(node) || !node.textContent.trim()))
-    return "Paper slips are available for notes with at least two nonempty text paragraphs or headings and no other blocks.";
-  return null;
-}
-
 function Desk(session: Session & SlipDesk) {
   const { editor, history, state, first, origin, lending, paused, close } = session;
   const { doc: original } = state;
@@ -162,8 +147,7 @@ function Desk(session: Session & SlipDesk) {
   const valid = useEditorState({ editor, selector: () => current(session) });
   const stale = paused || refused || !valid;
   const nextId = useRef(original.childCount);
-  const paper = useContext(PrivatePaper);
-  const [exchange, setExchange] = useState<File | number | "paper" | null>(null);
+  const [exchange, setExchange] = useState<File | number | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const focus = useRef<{ index: number; caret?: number } | null>({ index: first });
   const instructions = useId();
@@ -175,15 +159,6 @@ function Desk(session: Session & SlipDesk) {
   const clearDraft = useSlipRecovery(origin, history.doc, dirty ? slips : null);
   const canGather = dirty && !stale && !leaving && lifted === undefined;
   const canLend = !!lending && !dirty && !stale && !leaving && lifted === undefined;
-  const paperHere =
-    canLend &&
-    lending.versionId === "main" &&
-    !!paper &&
-    paper.workspaceId === lending.workspaceId &&
-    paper.path === lending.path &&
-    slips.every(({ id }, index) => id === index);
-  const paperHint = paperHere ? paperProblem(slips) : null;
-  const canPrint = paperHere && !paperHint;
   const modifier = window.dohcDesktop?.platform === "darwin" ? "Option" : "Alt";
 
   // Reparenting a focused piece can send focus to the document body. Keep
@@ -305,25 +280,7 @@ function Desk(session: Session & SlipDesk) {
 
   // A warm canvas keeps the draft, never its portal or its keyboard handler.
   if (!visible) return null;
-  if (exchange === "paper" && canPrint)
-    return (
-      <PaperSlips
-        key={paper.channelId}
-        paper={paper}
-        source={lending}
-        doc={history.doc}
-        original={original}
-        slips={slips}
-        current={() => current(session)}
-        back={() => setExchange(null)}
-        commit={commit}
-        preview={(shown, title) => (
-          <Preview key={title} shown={shown} selected={-1} title={title} />
-        )}
-      />
-    );
-  if (exchange === "paper") setExchange(null);
-  else if (lending && exchange !== null)
+  if (lending && exchange !== null)
     return (
       <ParagraphExchange
         source={lending}
@@ -369,18 +326,12 @@ function Desk(session: Session & SlipDesk) {
         <span className="ml-auto shrink-0 text-muted">
           {shown.length === 1 ? "1 slip" : `${shown.length} slips`}
         </span>
-        {canPrint && (
-          <GhostButton size="toolbar" onClick={() => setExchange("paper")}>
-            <Printer size={15} aria-hidden /> Paper slips
-          </GhostButton>
-        )}
       </header>
       <div className="slip-work">
         <div className="slip-desk">
           <p id={instructions}>
             Drag the numbered edge or press {modifier} + ↑ ↓ to move. Enter splits a slip.
             {canLend && ` ${modifier} + Enter lends a paragraph.`}
-            {paperHint && ` ${paperHint}`}
           </p>
           <ol
             ref={list}

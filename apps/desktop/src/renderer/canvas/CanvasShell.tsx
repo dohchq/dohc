@@ -1,5 +1,4 @@
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import { DohcMark } from "@dohc/brand";
 import {
   memo,
@@ -211,7 +210,6 @@ import {
 import { CanvasZoom } from "./CanvasZoom";
 import { CanvasUpdates } from "./CanvasUpdates";
 import { isPlayable, type PlayEdge } from "./canvasPlayModel";
-import { canPack } from "./storyFiles";
 import { ownedPage } from "./timeLens";
 import { canCompareImages } from "./canvasImageCompareModel";
 import { AskInRoom } from "../editor/askInRoom";
@@ -804,7 +802,6 @@ const HomeContent = memo(function HomeContent(
 });
 
 const EMPTY_FOLDERS: readonly string[] = [];
-const unrestricted = prepareVisibilityPolicy([]);
 
 function sameFileEntries(a: readonly WorkspaceFileEntry[], b: readonly WorkspaceFileEntry[]) {
   if (a === b) return true;
@@ -2858,13 +2855,6 @@ function Desk({
   const positions = new Map(prefs.order?.map((canvas, i) => [canvas, i]));
   // A tab's swatch, its paper and the style picker all read the same answer.
   const styleFor = (canvas: string) => prefs.styles?.[canvas] ?? "Paper";
-  const exportPolicy = useMemo(() => {
-    const policy = listed.visibility;
-    if (policy?.status !== "ready") return null;
-    return policy.rules.length
-      ? prepareVisibilityPolicy(policy.rules, policy.ignoresCase)
-      : unrestricted;
-  }, [listed.visibility]);
   const filePaths = useMemo(
     () => new Set(files.flatMap((f) => (f.kind === "file" ? [f.path] : []))),
     [files],
@@ -4046,7 +4036,6 @@ function Desk({
             canvasNames={namesForCanvas(canvas)}
             canvasChangedFiles={changedFilesForCanvas(record)}
             filePaths={filePaths}
-            exportPolicy={exportPolicy}
             largeFiles={largeFiles}
             missingFiles={missingFiles}
             homeContext={homeContext}
@@ -4986,7 +4975,6 @@ type CanvasLayerProps = {
   canvasNames: Readonly<Record<string, string>>;
   canvasChangedFiles: Readonly<Record<string, number>>;
   filePaths: ReadonlySet<string>;
-  exportPolicy: ReturnType<typeof prepareVisibilityPolicy> | null;
   largeFiles: ReadonlyMap<string, LargeFileSync>;
   missingFiles: ReadonlyMap<string, LargeFileSync>;
   homeContext: HomeContext;
@@ -5047,7 +5035,6 @@ const CanvasLayer = memo(function CanvasLayer({
   canvasNames,
   canvasChangedFiles,
   filePaths,
-  exportPolicy,
   largeFiles,
   missingFiles,
   homeContext,
@@ -5659,7 +5646,6 @@ const CanvasLayer = memo(function CanvasLayer({
         if (!warmHere || (!visible && isHtmlPath(source.path))) return null;
         const filePath = source.path;
         const ref = p.reference;
-        const policy = canAsk && canLink && !openVersion ? exportPolicy?.(filePath) : null;
         return (
           <AskInRoom
             value={canLink && ref && !openVersion ? (text) => onAskInRoom([ref], text) : null}
@@ -5673,27 +5659,6 @@ const CanvasLayer = memo(function CanvasLayer({
               <FileWidget
                 ctx={contextForCard}
                 path={filePath}
-                paper={
-                  policy?.visibility === "visible" &&
-                  policy.export === "included" &&
-                  filePaths.has(filePath) &&
-                  !lookupError &&
-                  ref &&
-                  !lookupUnread?.has(ref) &&
-                  ownedPage(filePath) &&
-                  canPack(p)
-                    ? {
-                        workspaceId,
-                        path: filePath,
-                        channelId: roomId,
-                        folder: contextForCard.folder,
-                        check: async (signal, objectId, markdown) => {
-                          const { paperRevision } = await import("./prepareStory");
-                          return paperRevision(contextForCard, p, signal, objectId, markdown);
-                        },
-                      }
-                    : undefined
-                }
                 inUse={activeId === p.id || expandedId === p.id}
                 showing={visible && !expandedId}
                 sync={largeFiles.get(filePath)}
@@ -5792,7 +5757,6 @@ const CanvasLayer = memo(function CanvasLayer({
       runningKeys,
       canAsk,
       filePaths,
-      exportPolicy,
       largeFiles,
       missingFiles,
       visible,

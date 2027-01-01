@@ -1,15 +1,6 @@
-import { createContext, useCallback, useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { openVersionOf } from "../documentVersionKey";
 import type { EditedFile } from "../pendingYDocDeliveries";
-
-// Only an owned, private local canvas can offer a paper copy. Keep this
-// separate from lending, and live while the desk is open.
-export type PaperSource = EditedFile & {
-  channelId: string;
-  folder: string;
-  check(signal: AbortSignal, objectId: string, markdown: string): Promise<string>;
-};
-export const PrivatePaper = createContext<PaperSource | null>(null);
 
 export type SlipDesk = {
   origin: EditedFile & { versionId: string | undefined };
