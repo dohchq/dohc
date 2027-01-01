@@ -26,7 +26,6 @@ import {
   ArrowRightFromLine,
   Images,
   ArrowUpRight,
-  BookOpen,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -241,7 +240,6 @@ import {
   LazyCanvasData,
   LazyCanvasHistory,
   LazyCanvasPlay,
-  LazyCanvasStory,
   LazyCanvasTakes,
   LazyCanvasImageCompare,
   LazyCanvasPictureWall,
@@ -5582,11 +5580,9 @@ const CanvasLayer = memo(function CanvasLayer({
   type Tool =
     | "play"
     | "lens"
-    | "story"
     | readonly Placement[]
     | { action: "board" | "copy"; files: readonly PlacedFile[]; choose?: boolean };
   const [opened, setOpened] = useState<{ tool: Tool; epoch?: number } | null>(null);
-  const [story, setStory] = useState<{ paths: string[]; endings: boolean; epoch?: number }>();
   const tool = opened?.tool;
   const paperHere =
     visible && drawHere && isMain(versionId) && !openVersion && !drawingHere && !pendingPlanMatches;
@@ -5603,17 +5599,6 @@ const CanvasLayer = memo(function CanvasLayer({
     !threadsError &&
     !placements.length;
   const canType = blankPaper && !expandedId && !loading && !threadsPending;
-  const offerStory = canType && canLinkInRoom(record.channel);
-  // An optional shortcut through the five files we just placed. Leave no
-  // marker or lesson state behind in the canvas or in the files.
-  const storyHere = story && visible && canAsk && story.epoch === contextForCard.versionEpoch;
-  if (story && !storyHere) setStory(undefined);
-  const pair =
-    storyHere && toolsHere && !tool && !sheetOpenHere && placements.length === story.paths.length
-      ? (story.endings ? story.paths.slice(3) : story.paths.slice(1, 3)).flatMap((path) =>
-          placements.filter((p) => p.source?.kind === "file" && p.source.path === path),
-        )
-      : [];
   // The thread query belongs to the visible canvas. Let its committed answer
   // decide whether to create a note, with the same editor hold as a ready canvas.
   const waiting = blankPaper && !tool && !canType;
@@ -5640,7 +5625,7 @@ const CanvasLayer = memo(function CanvasLayer({
   }, [waiting, canType, tool, firstLetter]);
   // A sleeping layer stays mounted. Never resume its dialog or a draft for a replaced file.
   const canLink = visible && drawHere && !pendingPlanMatches && canLinkInRoom(record.channel);
-  const canUseFiles = toolsHere && canAsk && canLink && !storyHere && !lookupError;
+  const canUseFiles = toolsHere && canAsk && canLink && !lookupError;
   const batch = tool && typeof tool !== "string" && "action" in tool ? tool : null;
   const selectedFiles = tool && typeof tool !== "string" && !("action" in tool) ? tool : null;
   const requiredFiles = batch?.files ?? selectedFiles;
@@ -5667,7 +5652,6 @@ const CanvasLayer = memo(function CanvasLayer({
     toolsHere &&
     !sheetOpenHere &&
     opened?.epoch === contextForCard.versionEpoch &&
-    (tool !== "story" || offerStory) &&
     (!picture || canTryPicture) &&
     (!batch || canUseFiles) &&
     sameFiles;
@@ -6377,36 +6361,6 @@ const CanvasLayer = memo(function CanvasLayer({
           close={closeTool}
         />
       )}
-      {available && tool === "story" && (
-        <LazyCanvasStory
-          key={toolKey}
-          ctx={contextForCard}
-          close={closeTool}
-          added={(paths) => setStory({ paths, endings: false, epoch: contextForCard.versionEpoch })}
-        />
-      )}
-      {story && pair.length === 2 && (
-        <div className="cv-story-suggestion cv-glass">
-          <button
-            type="button"
-            aria-haspopup="dialog"
-            onClick={() => {
-              setTool(pair);
-              setStory(story.endings ? undefined : { ...story, endings: true });
-            }}
-          >
-            {story.endings ? "Mix the endings" : "Compare the two shifts"}{" "}
-            <ChevronRight size={15} />
-          </button>
-          <button
-            type="button"
-            aria-label="Dismiss story suggestion"
-            onClick={() => setStory(undefined)}
-          >
-            <X size={14} />
-          </button>
-        </div>
-      )}
       {available && batch?.action === "board" && (
         <LazyCanvasMakeBoard
           key={toolKey}
@@ -6560,7 +6514,6 @@ const CanvasLayer = memo(function CanvasLayer({
         canLink &&
         isMain(versionId) &&
         !openVersion &&
-        !storyHere &&
         !inkHere &&
         !localThreads?.length &&
         updateSlot &&
@@ -6613,19 +6566,6 @@ const CanvasLayer = memo(function CanvasLayer({
       )}
       {!placements.length && !threadsPending && !drawingHere && (
         <div className="cv-welcome">
-          {offerStory && (
-            <button
-              type="button"
-              className="cv-story-start"
-              aria-haspopup="dialog"
-              onClick={() => setTool("story")}
-            >
-              <span>
-                <BookOpen size={14} />
-                Try a story
-              </span>
-            </button>
-          )}
           <h2>{record.layout.title}</h2>
           {!openVersion && (
             <span className="cv-paste-hint">

@@ -290,7 +290,6 @@ export function NewWorkspaceCard(props: {
                     <DohcMark size={32} title="" />
                   </span>
                   <h1>Welcome to dohc</h1>
-                  <p>Your canvases live in one folder on this computer. No account needed.</p>
                   <button
                     type="button"
                     ref={changeButton}

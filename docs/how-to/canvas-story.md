@@ -8,7 +8,7 @@ Open a folder and choose **Start with files**. Pick a few pictures or notes in t
 
 This places the originals on the canvas. If you change a sentence, the next person or tool to open that file sees the change. Removing a widget leaves the file alone.
 
-Starting with an empty canvas instead? Type your first sentence straight onto the paper. Or choose **Try a story** and slide between two shifts at a noodle shop. You can close the preview without adding anything. **Add 5 files** makes a fresh folder with two pictures and three editable notes. You can also [get the originals](../../examples/after-dark/README.md).
+Starting with an empty canvas instead? Type your first sentence straight onto the paper.
 
 ## Turn your files into a board
 
@@ -34,7 +34,7 @@ An approved app that uses one list by field name can also show **matching lists*
 
 Open **… → Compare with…** on a picture and choose the other one. You can also hold **Shift** and click the title of each picture, then choose **Compare**. With the keyboard, focus each title and press **Shift+Enter**.
 
-Drag the divider to put the two halves together. Zoom in on one detail and both sides move together. Press **A** or **B** to see one picture and press it again to return. Try **Swap sides** and **Difference**. If you started with the story, use pictures 02 and 03 and look closely at the tiles.
+Drag the divider to put the two halves together. Zoom in on one detail and both sides move together. Press **A** or **B** to see one picture and press it again to return. Try **Swap sides** and **Difference**.
 
 ### Try a different cover
 
@@ -46,7 +46,7 @@ To use the cover in another app, grab the **Drag a copy** handle on a PNG or JPE
 
 From a note’s **…** menu, choose **Try another version**. Write the other ending in the new note. The original and the new note are separate Markdown files.
 
-Choose **Compare with…** on either note. Pick a side for each change, or press **+** to keep both. Check **Preview**, then **Create new note**. Both earlier drafts stay where they were. The story has two endings ready to mix in notes 04 and 05.
+Choose **Compare with…** on either note. Pick a side for each change, or press **+** to keep both. Check **Preview**, then **Create new note**. Both earlier drafts stay where they were.
 
 To keep a quotation while you work, drag a paragraph by its handle or select words and drag them onto blank paper. You can also select text and press **Ctrl+Shift+C** (**Cmd+Shift+C** on Mac). The new note links back to the original. Undo removes the placement and keeps both files. This works on a private local canvas without a drawing or custom background.
 
