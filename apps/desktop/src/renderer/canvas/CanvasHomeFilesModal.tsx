@@ -1,3 +1,4 @@
+import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import { Plus, Search, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
@@ -12,6 +13,7 @@ import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { foldCase } from "../workbench/quick-open-rank";
 import { nextPagePath } from "../workbench/new-file-name";
+import { findContent, HomeUpdating } from "./canvasLibrary";
 import { CanvasFileIcon } from "./CanvasArtwork";
 
 // One collator for every comparison; same order as default localeCompare.
@@ -21,6 +23,7 @@ const pathCollator = new Intl.Collator();
 const INITIAL_VISIBLE_FILES = 200;
 const VISIBLE_FILES_STEP = 200;
 const LOAD_MORE_THRESHOLD_PX = 240;
+const MAX_CONTENT_QUERY = 1000;
 
 export function CanvasHomeFilesModal(props: {
   workspaceId: string;
@@ -41,10 +44,11 @@ export function CanvasHomeFilesModal(props: {
   // not flash back to the desk's files and rebuild every row. If the previous
   // read failed, bump the key epoch instead so a pending retry stays on the
   // desk's files rather than flashing the stale pre-error result.
-  useRevisionChange(props.revision, () => {
+  function refreshListing() {
     if (listed.error) setErrorEpoch((epoch) => epoch + 1);
     else void listed.retry();
-  });
+  }
+  useRevisionChange(props.revision, refreshListing);
   // A failed read falls back to the desk's files, which keep up with changes,
   // rather than holding the last good list.
   const liveFiles = listed.error ? props.files : (listed.value?.files ?? props.files);
@@ -68,10 +72,32 @@ export function CanvasHomeFilesModal(props: {
         .map((entry) => ({ entry, folded: foldCase(entry.path) })),
     [liveFiles],
   );
+  const filter = useRef<HTMLInputElement>(null);
+  const phrase = query.trim();
+  // Typing filters names. A change of words, home or files retires even an
+  // unfinished content search without sending those words again.
+  const content = useWorkspaceQuery(session, {
+    key: JSON.stringify([props.workspaceId, props.revision, query]),
+    manual: true,
+    load: (signal) => findContent(props.workspaceId, phrase, signal),
+  });
+  // Remember the person's choice even if a file change retires the results.
+  // A retired search must not look like an empty filename filter.
+  const [inContents, setInContents] = useState(false);
+  const matches = content.pending || content.error !== null ? undefined : content.value?.files;
+  const visibility = listed.error ? undefined : listed.value?.visibility;
+  const canSearch = visibility?.status === "ready";
   const visibleFiles = useMemo(() => {
-    const needle = foldCase(query.trim());
+    if (inContents) {
+      if (!canSearch || !matches) return [];
+      const policy = prepareVisibilityPolicy(visibility.rules, visibility.ignoresCase);
+      return indexedFiles.filter(
+        ({ entry }) => matches.has(entry.path) && policy(entry.path).visibility === "visible",
+      );
+    }
+    const needle = foldCase(phrase);
     return !needle ? indexedFiles : indexedFiles.filter((item) => item.folded.includes(needle));
-  }, [indexedFiles, query]);
+  }, [canSearch, inContents, indexedFiles, matches, phrase, visibility]);
 
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_FILES);
   const hiddenCount = Math.max(0, visibleFiles.length - visibleLimit);
@@ -79,7 +105,33 @@ export function CanvasHomeFilesModal(props: {
   const listRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (listRef.current) listRef.current.scrollTop = 0;
-  }, [query]);
+  }, [query, inContents]);
+
+  function filterFiles(value: string) {
+    setQuery(value);
+    setInContents(false);
+    setVisibleLimit(INITIAL_VISIBLE_FILES);
+  }
+
+  function resultMessage() {
+    if (content.pending) return "Searching file contents…";
+    if (content.error instanceof HomeUpdating) return "dohc is still reading this home’s files.";
+    if (content.error !== null)
+      return ipcErrorMessage(content.error, "Couldn’t search file contents.");
+    if (content.value?.notice)
+      return visibleFiles.length
+        ? content.value.notice
+        : "No visible files in these results. " + content.value.notice;
+    if (matches)
+      return visibleFiles.length ? "Matches in file contents" : "No matches in file contents.";
+    if (listed.pending) return "Loading files…";
+    if (!phrase) return "No files yet.";
+    if (phrase.length > MAX_CONTENT_QUERY)
+      return `Content search accepts 1,000 characters. You entered ${phrase.length}.`;
+    if (!canSearch) return "Couldn’t check which files are visible.";
+    if (inContents) return "Files changed. Search again.";
+    return visibleFiles.length ? "Matching file names and paths" : "No file names or paths match.";
+  }
 
   async function createNote() {
     if (busy) return;
@@ -154,17 +206,26 @@ export function CanvasHomeFilesModal(props: {
       <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-2">
         <Search size={14} aria-hidden className="shrink-0 text-subtle" />
         <input
+          ref={filter}
           type="search"
           autoFocus
           aria-label="Filter files"
-          placeholder="Find a file…"
+          placeholder="Filter by file name or path…"
           value={query}
-          onChange={(event) => {
-            setQuery(event.target.value);
-            setVisibleLimit(INITIAL_VISIBLE_FILES);
-          }}
+          onChange={(event) => filterFiles(event.target.value)}
           className="h-7 min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-subtle"
         />
+        {inContents && (
+          <SecondaryButton
+            size="compact"
+            onClick={() => {
+              filterFiles("");
+              filter.current?.focus();
+            }}
+          >
+            Show all files
+          </SecondaryButton>
+        )}
       </div>
 
       <div
@@ -178,11 +239,35 @@ export function CanvasHomeFilesModal(props: {
           }
         }}
       >
-        {visibleFiles.length === 0 ? (
-          <p className="m-0 px-3 py-8 text-center text-[13px] text-muted">
-            {query.trim() ? "No files match that search." : "No files yet."}
-          </p>
-        ) : (
+        {phrase || visibleFiles.length === 0 ? (
+          <div className="flex flex-wrap items-center gap-2 px-2.5 py-2 text-[13px] text-muted">
+            <span role={content.error !== null ? "alert" : "status"} className="flex-1">
+              {resultMessage()}
+            </span>
+            {phrase && phrase.length <= MAX_CONTENT_QUERY ? (
+              <SecondaryButton
+                size="compact"
+                aria-disabled={listed.pending || content.pending}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && event.repeat) event.preventDefault();
+                }}
+                onClick={(event) => {
+                  if (listed.pending || content.pending || event.detail > 1) return;
+                  if (!canSearch) return refreshListing();
+                  setInContents(true);
+                  void content.retry();
+                }}
+              >
+                {content.error !== null || (!canSearch && !listed.pending)
+                  ? "Try again"
+                  : inContents
+                    ? "Search again"
+                    : "Search file contents"}
+              </SecondaryButton>
+            ) : null}
+          </div>
+        ) : null}
+        {visibleFiles.length > 0 ? (
           <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
             {visibleFiles.slice(0, visibleLimit).map(({ entry }) => (
               <li
@@ -197,12 +282,21 @@ export function CanvasHomeFilesModal(props: {
                   className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] text-ink transition-colors hover:bg-hover"
                 >
                   <CanvasFileIcon path={entry.path} />
-                  <span className="min-w-0 flex-1 truncate">{entry.path}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate" title={entry.path}>
+                      {entry.path}
+                    </span>
+                    {matches && (
+                      <span className="block wrap-anywhere whitespace-normal text-[12px] text-muted">
+                        {matches.get(entry.path)}
+                      </span>
+                    )}
+                  </span>
                 </button>
               </li>
             ))}
           </ul>
-        )}
+        ) : null}
         {hiddenCount > 0 ? (
           <button
             type="button"
