@@ -171,7 +171,6 @@ import { SafeTrailingNode } from "./safeTrailingNode";
 import { hasFormattableSelection, selectionFormat } from "./selectionFormat";
 import { documentChange } from "./pmHelpers";
 import { AskInRoom } from "./askInRoom";
-import { useCopyFor } from "./useCopyFor";
 import { findQuote, quoteForSelection } from "./commentAnchors";
 import { makeCommentHighlightPlugin, setCommentAnchors } from "./commentHighlights";
 import { makeIncomingTextPlugin } from "./incomingText";
@@ -262,7 +261,6 @@ export type MarkdownEditorProps = {
   resolveWorkspaceAssetUrl?: (workspacePath: string) => string | null;
   readOnly?: boolean;
   pullApart?: OpenSlips;
-  copySourceId?: string | null;
   collab?: MarkdownEditorCollab | null;
   changeMarks?: readonly BlockChangeMark[];
   onOpenMomentDiff?: (momentId: string, path: string) => void;
@@ -435,7 +433,6 @@ function SelectionToolbar(props: {
   history: Y.UndoManager | null;
   onOpenLink: () => void;
   onRewrite?: () => void;
-  onCopyFor?: () => void;
   onComment?: () => void;
 }) {
   const { editor } = props;
@@ -449,7 +446,6 @@ function SelectionToolbar(props: {
   return (
     <>
       <TurnIntoMenu editor={editor} activeId={active.block} />
-      {props.onCopyFor && <GhostButton onClick={props.onCopyFor}>Copy for…</GhostButton>}
       {props.onRewrite && active.canRewrite ? (
         <GhostButton
           title={`Try rewrite (${shortcutText("editor-rewrite", window.dohcDesktop?.platform)})`}
@@ -673,7 +669,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       resolveWorkspaceAssetUrl,
       readOnly,
       pullApart,
-      copySourceId,
       collab,
       collaborationExtensions,
       workspaceId,
@@ -1486,13 +1481,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     );
 
     const pickerView = editor ? editor.view : null;
-    const copies = useCopyFor(
-      editor,
-      collaborationExtensions,
-      workspaceId,
-      path,
-      !readOnly && !rewrite ? copySourceId : null,
-    );
 
     return (
       <div
@@ -1514,7 +1502,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         ) : null}
         {editor ? <FindReplaceBar editor={editor} /> : null}
         {editor ? <ReportFirstLine editor={editor} /> : null}
-        {copies?.controls}
         {pullApart && editor && collaborationHistory && !readOnly && !rewrite ? (
           <NoteSlips
             key={JSON.stringify([workspaceId, path])}
@@ -1557,7 +1544,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
           >
             <SelectionToolbar
               editor={editor}
-              onCopyFor={copies?.open}
               history={collaborationHistory}
               onRewrite={
                 collaborationHistory && !readOnly ? () => startRewrite(editor.view) : undefined
