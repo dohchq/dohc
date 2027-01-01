@@ -40,7 +40,6 @@ import {
   Layers,
   KeyRound,
   LockKeyhole,
-  Map as MapIcon,
   Link2,
   SquarePen,
   LayoutGrid,
@@ -114,7 +113,6 @@ import { isComposingKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { closeTopMenu, useDismiss } from "../ui/useDismiss";
 import { ErrorBoundary } from "../ErrorBoundary";
-import { preloadableDialog } from "../DialogBoundary";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useFocusReturn } from "../ui/focusReturn";
 import { hasBlockingModal, NOT_COLOR_ROW } from "../modalFocus";
@@ -324,11 +322,6 @@ import {
 } from "./typeAhead";
 import "./shell.css";
 
-const LazyHomeMap = preloadableDialog(
-  () => import("./HomeMap").then((mod) => mod.HomeMap),
-  "Home map",
-);
-
 type CanvasActions = Required<
   Pick<CanvasContext, "openSettings" | "openChat" | "changeView" | "refuseAdd">
 > & {
@@ -381,7 +374,6 @@ type Sheet =
   | "earlier"
   | "add"
   | "find"
-  | "map"
   | "history"
   | "records"
   | "connections"
@@ -1282,9 +1274,6 @@ function Desk({
     setDrawing(undefined);
   }, [id]);
   const [sheet, setSheet] = useState<Sheet | null>(null);
-  const canMap = drawHere && !workspace.sync && !versionMoves && !runtime.openVersion;
-  const mapShortcut = canMap && records.length > 0 && !drawing;
-  if (sheet === "map" && !canMap) setSheet(null);
   const canStartRound =
     current &&
     !versionMoves &&
@@ -2298,27 +2287,6 @@ function Desk({
   // title, keep their keys from the window.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (
-        mapShortcut &&
-        (e.ctrlKey || e.metaKey) &&
-        e.shiftKey &&
-        !e.altKey &&
-        e.key.toLowerCase() === "m" &&
-        !e.isComposing &&
-        !e.repeat &&
-        !e.defaultPrevented &&
-        !sheet &&
-        !list &&
-        !menu &&
-        !hasBlockingModal() &&
-        !stage.current?.moving() &&
-        !isTypingAhead()
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
-        show("map");
-        return;
-      }
       const number = canvasNumberKey(e, bridge().platform);
       if (number === null || e.defaultPrevented || sheet || hasBlockingModal()) return;
       e.preventDefault();
@@ -2326,7 +2294,7 @@ function Desk({
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
-  }, [sheet, mapShortcut, list, menu]);
+  }, [sheet]);
   // Background changes belong to the Room that asked. Reveal a new widget
   // when that canvas is visible, keeping the composer and its focus intact.
   const knownCards = useRef(
@@ -2948,29 +2916,6 @@ function Desk({
         (positions.get(a.id) ?? -1) - (positions.get(b.id) ?? -1),
     );
   const tabs = ordered.filter((tab) => !tab.archive);
-  const mapKey = mapShortcut ? (bridge().platform === "darwin" ? "  ⇧⌘M" : "  Ctrl+Shift+M") : "";
-  const mapButton = canMap && records.length > 0 && (
-    <button
-      className={current ? "cv-icon cv-btn" : "cv-btn"}
-      style={current ? { padding: 0 } : undefined}
-      aria-label="Home map"
-      aria-keyshortcuts={
-        mapShortcut
-          ? bridge().platform === "darwin"
-            ? "Meta+Shift+M"
-            : "Control+Shift+M"
-          : undefined
-      }
-      title={"Home map · Jump to a canvas or widget" + mapKey}
-      aria-haspopup="dialog"
-      onPointerEnter={() => void LazyHomeMap.preload()}
-      onFocus={() => void LazyHomeMap.preload()}
-      onClick={() => show("map")}
-    >
-      <MapIcon size={17} />
-      {!current && "Home map"}
-    </button>
-  );
   // Compare the links already in the layouts. Opening Connections shouldn't
   // open or resolve the widgets on every other canvas in the home.
   function otherPlacements(layout: Layout, only?: string) {
@@ -4154,7 +4099,6 @@ function Desk({
               Unavailable canvases
             </button>
           )}
-          {mapButton}
           {(["Settled", "Deleted"] as const).map(
             (name) =>
               (name === "Settled" ? settledCount : deleted.length) > 0 && (
@@ -4332,7 +4276,6 @@ function Desk({
                   >
                     <MenuIcon size={17} />
                   </button>
-                  {mapButton}
                   {canvasList}
                 </>
               }
@@ -4362,38 +4305,6 @@ function Desk({
       )}
       {!runtime.workspaceStopped && (
         <>
-          {sheet === "map" && canMap && (
-            <LazyHomeMap
-              workspaceId={workspaceId}
-              current={id}
-              active={active}
-              camera={expanded ? undefined : camera}
-              files={files}
-              revision={revision}
-              canvases={ordered
-                .filter((tab) => tab.archive !== "Deleted" && !unavailableIds.includes(tab.id))
-                .map((tab) => ({
-                  layout: tab.record.layout,
-                  style: tab.style,
-                  pinned: tab.pinned,
-                  settled: tab.archive === "Settled",
-                  drawing:
-                    filePaths.has(inkPath(canvasFolder(tab.id))) || unsavedInk.includes(tab.id),
-                  activity: tab.activity,
-                }))}
-              unavailable={unavailableIds.length}
-              refresh={() => refreshLayouts()}
-              close={close}
-              onWidget={jump}
-              onCanvas={(canvas) => {
-                if (canvas === id) return close();
-                if (!records.some((r) => r.layout.id === canvas) || unavailableIds.includes(canvas))
-                  return notice("That canvas is no longer available.");
-                select(canvas);
-                rememberJump(canvas);
-              }}
-            />
-          )}
           {sheet === "start-with-files" && sheetOwner === id && canStartWithFiles && (
             <Panel title="Start with files" close={close} wide>
               <StartWithFiles
