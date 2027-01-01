@@ -36,7 +36,6 @@ import { appendDrawingDraft } from "./CanvasRoom";
 import type { DrawingEditorHandle, DrawingEditorProps } from "./DrawingEditor";
 import type { Bounds, CameraLink, CanvasContext, Placement } from "./types";
 import { inkScene, intersects, liveInk, type LiveInk } from "./canvasInk";
-import { playEdges, type PlayEdge } from "./canvasPlayModel";
 import {
   canvasMark,
   concealed,
@@ -56,7 +55,6 @@ export type InkProps = {
   // Paper that stays dark in a light window.
   dark?: boolean;
   onReady: () => void;
-  onEdges?: (edges: readonly PlayEdge[]) => void;
   close: () => void;
   // Whether marks are waiting for the drawing's first file, or images to be
   // stored. They are only here until then.
@@ -275,31 +273,6 @@ export function CanvasInk(props: Props) {
     [snapshots, inkCards, folder],
   );
   const marks = useMemo(() => inkScene(snapshots, inkCards, folder), [snapshots, inkCards, folder]);
-  // Moving a widget redraws its arrows without changing where they lead.
-  const { onEdges } = props;
-  const sent = useRef<readonly PlayEdge[]>([]);
-  useLayoutEffect(() => {
-    if (!onEdges || active) return;
-    const next = playEdges(marks, snapshots);
-    if (
-      sent.current.length === next.length &&
-      next.every(({ from, to, label }, i) => {
-        const last = sent.current[i]!;
-        return last.from === from && last.to === to && last.label === label;
-      })
-    )
-      return;
-    sent.current = next;
-    onEdges(next);
-  }, [onEdges, active, marks, snapshots]);
-  useLayoutEffect(
-    () => () => {
-      if (!sent.current.length) return;
-      sent.current = [];
-      onEdges?.(sent.current);
-    },
-    [onEdges],
-  );
   const images = useInkFiles(session, scene ?? NONE, engine.readArtifactAsset);
   const { readArtifactAsset, addImage, flushPendingLocalUpdates } = engine;
   const store = useMemo(

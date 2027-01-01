@@ -1,6 +1,6 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
-import { File, FolderOpen, Headphones, ImagePlus, Video } from "lucide-react";
+import { File, FolderOpen, Headphones, Video } from "lucide-react";
 import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { LargeFileSync } from "../../ipc/bridgeContract";
 import { largeFileNote } from "./largeFileSyncWords";
@@ -9,7 +9,6 @@ import { bridge } from "../bridge";
 import { documentVersionKey } from "../documentVersionKey";
 import { assetUrl } from "../editor/imageSrc";
 import { NoteName } from "../editor/FirstLine";
-import { PrivatePaper, type PaperSource } from "../editor/useSlipHost";
 import type { HeadingTarget, PageEditor, ScrollTarget } from "../MarkdownView";
 import { MediaFile } from "../MediaFile";
 import { ImageView } from "../ImageView";
@@ -230,17 +229,9 @@ function useRevealFile(ctx: FileContext, path: string) {
 export function FileWidget({
   inUse,
   showing,
-  onTryPicture,
-  paper,
   onNoteName,
   ...props
-}: Props & {
-  inUse: boolean;
-  showing: boolean;
-  onTryPicture?: () => void;
-  paper?: PaperSource;
-  onNoteName?: (name: string) => void;
-}) {
+}: Props & { inUse: boolean; showing: boolean; onNoteName?: (name: string) => void }) {
   const { ctx, path } = props;
   const reveal = useRevealFile(ctx, path);
   // The title someone gave the page comes before its first line.
@@ -264,16 +255,6 @@ export function FileWidget({
       {!isSharedWithMePath(path) && (
         <WidgetActions
           items={[
-            ...(onTryPicture
-              ? [
-                  {
-                    id: "try-picture",
-                    label: "Try another picture",
-                    icon: <ImagePlus size={15} />,
-                    onSelect: onTryPicture,
-                  },
-                ]
-              : []),
             {
               id: "reveal",
               label: revealInFileManagerLabel(window.dohcDesktop?.platform),
@@ -286,11 +267,9 @@ export function FileWidget({
       {props.sync && <p className="cv-file-sync">{largeFileNote(props.sync)}</p>}
       {opened && office && <OfficeActions ctx={ctx} path={path} />}
       {opened ? (
-        <PrivatePaper.Provider value={paper ?? null}>
-          <NoteName.Provider value={hearName}>
-            <CanvasFile {...props} followed />
-          </NoteName.Provider>
-        </PrivatePaper.Provider>
+        <NoteName.Provider value={hearName}>
+          <CanvasFile {...props} followed />
+        </NoteName.Provider>
       ) : (
         <WaitingFile workspaceId={ctx.workspaceId} path={path} showing={showing} onOpen={onOpen} />
       )}

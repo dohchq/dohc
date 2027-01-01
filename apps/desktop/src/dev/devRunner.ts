@@ -1,5 +1,4 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { watch, type FSWatcher } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -32,22 +31,10 @@ export interface DevRecords {
   collection: string;
   savedAtMs: number;
 }
-interface DevCompanion {
-  appRoot: string;
-  operations: string[];
-}
 export type DevEvent =
   /** `--new` wrote the app into this folder. */
   | { event: "created"; folder: string }
-  | {
-      event: "ready";
-      url: string;
-      operations: string[];
-      records: DevRecords[];
-      ms: number;
-      appRoot?: string;
-      companion?: DevCompanion & { url: string };
-    }
+  | { event: "ready"; url: string; operations: string[]; records: DevRecords[]; ms: number }
   /** `restarted` when the tables or a migration changed, so the Collections started over. */
   | { event: "rebuilt"; ms: number; restarted?: { records: DevRecords[] } }
   /** A save that changed nothing the app is built from. */
@@ -55,17 +42,10 @@ export type DevEvent =
   | { event: "failed"; message: string; running: boolean }
   | { event: "call"; operation: string; ok: true; result: unknown }
   | { event: "call"; operation: string; ok: false; message: string }
-  | { event: "refused"; operation: string; message: string; appRoot?: string }
-  | { event: "crashed"; message: string; appRoot?: string }
+  | { event: "refused"; operation: string; message: string }
+  | { event: "crashed"; message: string }
   | { event: "warning"; message: string }
-  | {
-      event: "checked";
-      ok: boolean;
-      operations: string[];
-      records: DevRecords[];
-      ms: number;
-      companion?: DevCompanion;
-    };
+  | { event: "checked"; ok: boolean; operations: string[]; records: DevRecords[]; ms: number };
 
 export interface DevAppOptions {
   /** The app's folder, inside `root`, with links resolved. */
@@ -82,7 +62,7 @@ export interface DevAppOptions {
   /** The installed package's runtime files. Without them, the repository's own. */
   runtime?: { child: string; persistentChild: string };
   /** Hears the app's Collections after each build that works, for the app's editor. */
-  built?(folder: string, collections: readonly AppCollection[]): Promise<void>;
+  built?(collections: readonly AppCollection[]): Promise<void>;
   report(event: DevEvent): void;
   signal: AbortSignal;
 }
@@ -141,8 +121,6 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
   const workspaceId = randomUUID();
   const workspaceRoot = await realpath(await mkdtemp(join(tmpdir(), `dohc-dev-${process.pid}-`)));
   const records: DevRecords[] = [];
-  // Only paired runs have two possible sources for a page event.
-  const pairedRoots = new Map<string, string>();
   const closing: (() => Promise<unknown>)[] = [
     () => rm(workspaceRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
   ];
@@ -238,7 +216,6 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
             if (!signal?.aborted)
               report({
                 event: "refused",
-                appRoot: pairedRoots.get(publicationId),
                 operation: String((input as { operation?: unknown } | null)?.operation ?? action),
                 message: operationMessage(error),
               });
@@ -254,7 +231,6 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
       approvedArtifacts: host.approvedArtifacts,
       staged,
       launcher,
-      pairedRoots,
       records,
       close,
     };
@@ -268,7 +244,6 @@ interface DevBuild {
   publicationId: string;
   authorityRevision: number;
   sourceRevision: string;
-  collections: StagedAppSummary["collections"];
   /** The Collections were as the last build left them. */
   unchanged: boolean;
   operations: Map<
@@ -315,37 +290,23 @@ function limits(summary: StagedAppSummary, allowNetwork: boolean) {
   ];
 }
 
-function createDevApp(options: DevAppOptions, folder = options.folder) {
+function createDevApp(options: DevAppOptions) {
   const { report, signal, allowNetwork } = options;
-  const appRoot = relative(options.root, folder).replaceAll("\\", "/");
+  const appRoot = relative(options.root, options.folder).replaceAll("\\", "/");
   const warned = new Set<string>();
 
   async function build(
     store: DevStore,
     sources: DevSources,
     migrations: Record<string, string>,
-    alongside?: DevBuild,
   ): Promise<DevBuild> {
-    const summary = await store.staged
-      .stage({
-        appRoot,
-        migrations,
-        deferredWrites: [],
-        adapter: sources.adapter,
-        signal,
-      })
-      .catch((error: unknown) => {
-        if (!alongside || !(error instanceof DatasetSchemaChangedError)) throw error;
-        if (alongside.collections.some((c) => c.datasetId === error.datasetId))
-          throw new Error(
-            `Both apps must use the same files and revision of "${error.collection}".`,
-            { cause: error },
-          );
-        throw new Error(
-          `The tables of "${error.collection}" changed. Run ${appRoot} first with --migration ${error.datasetPath}=<file.sql>, or use --empty to start without records.`,
-          { cause: error },
-        );
-      });
+    const summary = await store.staged.stage({
+      appRoot,
+      migrations,
+      deferredWrites: [],
+      adapter: sources.adapter,
+      signal,
+    });
     // Files read on both sides of a save fit no version of the app.
     if (await sources.stale())
       throw new Error("A file changed while dohc-dev was reading the app. Run it again.");
@@ -353,21 +314,6 @@ function createDevApp(options: DevAppOptions, folder = options.folder) {
       if (warned.has(message)) continue;
       warned.add(message);
       report({ event: "warning", message });
-    }
-    if (alongside) {
-      // The second approval must never replace the first app's Collection rules.
-      let shared = false;
-      for (const next of summary.collections) {
-        const first = alongside.collections.find((item) => item.datasetId === next.datasetId);
-        if (!first) continue;
-        if (
-          next.datasetPath !== first.datasetPath ||
-          next.targetRevisionSha256 !== first.targetRevisionSha256
-        )
-          throw new Error(`Both apps must use the same files and revision of "${first.name}".`);
-        shared = true;
-      }
-      if (!shared) throw new Error("--with needs two apps that use a common Data Collection.");
     }
     const { publicationId, authorityRevision } = await store.staged.approve({
       stageId: summary.stageId,
@@ -378,7 +324,6 @@ function createDevApp(options: DevAppOptions, folder = options.folder) {
     });
     const collections = summary.capabilities.filter((capability) => capability.kind === "dataset");
     await options.built?.(
-      folder,
       collections.map((capability) => {
         const { revision, ...rules } = store.approvedArtifacts(capability.datasetId);
         return { capability, definition: revision.definition, ...rules };
@@ -396,7 +341,6 @@ function createDevApp(options: DevAppOptions, folder = options.folder) {
     return {
       publicationId,
       authorityRevision,
-      collections: summary.collections,
       sourceRevision: summary.sourceRevision,
       unchanged: summary.collections.every((collection) => collection.action === "unchanged"),
       operations,
@@ -440,7 +384,6 @@ function createDevApp(options: DevAppOptions, folder = options.folder) {
   }
 
   return {
-    appRoot,
     openStore: () => openStore(options, signal),
     sources: () => createDevSources({ root: options.root, appRoot }),
     build,
@@ -450,108 +393,40 @@ function createDevApp(options: DevAppOptions, folder = options.folder) {
 
 const secret = () => randomBytes(32).toString("base64url");
 
-function launch(
-  options: DevAppOptions & { port?: number },
-  store: DevStore,
-  built: DevBuild,
-  link: { port: number; secret: string },
-  rebuilding = false,
-) {
-  const appRoot = store.pairedRoots.get(built.publicationId);
-  const open = (port: number) =>
-    store.launcher.launchSession(built.publicationId, options.signal, {
-      dev: {
-        port,
-        secret: link.secret,
-        fixedBuild: appRoot !== undefined,
-        onCrash: (message) => options.report({ event: "crashed", message, appRoot }),
-      },
-    });
-  return open(link.port).catch((error: NodeJS.ErrnoException) => {
-    if (link.port === 0 || (error.code !== "EADDRINUSE" && error.code !== "EACCES")) throw error;
-    if (!rebuilding && options.port === undefined) return open(0);
-    throw new (rebuilding ? Error : DevStoppedError)(
-      `Port ${link.port} is in use. Stop what uses it, or choose another with --port.`,
-      { cause: error },
-    );
-  });
-}
-
-async function checkPage(url: string, signal: AbortSignal) {
-  const { origin, hash } = new URL(url);
-  const page = await fetch(`${origin}/bootstrap`, { signal });
-  const document = await fetch(`${origin}/resume`, {
-    method: "POST",
-    headers: { origin, "x-dohc-app-proof": hash.slice(1) },
-    signal,
-  });
-  if (!page.ok || !document.ok || !((await document.json()) as { html?: string }).html)
-    throw new Error(
-      `The app built, but its page did not load (${page.status}, ${document.status}).`,
-    );
-}
-
-/** Check one or both pages, or keep a pair together until stopped. A restart replaces both. */
-export async function runFixedBuild(
-  options: DevAppOptions & { check: boolean; companion?: string; port?: number },
-): Promise<boolean> {
-  const { report, signal, check } = options;
+/** Builds the app once, loads its page over HTTP, and runs the calls. Whether all of it worked. */
+export async function checkApp(options: DevAppOptions): Promise<boolean> {
+  const { report, signal } = options;
   const started = performance.now();
   const app = createDevApp(options);
   const store = await app.openStore();
   let ok = false,
-    operations: string[] = [],
-    companion: DevCompanion | undefined;
+    operations: string[] = [];
   try {
-    const sources = app.sources();
-    const built = await app.build(store, sources, { ...options.migrations });
+    const built = await app.build(store, app.sources(), { ...options.migrations });
     operations = [...built.operations.keys()];
-    let second: DevBuild | undefined;
-    if (options.companion) {
-      const other = createDevApp(options, options.companion);
-      // Stage in order. Shared records (and any migration) are already in the store.
-      second = await other.build(store, other.sources(), {}, built);
-      if (await sources.stale()) throw new Error("The first app changed. Run both apps again.");
-      companion = { appRoot: other.appRoot, operations: [...second.operations.keys()] };
-      store.pairedRoots.set(built.publicationId, app.appRoot);
-      store.pairedRoots.set(second.publicationId, other.appRoot);
-    }
-    const first = await launch(options, store, built, {
-      port: check ? 0 : (options.port ?? DEV_DEFAULT_PORT),
-      secret: secret(),
+    const session = await store.launcher.launchSession(built.publicationId, signal, {
+      dev: { port: 0, secret: secret(), onCrash() {} },
     });
-    const other = second && (await launch(options, store, second, { port: 0, secret: secret() }));
-    if (check) {
-      await checkPage(first.url, signal);
-      if (other) await checkPage(other.url, signal);
-    }
+    const { origin, hash } = new URL(session.url);
+    const page = await fetch(`${origin}/bootstrap`, { signal });
+    const document = await fetch(`${origin}/resume`, {
+      method: "POST",
+      headers: { origin, "x-dohc-app-proof": hash.slice(1) },
+      signal,
+    });
+    if (!page.ok || !document.ok || !((await document.json()) as { html?: string }).html)
+      throw new Error(
+        `The app built, but its page did not load (${page.status}, ${document.status}).`,
+      );
     ok = await app.runCalls(store, built);
-    if (!check && companion && other) {
-      signal.throwIfAborted();
-      report({
-        event: "ready",
-        appRoot: app.appRoot,
-        url: first.url,
-        operations,
-        records: store.records,
-        companion: { ...companion, url: other.url },
-        ms: Math.round(performance.now() - started),
-      });
-      const ended = AbortSignal.any([signal, first.ended, other.ended]);
-      if (!ended.aborted) await once(ended, "abort");
-      await Promise.all([first.stop(), other.stop()]);
-      if (!signal.aborted) throw new Error("One app closed. Run both apps again.");
-      return true;
-    }
   } catch (error) {
     signal.throwIfAborted();
-    ok = false;
     report({ event: "failed", message: messageOf(error), running: false });
   } finally {
     await store.close();
   }
   const ms = Math.round(performance.now() - started);
-  if (check) report({ event: "checked", ok, operations, records: store.records, ms, companion });
+  report({ event: "checked", ok, operations, records: store.records, ms });
   return ok;
 }
 
@@ -569,7 +444,22 @@ export async function watchApp(options: DevAppOptions & { port?: number }): Prom
 
   async function open(on: DevStore, built: DevBuild) {
     await session?.stop();
-    session = await launch(options, on, built, link, !!last);
+    const launch = (port: number) =>
+      on.launcher.launchSession(built.publicationId, signal, {
+        dev: {
+          port,
+          secret: link.secret,
+          onCrash: (message) => report({ event: "crashed", message }),
+        },
+      });
+    session = await launch(link.port).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EADDRINUSE" && error.code !== "EACCES") throw error;
+      if (!last && options.port === undefined) return launch(0);
+      throw new (last ? Error : DevStoppedError)(
+        `Port ${link.port} is in use. Stop what uses it, or choose another with --port.`,
+        { cause: error },
+      );
+    });
     link.port = Number(new URL(session.url).port);
   }
 

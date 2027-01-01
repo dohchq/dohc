@@ -399,7 +399,6 @@ import { canvasFileMoveOperations } from "./ipc/canvasFileMoveOperations";
 import { createCanvasFileMoves } from "./workspaces/canvasFileMoves";
 import { createShareChangeGate } from "./workspaces/shareChangeGate";
 import { createEditorDraftAsks } from "./window/editorDraftAsks";
-import { beginFileDrag } from "./window/nativeFileDrag";
 import { atOneVersion, createWorkspaceFilesIpc } from "./ipc/workspaceFilesIpc";
 import {
   removeEarlierMarkedCopies,
@@ -1050,13 +1049,7 @@ import {
   type ChatDispatchPresenceInput,
   type ChatDispatchWorkspace,
 } from "./agents/chatDispatchService";
-import {
-  createCanvasBuildCheck,
-  ownRoomMessage,
-  roomChannel,
-  roomOf as canvasRoomOf,
-  type RoomWorkspace,
-} from "./workspaces/room";
+import { createCanvasBuildCheck, ownRoomMessage, type RoomWorkspace } from "./workspaces/room";
 import { createOwedRunNotices } from "./agents/owedRunNotices";
 import { agentMemoryId, createAgentMemory } from "./agents/agentMemory";
 import { createRecentAgentWork } from "./agents/recentAgentWork";
@@ -11674,27 +11667,9 @@ function registerIpcHandlers(): AgentDoors {
     dialog,
     shell,
     markedCopies,
-    beginFileDrag,
-    resolveReference: (workspace, reference) =>
-      withEngineAdapter(workspace, (adapter) =>
-        adapter.resolveWorkReference({ workspaceId: workspace.workspaceId, reference }),
-      ),
     withRendererWorkspaceOperation,
     exactRendererWorkspaceReferences,
     workspaceFileListings,
-    roomHome,
-    exportRoom: async (workspace, channelId) => {
-      const { workspaceId } = workspace;
-      const store = linkedChatStoreFor(workspace);
-      const channel = (await store.listChannels({ workspaceId })).find((c) => c.id === channelId);
-      const place = roomChannel({ channel, thread: { lane: "chat" } });
-      if (!place || !channel) return null;
-      const wireId =
-        channel.wireId === undefined
-          ? await store.getChannelWireId({ workspaceId, channelId })
-          : channel.wireId;
-      return canvasRoomOf(place, wireId);
-    },
     waitingList: async ({ workspace, signal }, visible) => {
       await warmCredentialCache();
       const remote = collectionsServer(workspace);

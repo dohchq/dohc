@@ -398,15 +398,13 @@ export function createWorkspaceFileMutationOwner<
       return await runAdmittedMutation(
         event,
         request,
-        async ({ input, workspace, receivedShare, capture }) => {
+        async ({ input, workspace, receivedShare }) => {
           if (receivedShare) throw new Error(SHARE_VIEW_EMPTY_FOLDER_REFUSAL);
           assertWritableWorkspace(workspace);
           return withStaleSensitiveWorkspaceOperation(workspace.rootPath, async () => {
-            const create = () =>
-              createFolder(workspace.rootPath, input.relativePath, {
-                exclusive: input.exclusive,
-              });
-            const path = await inCreateVersion(capture, input.expectedVersionId, create);
+            const path = await createFolder(workspace.rootPath, input.relativePath, {
+              exclusive: input.exclusive,
+            });
             dependencies.onPathSetChanged?.(workspace.workspaceId);
             return CreateWorkspaceFileResult.parse({ path });
           });
@@ -582,8 +580,6 @@ export function createWorkspaceFileMutationOwner<
         }) => {
           if (receivedShare && input.emptyFolderOnly)
             throw new Error(SHARE_VIEW_EMPTY_FOLDER_REFUSAL);
-          if (receivedShare && input.expectedVersionId !== undefined)
-            throw new Error("A received share cannot delete a file in a workspace version.");
           if (!receivedShare) {
             assertWritableWorkspace(workspace);
             const deleted = DeleteWorkspacePathResult.parse(
@@ -594,7 +590,6 @@ export function createWorkspaceFileMutationOwner<
                 {
                   capture,
                   emptyFolderOnly: input.emptyFolderOnly,
-                  expectedVersionId: input.expectedVersionId,
                   confirmNotVersioned: input.confirmNotVersioned,
                   requestId: randomUUID(),
                   trashItem: dependencies.trashItem,
@@ -874,8 +869,8 @@ async function saveTextAs(
   }
 }
 
-// Directory creation is already a mutation, including parents made while
-// preparing a file. Only hold the capture chain for the disk operation here.
+// Preparing a file already makes its parent folders, so that waits for the
+// version too. Only hold the capture chain for the disk operation here.
 async function inCreateVersion<T>(
   capture: MutationCapture | null,
   expectedVersionId: string | undefined,

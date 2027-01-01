@@ -80,7 +80,7 @@ export const exampleArchives: ReadonlyMap<string, readonly string[]> = new Map(
 );
 
 const groups = [
-  ["Get started", "/docs", "/docs/canvas", "/docs/canvas-story", "/docs/troubleshooting"],
+  ["Get started", "/docs", "/docs/canvas", "/docs/troubleshooting"],
   [
     "Build apps",
     "/docs/build-with-agents",
@@ -163,14 +163,6 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "Your first canvas",
     "Set up your first canvas | dohc docs",
     "Arrange notes and apps, use one list on two canvases, draw, chat and undo changes.",
-  ],
-  [
-    "/docs/canvas-story",
-    "docs/how-to/canvas-story.md",
-    "docs",
-    "Canvas stories",
-    "Tell a story with files on your canvas | dohc docs",
-    "In the desktop development build, follow a path through linked notes, keep it for the return trip or send a playable copy to a friend.",
   ],
   [
     "/docs/troubleshooting",

@@ -57,13 +57,10 @@ test("the packaged bridge validates IPC and maps a refusal back to the original 
       URLSearchParams,
       process: { platform: process.platform, argv: [], env: {} },
       window: { location: { search: "" } },
-      document: new EventTarget(),
     },
     { filename: preload.fileName },
   );
   const api = exposed.dohcDesktop;
-  await assert.rejects(api.dragCanvasFile({}), /Drag the copy handle/);
-  assert.equal(calls.length, 0);
   const request = { action: "listLocal", workspaceId: "home", appRoot: "apps/daily" };
   await assert.rejects(api.publishOwnerApp(null), (error) => {
     assert.equal(error.name, "ZodError");

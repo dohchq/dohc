@@ -181,7 +181,6 @@ export interface LocalAppLaunchHost {
 export interface LocalAppDevLink {
   port: number;
   secret: string;
-  fixedBuild?: boolean;
   onCrash(message: string): void;
 }
 export interface AppNotice {
@@ -202,7 +201,6 @@ const DEV_OPEN_LINK = "Open the link dohc-dev printed in your terminal.";
 const DEV_NOT_ANSWERING =
   "dohc-dev is not answering. Check your terminal. If you started it again, open the new link.";
 const DEV_APP_STOPPED = "This app stopped working. It reloads when you save a fix.";
-const DEV_PAIR_STOPPED = "This app stopped working. Restart dohc-dev and open the new links.";
 const DEV_POLL_MS = 500,
   // A new build takes the port over from the last one in well under this.
   DEV_MISSES = 10;
@@ -636,7 +634,7 @@ export async function createLocalAppLaunchHost(options: {
           : launchOptions?.observeBroker
             ? "undefined"
             : dev
-              ? `(()=>{if(stopped)return;host.crashed({message},{activated:false,signal:AbortSignal.timeout(5000)}).catch(()=>{});stop(${JSON.stringify(dev.fixedBuild ? DEV_PAIR_STOPPED : DEV_APP_STOPPED)},message);})()`
+              ? `(()=>{if(stopped)return;host.crashed({message},{activated:false,signal:AbortSignal.timeout(5000)}).catch(()=>{});stop(${JSON.stringify(DEV_APP_STOPPED)},message);})()`
               : `(()=>{if(stopped)return;stop();const status=document.getElementById('status'),detail=document.createElement('p');status.textContent=${JSON.stringify(APP_STOPPED_WORKING)};detail.id='detail';detail.textContent=message.slice(0,500);status.after(detail);})()`;
         // A dohc-dev page keeps asking which build is running, also after the app stopped, and loads the next one.
         const stopSource = dev

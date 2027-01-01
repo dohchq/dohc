@@ -15,7 +15,6 @@ import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { ShellErrorReporter, ShellNoticeClear } from "../shell/useShellError";
 import { CanvasAdd } from "./CanvasAdd";
 import { CanvasLive, openStandaloneApp } from "./CanvasLive";
-import { WidgetFrame } from "./WidgetSettings";
 import type { CanvasContext, Placement } from "./types";
 import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
@@ -365,77 +364,6 @@ it("names a placed app by its title, and by its folder only when it has none", a
   };
   expect(await names({ root: "orders", title: "Order form" })).toEqual(["Order form"]);
   expect(await names(null)).toEqual(["orders"]);
-});
-
-it("retires stale match counts and the picker when the app leaves a private Main canvas", async () => {
-  const checking = deferred<string[]>();
-  const find = vi
-    .spyOn(await import("./UseWithList"), "findMatches")
-    .mockResolvedValueOnce(["Stall"])
-    .mockRejectedValueOnce(new Error("The original list changed."))
-    .mockImplementation(() => checking.promise);
-  onTestFinished(() => {
-    find.mockRestore();
-  });
-  let rules!: (event: { workspaceId: string }) => void;
-  const placement = appPlacement("orders");
-  const ctx = { workspaceId: "home", report: vi.fn(), open: vi.fn() } as unknown as CanvasContext;
-  const dataset = vi.fn(() => new Promise(() => {}));
-  vi.stubGlobal("dohcDesktop", {
-    appView: async (input: { action: string; viewId?: string }) =>
-      input.action === "open"
-        ? { ...openedOrders(input.viewId), liveReload: false, visitors: false }
-        : { kind: "closed", viewId: input.viewId },
-    onAppViewEvent: () => () => {},
-    onLocalAppsChanged: () => () => {},
-    onWorkspaceActivity: () => () => {},
-    onCollectionRulesChanged: (listen: typeof rules) => {
-      rules = listen;
-      return () => {};
-    },
-    getSitePackage: async () => ({
-      root: "orders",
-      title: "Orders",
-      authority: { kind: "workspace" },
-      declaredCollections: { datasetPaths: ["orders/dataset.json"], collectionPaths: [] },
-    }),
-    publishOwnerApp: async () => ({ kind: "localChecked", review: "approved", approval: null }),
-    dataset,
-  });
-  const show = (directOpen: boolean) => (
-    <WorkspaceSessionProvider workspaceId="home">
-      <div className="cv-card">
-        <WidgetFrame title={<div className="cv-grip">Orders</div>} actions={[]}>
-          <CanvasLive
-            expanded={false}
-            ctx={{ ...ctx, directOpen }}
-            placement={placement}
-            focused
-            visible
-          />
-        </WidgetFrame>
-      </div>
-    </WorkspaceSessionProvider>
-  );
-  const view = render(show(true));
-  const hint = { name: "1 matching list" };
-  await screen.findByRole("button", hint);
-  act(() => rules({ workspaceId: "home" }));
-  await vi.waitFor(() => expect(find).toHaveBeenCalledTimes(2));
-  await vi.waitFor(() => expect(screen.queryByRole("button", hint)).toBeNull());
-  act(() => rules({ workspaceId: "home" }));
-  await vi.waitFor(() => expect(find).toHaveBeenCalledTimes(3));
-  expect(screen.queryByRole("button", hint)).toBeNull();
-  await act(async () => checking.resolve(["Stall", "Market"]));
-  await screen.findByRole("button", { name: "2 matching lists" });
-  fireEvent.click(await screen.findByRole("button", { name: "Widget settings" }));
-  fireEvent.click(await screen.findByText("Use with another list…"));
-  await screen.findByText("Checking lists…");
-  expect(dataset).toHaveBeenCalled();
-  view.rerender(show(false));
-  expect(screen.queryByRole("dialog", { name: "Use with another list" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Widget settings" })).toBeNull();
-  expect(ctx.open).not.toHaveBeenCalled();
 });
 
 it("retries access and build failures without approving anything", async () => {

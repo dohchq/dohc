@@ -1,6 +1,6 @@
 import { CreationPartialError } from "@dohc/cli/creation";
 import { nameSlug, isPortableNamePath } from "@dohc/workspace-contracts/names";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useCollectionTask } from "./useCollectionRequest";
 import {
   DATASET_MAX_FIELDS,
@@ -10,9 +10,8 @@ import {
 } from "@dohc/security-contract/dataset";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { APP_BACKEND_OPERATION_FILES } from "@dohc/security-contract/app-backend";
-import { FileCode2, LockKeyhole, Store } from "lucide-react";
+import { FileCode2, LockKeyhole } from "lucide-react";
 import { DatasetFormPreview } from "./collections/CreationPreview";
-import { formFields } from "./collections/formFields";
 import { FieldTypeIcon } from "@dohc/collection-views/values";
 import { dialogPanel, Overlay } from "./Overlay";
 import { PrimaryButton, SecondaryButton } from "./ui/controls";
@@ -52,6 +51,27 @@ export interface CreateDatasetFormDialogProps {
   onError(fallback: string, error: unknown, retry: (() => void) | null): void;
 }
 
+type Table = DatasetDescription["tables"][number];
+type Create = DatasetDescription["operations"][number];
+
+function formFields(table: Table | undefined, create: Create | undefined) {
+  const allowed = table
+    ? datasetColumnFields(table).filter(
+        (field) => field.type !== "vector" && create?.fieldIds.includes(field.fieldId),
+      )
+    : [];
+  // dohc makes a text record ID when a response leaves it out.
+  const made = (field: (typeof allowed)[number]) =>
+    field.type === "text" && field.fieldId === table?.primaryKeyFieldId;
+  const required = allowed.filter(
+    (field) => field.required && !Object.hasOwn(field, "default") && !made(field),
+  );
+  const starting = allowed
+    .filter((field) => required.includes(field) || (field.type !== "relation" && !made(field)))
+    .map((field) => field.fieldId);
+  return { allowed, required, starting };
+}
+
 export function CreateDatasetFormDialog(props: CreateDatasetFormDialogProps) {
   return (
     <ScopedCreateForm
@@ -69,17 +89,8 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
   );
   const [operationId, setOperationId] = useState(operations[0]?.operationId ?? "");
   const create = operations.find((operation) => operation.operationId === operationId);
-  const [selection, setSelection] = useState<string[] | null>(null);
-  const {
-    allowed,
-    required,
-    unavailable,
-    fieldIds: selected,
-    preview,
-  } = formFields(table, create, selection);
-  const hasRelated = preview.some((field) => field.type === "relation");
-  const [guestOnly, setGuestOnly] = useState(false);
-  const maker = useId();
+  const { allowed, required, starting } = formFields(table, create);
+  const [selected, setSelected] = useState(starting);
   const edits = useRef(0);
   const [relationChoices, setRelationChoices] = useState<
     NonNullable<CreateDatasetFormInput["relationChoices"]>
@@ -221,7 +232,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
     );
   }
   function submit(): void {
-    if (!create || locked.current || guestOnly) return;
+    if (!create || locked.current) return;
     const root = appRoot.trim(),
       formTitle = title.trim();
     if (!isShareablePath(root) || !isPortableNamePath(root, 900)) {
@@ -238,6 +249,10 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
     }
     if (!selected.length || selected.length > DATASET_MAX_FIELDS) {
       setInvalid(`Show 1 to ${DATASET_MAX_FIELDS} fields on the form.`);
+      return;
+    }
+    if (required.some((field) => !selected.includes(field.fieldId))) {
+      setInvalid("Show every required field on the form.");
       return;
     }
     const fields = allowed.filter((field) => selected.includes(field.fieldId));
@@ -276,7 +291,7 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
       createOperationId: create.operationId,
       appRoot: root,
       title: formTitle,
-      fieldIds: selected,
+      fieldIds: [...selected],
       ...(choices.length ? { relationChoices: choices } : {}),
     });
   }
@@ -295,61 +310,31 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
       </Overlay>
     );
   return (
-    <Overlay
-      onClose={pending ? undefined : guestOnly ? () => setGuestOnly(false) : close}
-      panelProps={
-        guestOnly
-          ? {
-              ...dialogPanel("Local guest preview"),
-              className:
-                "fixed inset-0 bg-panel-2 pt-[env(titlebar-area-height,40px)] pb-[var(--dohc-toast-room,0px)]",
-            }
-          : dialogPanel("Create form")
-      }
-    >
-      <div
+    <Overlay onClose={pending ? undefined : close} panelProps={dialogPanel("Create form")}>
+      <form
+        onChangeCapture={() => {
+          edits.current++;
+        }}
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
         data-testid="create-dataset-form-dialog"
-        className={
-          guestOnly
-            ? "h-full"
-            : "dohc-elevated flex h-[min(720px,85vh)] max-h-[max(240px,calc(100dvh_-_7rem_-_var(--dohc-toast-room,0px)))] w-[980px] max-w-[92vw] flex-col overflow-hidden rounded-xl border border-line bg-panel"
-        }
+        className="dohc-elevated dohc-pop-in flex max-h-[85vh] w-[960px] max-w-[92vw] flex-col overflow-hidden rounded-xl border border-line bg-panel"
       >
-        <div
-          className={
-            guestOnly
-              ? "h-full"
-              : "min-h-0 flex-1 overflow-y-auto min-[800px]:grid min-[800px]:grid-cols-[minmax(0,0.85fr)_minmax(0,1fr)] min-[800px]:overflow-hidden"
-          }
-        >
-          <form
-            id={maker}
-            hidden={guestOnly}
-            onChangeCapture={() => {
-              edits.current++;
-            }}
-            onSubmit={(event) => {
-              event.preventDefault();
-              submit();
-            }}
-            className={
-              guestOnly ? "hidden" : "flex min-w-0 flex-col gap-4 p-5 min-[800px]:overflow-y-auto"
-            }
-          >
-            <header>
-              <h2 className="m-0 flex items-center gap-2 text-base font-semibold text-ink">
-                <Store size={18} aria-hidden />
-                Create form
-              </h2>
-              <p className="m-0 mt-1 wrap-anywhere text-[13px] text-muted">
-                Choose what guests can submit to{" "}
-                <strong className="font-medium text-ink">
-                  {dataset.name}
-                  {dataset.name !== table.name ? ` · ${table.name}` : ""}
-                </strong>
-                .
-              </p>
-            </header>
+        <div className="shrink-0 border-b border-line px-5 py-4">
+          <h2 className="m-0 text-base font-semibold text-ink">Create form</h2>
+          <p className="m-0 mt-1 break-words text-[13px] text-muted">
+            Answers go straight into{" "}
+            <strong className="font-medium text-ink">
+              {dataset.name}
+              {dataset.name !== table.name ? ` · ${table.name}` : ""}
+            </strong>
+            .
+          </p>
+        </div>
+        <div className="min-h-0 overflow-y-auto min-[900px]:grid min-[900px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] min-[900px]:overflow-hidden">
+          <div className="flex min-w-0 flex-col gap-4 p-5 min-[900px]:overflow-y-auto">
             <label className="text-[12px] text-muted">
               Form title
               <input
@@ -372,9 +357,11 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                   disabled={pending}
                   className={`${selectClass} mt-1`}
                   onChange={(event) => {
-                    setOperationId(event.target.value);
-                    setSelection(null);
-                    setRelationChoices([]);
+                    const next = operations.find(
+                      (operation) => operation.operationId === event.target.value,
+                    )!;
+                    setOperationId(next.operationId);
+                    setSelected(formFields(table, next).starting);
                     setInvalid(null);
                   }}
                 >
@@ -387,46 +374,37 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
               </label>
             ) : null}
             <fieldset disabled={pending} className="m-0 flex flex-col border-0 p-0">
-              <legend className="mb-2 w-full text-[12px] font-medium text-ink">
-                List fields
-                <span className="float-right tabular-nums text-muted" aria-live="polite">
-                  {selected.length} of {allowed.length + unavailable.length} on form
-                </span>
-              </legend>
+              <legend className="text-[12px] font-medium text-ink">Fields shown on form</legend>
+              <p className="m-0 mb-2 text-[12px] text-muted">
+                This form can submit only these fields.
+              </p>
               {allowed.map((field) => (
-                <div key={field.fieldId} className="mb-1">
-                  <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-line px-3 py-2.5 text-[13px] text-ink transition-colors hover:bg-hover has-checked:bg-bg has-disabled:cursor-default">
+                <div key={field.fieldId} className="border-b border-line py-2.5">
+                  <label className="flex items-center gap-2 text-[13px] text-ink">
                     <input
                       aria-label={field.name}
                       type="checkbox"
                       checked={selected.includes(field.fieldId)}
                       disabled={required.includes(field)}
-                      className="accent-accent"
-                      onChange={(event) => {
-                        setInvalid(null);
-                        if (field.type === "relation" && !event.target.checked)
-                          setRelationChoices((current) =>
-                            current.filter((choice) => choice.fieldId !== field.fieldId),
-                          );
-                        setSelection(
+                      onChange={(event) =>
+                        setSelected((current) =>
                           event.target.checked
-                            ? [...selected, field.fieldId]
-                            : selected.filter((id) => id !== field.fieldId),
-                        );
-                      }}
+                            ? [...current, field.fieldId]
+                            : current.filter((id) => id !== field.fieldId),
+                        )
+                      }
                     />
                     <FieldTypeIcon type={field.type} />
                     <span className="min-w-0 flex-1 break-words">{field.name}</span>
-                    {selected.includes(field.fieldId) ? (
-                      <span className="text-[12px] font-medium text-success">
-                        {required.includes(field) ? "Required" : "On form"}
+                    {required.includes(field) ? (
+                      <span
+                        title="Required"
+                        className="flex items-center gap-1 text-[12px] text-muted"
+                      >
+                        <LockKeyhole size={12} strokeWidth={1.9} aria-hidden="true" />
+                        Required
                       </span>
-                    ) : (
-                      <span className="flex items-center gap-1 text-[12px] text-muted">
-                        <LockKeyhole size={12} aria-hidden />
-                        Off form
-                      </span>
-                    )}
+                    ) : null}
                   </label>
                   {field.type === "relation" && selected.includes(field.fieldId) ? (
                     <div className="ml-6 mt-2 flex flex-col gap-1">
@@ -537,22 +515,10 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                   ) : null}
                 </div>
               ))}
-              {unavailable.length > 0 && (
-                <p className="mt-2 flex items-start gap-2 text-[12px] text-muted">
-                  <LockKeyhole size={14} className="mt-0.5 shrink-0" aria-hidden />
-                  <span className="wrap-anywhere">
-                    This form can’t ask for {unavailable.map((field) => field.name).join(", ")}.
-                  </span>
-                </p>
-              )}
             </fieldset>
-            <p className="m-0 flex items-start gap-2 text-[12px] text-muted">
-              <LockKeyhole size={14} className="mt-0.5 shrink-0" aria-hidden />
-              {hasRelated
-                ? "Related choices use a separate read action. Your Room stays out of the form."
-                : "Only checked fields can be submitted. Existing records and Room stay out of the form."}
-            </p>
-            {hasRelated && props.onLoadSource ? (
+            {selected.some((id) =>
+              allowed.some((field) => field.fieldId === id && field.type === "relation"),
+            ) && props.onLoadSource ? (
               <div className="flex flex-col gap-2">
                 <SecondaryButton
                   disabled={pending || loadingSource}
@@ -600,25 +566,17 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
                 </label>
               </div>
             </details>
-          </form>
+          </div>
           <DatasetFormPreview
-            key={operationId}
             title={title}
-            fields={preview}
-            guestOnly={guestOnly}
-            onToggleGuest={() => {
-              edits.current++;
-              setGuestOnly(!guestOnly);
-            }}
-            pending={pending}
+            fields={selected.flatMap((id) =>
+              allowed
+                .filter((field) => field.fieldId === id)
+                .map((field) => ({ ...field, required: required.includes(field) })),
+            )}
           />
         </div>
-        <div
-          hidden={guestOnly}
-          className={
-            guestOnly ? "hidden" : "flex shrink-0 flex-col gap-3 border-t border-line px-5 py-4"
-          }
-        >
+        <div className="flex shrink-0 flex-col gap-3 border-t border-line px-5 py-4">
           {invalid ? (
             <p role="alert" className="m-0 text-[12px] text-danger">
               {invalid}
@@ -626,17 +584,17 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
           ) : null}
           <div className="flex flex-wrap items-center justify-end gap-2">
             <p className="m-0 mr-auto text-[12px] text-muted">
-              Review access before the app runs. Creating a form doesn’t publish it.
+              Next, review the app before it runs. Sharing is a separate step.
             </p>
             <SecondaryButton disabled={pending} onClick={close}>
               Cancel
             </SecondaryButton>
-            <PrimaryButton type="submit" form={maker} disabled={pending || !selected.length}>
+            <PrimaryButton type="submit" disabled={pending}>
               {pending ? "Creating…" : "Create form"}
             </PrimaryButton>
           </div>
         </div>
-      </div>
+      </form>
     </Overlay>
   );
 }

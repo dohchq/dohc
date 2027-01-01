@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   cp,
@@ -388,10 +387,11 @@ it("refuses to let an app with a secret key in it reach the internet", async () 
   });
 }, 60_000);
 
-/** Makes the root a private copy that took this Collection from its workspace. */
-async function copyWithRecords(folder: string, seed: (db: DatabaseSync) => void) {
+/** Makes the root a private copy that took these expenses from its workspace. */
+async function copyWithExpenses(...merchants: string[]) {
   await mkdir(join(root, ".dohc"));
   await writeFile(join(root, ".dohc", "manifest.json"), "{}");
+  const folder = "personal-control-tower/expenses";
   const paths = ["dataset.json", "schema.sql", "operations.js"].map((name) => `${folder}/${name}`);
   const [descriptor, schemaSql, operationSource] = await Promise.all(
     paths.map((path) => readFile(join(root, path), "utf8")),
@@ -403,18 +403,12 @@ async function copyWithRecords(folder: string, seed: (db: DatabaseSync) => void)
   const file = join(root, "seed.sqlite");
   await writeFile(
     file,
-    await initializeAppDatabase({
-      schemaSql: schemaSql!,
-      tables: revision.definition.tables.map(({ sqlName }) => sqlName),
-      journaled: true,
-    }),
+    await initializeAppDatabase({ schemaSql: schemaSql!, tables: ["expenses"], journaled: true }),
   );
   const database = new DatabaseSync(file);
-  try {
-    seed(database);
-  } finally {
-    database.close();
-  }
+  const add = database.prepare("INSERT INTO expenses VALUES (?, '2026-01-02', ?, 'Food', 4, NULL)");
+  for (const merchant of merchants) add.run(merchant, merchant);
+  database.close();
   const bytes = await readFile(file);
   await rm(file);
   const copy = { workspaceId: "copy", rootPath: root };
@@ -435,12 +429,6 @@ async function copyWithRecords(folder: string, seed: (db: DatabaseSync) => void)
     0,
   );
   return records[0]!.file;
-}
-function copyWithExpenses(...merchants: string[]) {
-  return copyWithRecords("personal-control-tower/expenses", (db) => {
-    const add = db.prepare("INSERT INTO expenses VALUES (?, '2026-01-02', ?, 'Food', 4, NULL)");
-    for (const merchant of merchants) add.run(merchant, merchant);
-  });
 }
 const LIST = ["--call", "expenses.listExpenses"];
 const addPlace = async () => {
@@ -482,152 +470,6 @@ it("starts from a private copy's records without changing them", async () => {
   expect(JSON.parse(open.lines.at(-1)!).message).toMatch(
     /^This private copy holds the records of "Expenses".* Add --empty/u,
   );
-}, 90_000);
-
-it("explains why a second app cannot join and leaves no store", async () => {
-  const same = start("personal-control-tower", "--with", "personal-control-tower", "--check");
-  expect(await same.done).toBe(2);
-  expect(same.errors[0]).toContain("different app folder");
-  await cp(resolve(EXAMPLE, "../when-we-can"), join(root, "when-we-can"), { recursive: true });
-  const unrelated = start("personal-control-tower", "--with", "when-we-can/guest", "--check");
-  expect(await unrelated.done).toBe(1);
-  expect(unrelated.lines.join("\n")).toContain("common Data Collection");
-  expect(await readdir(temporary)).toEqual([]);
-}, 30_000);
-
-it("rejects two paths for the same Collection even on an empty run", async () => {
-  const project = join(root, "when-we-can");
-  await cp(resolve(EXAMPLE, "../when-we-can"), project, { recursive: true });
-  await cp(join(project, "list"), join(project, "guest-list"), { recursive: true });
-  const manifest = join(project, "guest/app.publish.json");
-  await writeFile(
-    manifest,
-    (await readFile(manifest, "utf8")).replace("when-we-can/list/", "when-we-can/guest-list/"),
-  );
-  await writeFile(join(project, "guest-list/schema.sql"), "\n-- different revision\n", {
-    flag: "a",
-  });
-  const check = start(
-    "when-we-can/host",
-    "--with",
-    "when-we-can/guest",
-    "--root",
-    ".",
-    "--check",
-    "--empty",
-  );
-  expect(await check.done).toBe(1);
-  expect(check.lines.join("\n")).toContain(
-    'Both apps must use the same files and revision of "Gatherings"',
-  );
-  expect(await readdir(temporary)).toEqual([]);
-}, 30_000);
-
-it("explains which app must run first to migrate a companion-only Collection", async () => {
-  await copyWithExpenses("Bakery");
-  await addPlace();
-  const first = join(root, "workouts");
-  await cp(app, first, { recursive: true });
-  const file = join(first, "app.publish.json");
-  const manifest = JSON.parse(await readFile(file, "utf8"));
-  delete manifest.datasets.expenses;
-  await writeFile(file, JSON.stringify(manifest));
-  const check = start("workouts", "--with", "personal-control-tower", "--check");
-  expect(await check.done).toBe(1);
-  expect(check.lines.join("\n")).toContain(
-    "Run personal-control-tower first with --migration personal-control-tower/expenses/dataset.json",
-  );
-  expect(await readdir(temporary)).toEqual([]);
-}, 30_000);
-
-it("runs two isolated apps on one disposable copy, then starts both over", async () => {
-  await cp(resolve(EXAMPLE, "../when-we-can"), join(root, "when-we-can"), { recursive: true });
-  const file = await copyWithRecords("when-we-can/list", (db) => {
-    db.exec("UPDATE plans SET _record_version = 9");
-  });
-  const before = await readFile(file);
-  const args = ["when-we-can/host", "--with", "when-we-can/guest", "--json"];
-  const dev = start(...args);
-  const ready = await dev.next("ready", "failed");
-  if (ready.event === "failed") throw new Error(ready.message);
-  expect(ready.records).toMatchObject([{ collection: "Gatherings" }]);
-  expect(ready.companion?.appRoot).toBe("when-we-can/guest");
-  expect(ready.companion?.operations.toSorted()).toEqual(["invitation", "offer", "withdraw"]);
-  expect(describeDevEvent(ready)).toContain(ready.companion!.url);
-  const host = new URL(ready.url);
-  const guest = new URL(ready.companion!.url);
-  expect(host.origin).not.toBe(guest.origin);
-  expect(host.hash).not.toBe(guest.hash);
-  const post = (link: URL, path: string, body?: object) =>
-    fetch(link.origin + path, {
-      method: "POST",
-      headers: {
-        origin: link.origin,
-        "x-dohc-app-proof": link.hash.slice(1),
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(body),
-    });
-  const call = (link: URL, operation: string, input = {}) =>
-    post(link, "/backend", {
-      id: "a",
-      op: "backend.invoke",
-      operation,
-      input,
-      idempotencyKey: randomUUID(),
-    });
-  const changedSince = async (link: URL, revision: number) => {
-    const events = await post(link, "/events", { since: { "": revision }, holdMs: 0 });
-    const { changed } = (await events.json()) as { changed: { revision: number }[] };
-    expect(changed).toHaveLength(1);
-    return changed[0]!.revision;
-  };
-  for (const link of [host, guest]) {
-    const response = await fetch(link.origin + "/bootstrap");
-    expect(response.headers.get("content-security-policy")).toContain("connect-src 'self'");
-    expect.soft((await response.text()).includes("Restart dohc-dev")).toBe(true);
-    expect(await (await post(link, "/resume")).json()).toMatchObject({ html: expect.any(String) });
-  }
-  expect((await call(guest, "desk")).ok).toBe(false);
-  const terms = { title: "Cinema", details: "Dusk", jobs: ["Screen", "Sound"] };
-  expect((await call(host, "openPlan", { version: 9, ...terms })).ok).toBe(true);
-  const opened = await changedSince(guest, 0);
-  expect(opened).toBeGreaterThan(0);
-  const read = await call(guest, "invitation", { ticket: null });
-  expect(await read.json()).toMatchObject({ result: { ...terms, edition: 1, covered: 0 } });
-  const offer = { id: 1, edition: 1, version: 0, ticket: null, nickname: "Jo", choices: [0] };
-  expect((await call(guest, "offer", offer)).ok).toBe(true);
-  expect(await changedSince(host, opened)).toBeGreaterThan(opened);
-  expect(await (await call(host, "desk")).json()).toMatchObject({
-    result: { version: 11, hands: [{ nickname: "Jo" }] },
-  });
-  const conflict = await call(host, "confirmPlan", { version: 10 });
-  expect(conflict.headers.get("x-dohc-app-refusal")).toBe("1");
-  expect(await conflict.json()).toMatchObject({ code: "stale" });
-  const failed = dev.lines
-    .map((line) => JSON.parse(line) as DevEvent)
-    .find((e) => e.event === "refused" && e.operation === "confirmPlan");
-  expect.soft(failed).toMatchObject({ appRoot: "when-we-can/host" });
-  if (failed) expect.soft(describeDevEvent(failed)).toContain("when-we-can/host");
-  expect((await post(guest, "/host", { op: "host.crashed", message: "No screen" })).ok).toBe(true);
-  const crash = await dev.next("crashed");
-  expect.soft(crash).toMatchObject({ appRoot: "when-we-can/guest", message: "No screen" });
-  expect.soft(describeDevEvent(crash)).toContain("when-we-can/guest");
-  dev.stop.abort();
-  expect(await dev.done).toBe(0);
-  for (const link of [host, guest]) await expect(post(link, "/resume")).rejects.toThrow();
-  expect(await readFile(file)).toEqual(before);
-  expect(await readdir(temporary)).toEqual([]);
-  const check = start(...args, "--check", "--call", "desk");
-  expect(await check.done).toBe(0);
-  expect(await check.next("call")).toMatchObject({
-    result: { stage: "draft", version: 9, hands: [] },
-  });
-  expect(await check.next("checked")).toMatchObject({
-    ok: true,
-    companion: { appRoot: "when-we-can/guest" },
-  });
-  expect(await readdir(temporary)).toEqual([]);
 }, 90_000);
 
 it("tries a migration on a private copy's records", async () => {
@@ -685,12 +527,6 @@ it("removes the records that a killed run left", async () => {
 
 it.each([
   [["one", "two"], "Choose one app folder, not 2."],
-  [["one", "--with", "two", "--with", "three"], "--with needs one companion app folder."],
-  [["one", "--new", "--with", "two"], "--with runs two existing apps. Create the new app first."],
-  [
-    ["one", "--with", "two", "--allow-network"],
-    "--with keeps both apps offline. Leave out --allow-network.",
-  ],
   [
     ["--migration", "orders.sql"],
     "--migration needs a Collection and a file, for example --migration my-app/dataset.json=my-app/add-notes.sql.",
@@ -721,16 +557,6 @@ it("exits 2 for a mistake in the command, in words or as JSON", async () => {
     event: "failed",
     message: expect.stringContaining("--call addItem has input that is not JSON"),
   });
-});
-
-it("keeps companion apps inside one workspace even under a wider root", async () => {
-  await mkdir(join(root, "other/.dohc"), { recursive: true });
-  await writeFile(join(root, "other/.dohc/manifest.json"), "{}");
-  await mkdir(join(root, "other/app"));
-  const dev = start("personal-control-tower", "--with", "other/app", "--root", ".");
-  expect(await dev.done).toBe(2);
-  expect(dev.errors[0]).toContain("same workspace");
-  expect(await readdir(temporary)).toEqual([]);
 });
 
 it("keeps an app's own words from controlling the terminal", () => {

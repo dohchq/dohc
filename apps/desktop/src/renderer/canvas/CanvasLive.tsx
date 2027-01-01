@@ -16,7 +16,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
-import { Clock, CopyPlus, RefreshCw } from "lucide-react";
+import { Clock, RefreshCw } from "lucide-react";
 import { AppViewBody, useAppView } from "../AppView";
 import type { AppViewVisitor } from "../../ipc/bridgeContract";
 import { AppInspectionError, readAppInspectionError, withErrorWords } from "../../ipc/errorWords";
@@ -27,10 +27,8 @@ import { retainedOrphanedDraftPaths } from "../orphanedDrafts";
 import { refuseWidget } from "../reducedMotion";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
-import { basenameOf, isDatasetDescriptor } from "../path";
-import { createActivityCoalescer } from "../workspaceActivityCoalescer";
+import { basenameOf } from "../path";
 import { PreloadableFallback } from "../preloadableLazy";
-import { preloadableDialog } from "../DialogBoundary";
 import { AccountGate } from "../AccountGate";
 import { LazyTransactionalCollection } from "../shell/lazyViews";
 import type { MenuEntry } from "../ui/Menu";
@@ -40,7 +38,6 @@ import { KeepTablesHere, useKeepTablesHere } from "./keepTablesHere";
 import { LazyOwnerAppReviewDialog } from "./lazyModals";
 import { useReviewStatus } from "./useReviewStatus";
 import { useRoomAgentId } from "./CanvasRoom";
-import { CanvasListLinks } from "./CanvasListLinks";
 import type { DateChoice } from "../collections/calendarDateChoice";
 import { isMain } from "../../canvasLayout";
 import { appVersion, savedView, tableView } from "./canvasPlacement";
@@ -48,11 +45,6 @@ import { WidgetMenuItems } from "./WidgetSettings";
 import type { CollectionTableView } from "../collectionTableViews";
 import type { CanvasContext, Placement } from "./types";
 import "./add.css";
-
-const UseWithList = preloadableDialog(
-  () => import("./UseWithList").then((module) => module.UseWithList),
-  "Use with another list",
-);
 
 export type OpenAppRequest = {
   key: string;
@@ -387,22 +379,15 @@ function CanvasApp({
   onTitle,
 }: LiveProps & { appRoot: string; versionId?: string }) {
   const { workspaceId, report } = ctx;
-  const [review, setReview] = useState<"current" | "choose" | null>(null);
+  const [review, setReview] = useState(false);
   function showReview() {
     cancelAppOpen?.();
-    setReview("current");
+    setReview(true);
   }
   const [approvals, changed] = useState(0);
-  // directOpen is limited to a private canvas in a local home on Main.
-  const privateMain = !!ctx.directOpen && !ctx.openVersion && isMain(versionId);
   const site = useWorkspaceQuery(useWorkspaceSession(), {
-    key: JSON.stringify([appRoot, privateMain, approvals]),
-    load: () =>
-      bridge().getSitePackage({
-        workspaceId,
-        path: appRoot,
-        ...(privateMain && { includeDeclaredCollections: true, expectedVersionId: "main" }),
-      }),
+    key: appRoot,
+    load: () => bridge().getSitePackage({ workspaceId, path: appRoot }),
   });
   const title = site.value?.root === appRoot ? site.value.title : basenameOf(appRoot);
   // Name the heading once the app answers, so it never shows the folder first.
@@ -430,7 +415,7 @@ function CanvasApp({
     visible,
     focused,
     approvals,
-    holdFocus: !!review,
+    holdFocus: review,
     onOpenFile: (path) => ctx.open({ kind: "file", path }),
     onOpenCollection: ({ datasetPath, datasetId, tableId, history, recordKey }) => {
       if (!openTable || (!history && !recordKey)) {
@@ -527,63 +512,8 @@ function CanvasApp({
   );
   const canLiveReload = view.state.status === "open" && view.state.liveReload;
   const canVisitors = view.state.status === "open" && view.state.visitors;
-  // The declaration is only a hint for the menu. The picker checks the saved
-  // approval independently, including when live reload is watching.
-  const canCopy =
-    privateMain &&
-    view.state.status === "open" &&
-    !temporary &&
-    !view.visitor &&
-    site.value?.authority?.kind === "workspace" &&
-    site.value.root === appRoot &&
-    site.value.declaredCollections?.datasetPaths.length === 1;
-  const hint =
-    visible && focused && canCopy && !review && source?.status !== "changed" && !view.liveIssue;
-  const {
-    value: matches,
-    pending: checkingMatches,
-    error: matchesError,
-    retry: checkMatches,
-  } = useWorkspaceQuery(useWorkspaceSession(), {
-    key: JSON.stringify([ctx.versionEpoch, appRoot, hint, approvals, launch]),
-    manual: !hint,
-    load: async (signal) => {
-      const { findMatches } = await import("./UseWithList");
-      signal.throwIfAborted();
-      return findMatches(workspaceId, appRoot, signal);
-    },
-  });
-  useEffect(() => {
-    if (!hint) return;
-    // A list can be created or its fields edited while the app stays focused.
-    // Row edits don't change which lists the app can use.
-    const changes = createActivityCoalescer(() => void checkMatches());
-    const stopFiles = bridge().onWorkspaceActivity((event) => {
-      if (event.workspaceId && event.workspaceId !== workspaceId) return;
-      if (!event.paths || event.paths.some(isDatasetDescriptor)) changes.schedule();
-    });
-    const stopRules = bridge().onCollectionRulesChanged((event) => {
-      if (event.workspaceId === workspaceId) changes.schedule();
-    });
-    return () => {
-      stopFiles();
-      stopRules();
-      changes.cancel();
-    };
-  }, [hint, workspaceId, checkMatches]);
-  // A copy belongs to the private canvas and Main session that started it.
-  useLayoutEffect(() => {
-    setReview((active) => (active === "current" ? active : null));
-  }, [workspaceId, appRoot, ctx.versionEpoch, visible, privateMain]);
   const menuEntries = useMemo<MenuEntry[]>(() => {
     const entries: MenuEntry[] = [];
-    if (canCopy)
-      entries.push({
-        id: "app-with-list",
-        label: "Use with another list…",
-        icon: <CopyPlus size={15} />,
-        onSelect: () => setReview("choose"),
-      });
     if (temporary) entries.push({ id: "app-close", label: "Close app", onSelect: view.relaunch });
     if (canLiveReload) {
       entries.push({
@@ -607,7 +537,6 @@ function CanvasApp({
     }
     return entries;
   }, [
-    canCopy,
     temporary,
     view.relaunch,
     canLiveReload,
@@ -646,28 +575,6 @@ function CanvasApp({
             <mark.Icon size={13} aria-hidden />
           </span>,
           head,
-        )}
-      {hint &&
-        !checkingMatches &&
-        matchesError === null &&
-        matches &&
-        matches.length > 0 &&
-        head?.parentElement &&
-        createPortal(
-          <button
-            className="cv-list-matches"
-            type="button"
-            title={
-              "Check whether you can use a copy with " +
-              matches.slice(0, 3).join(", ") +
-              (matches.length > 3 ? "…" : "")
-            }
-            onClick={() => setReview("choose")}
-          >
-            <CopyPlus size={15} aria-hidden /> {matches.length} matching{" "}
-            {matches.length === 1 ? "list" : "lists"}
-          </button>,
-          head.parentElement,
         )}
       {visitorLabel && (
         <div
@@ -715,32 +622,10 @@ function CanvasApp({
       ) : (
         <AppViewBody view={view} onReview={showReview} />
       )}
-      {review === "choose" &&
-        privateMain &&
-        visible &&
-        createPortal(
-          <UseWithList
-            key={JSON.stringify([workspaceId, appRoot, ctx.versionEpoch])}
-            ctx={ctx}
-            appRoot={appRoot}
-            title={title}
-            onClose={() => setReview(null)}
-            onCopy={(copy) => {
-              cancelAppOpen?.();
-              setReview(null);
-              ctx.refresh();
-              // Only the new widget presents the request. A failed placement
-              // can be retried without asking for access or making another copy.
-              ctx.open({ kind: "app", path: copy.root });
-            }}
-          />,
-          document.body,
-        )}
-      {review === "current" &&
+      {review &&
         createPortal(
           <LazyOwnerAppReviewDialog
             // A review belongs to one version's app. Another version starts over, and this one's is cancelled.
-            key={appRoot}
             workspaceId={workspaceId}
             appRoot={appRoot}
             version={appVersion(versionId, ctx.openVersion)}
@@ -749,7 +634,7 @@ function CanvasApp({
             onLocalChange={() => changed((count) => count + 1)}
             onCollectionsChange={ctx.refresh}
             visible={visible}
-            onClose={() => setReview(null)}
+            onClose={() => setReview(false)}
             onReopen={showReview}
           />,
           document.body,
@@ -784,8 +669,6 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
         "openSettings",
         "openChat",
         "openVersion",
-        "versionEpoch",
-        "directOpen",
       ])
     );
   if (x?.kind === "table" && y?.kind === "table")
@@ -798,21 +681,7 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
       compactFor(a) === compactFor(b) &&
       a.offerHistory === b.offerHistory &&
       a.claimFirstRow === b.claimFirstRow &&
-      same([
-        "workspaceId",
-        "files",
-        "canvasTitles",
-        "report",
-        "notice",
-        "refresh",
-        "open",
-        "openSettings",
-        "changeView",
-        "channel",
-        "directOpen",
-        "versionEpoch",
-        "openVersion",
-      ])
+      same(["workspaceId", "report", "notice", "refresh", "open", "openSettings", "changeView"])
     );
   return x === y;
 };
@@ -849,11 +718,6 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
             value: tableView(placement.id, JSON.parse(viewKey || "null") ?? undefined),
             change: (view: CollectionTableView, defer?: DateChoice) =>
               changeView?.(placement.id, savedView(view), defer),
-            openBeside:
-              changeView && !ctx.openVersion
-                ? (view: CollectionTableView) =>
-                    open({ ...list, view: savedView(view) }, undefined, { beside: placement.id })
-                : undefined,
           }
         : undefined,
     [
@@ -864,7 +728,6 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
       placement.id,
       viewKey,
       changeView,
-      ctx.openVersion,
       props.offerHistory,
       props.claimFirstRow,
     ],
@@ -900,30 +763,28 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
         };
   return (
     <div className="cv-live cv-live-table">
-      <CanvasListLinks ctx={ctx}>
-        <AccountGate pending={<p role="status">Loading…</p>}>
-          <PreloadableFallback fallback={<p role="status">Loading…</p>}>
-            <LazyTransactionalCollection
-              key={JSON.stringify([source.recordId])}
-              workspaceId={ctx.workspaceId}
-              datasetPath={source.path}
-              expectedDatasetId={source.datasetId}
-              onKeepCollections={busy ? undefined : keep}
-              tableId={source.tableId}
-              placementView={placementView}
-              canvasRecord={record}
-              directFieldChanges={!record}
-              onError={onListError}
-              onTitle={record ? undefined : onTitle}
-              onNotice={ctx.notice}
-              onLifecycleChanged={ctx.refresh}
-              onOpenFile={onOpenFile}
-              onFormCreated={onFormCreated}
-              onOpenScheduleSettings={onOpenScheduleSettings}
-            />
-          </PreloadableFallback>
-        </AccountGate>
-      </CanvasListLinks>
+      <AccountGate pending={<p role="status">Loading…</p>}>
+        <PreloadableFallback fallback={<p role="status">Loading…</p>}>
+          <LazyTransactionalCollection
+            key={JSON.stringify([source.recordId])}
+            workspaceId={ctx.workspaceId}
+            datasetPath={source.path}
+            expectedDatasetId={source.datasetId}
+            onKeepCollections={busy ? undefined : keep}
+            tableId={source.tableId}
+            placementView={placementView}
+            canvasRecord={record}
+            directFieldChanges={!record}
+            onError={onListError}
+            onTitle={record ? undefined : onTitle}
+            onNotice={ctx.notice}
+            onLifecycleChanged={ctx.refresh}
+            onOpenFile={onOpenFile}
+            onFormCreated={onFormCreated}
+            onOpenScheduleSettings={onOpenScheduleSettings}
+          />
+        </PreloadableFallback>
+      </AccountGate>
     </div>
   );
 }, sameLive);

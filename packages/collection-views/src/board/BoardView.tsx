@@ -1,13 +1,4 @@
-import {
-  memo,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import type { Range } from "@tanstack/react-virtual";
 import { DragDropProvider, DragOverlay, useDraggable, useDroppable } from "@dnd-kit/react";
@@ -25,7 +16,6 @@ import type {
 import { deriveColumns } from "../columns";
 import { OptionColorPicker } from "../colorPicker";
 import { asText, FieldValue, fieldDisplayText } from "../table/cells";
-import { TextValueLink } from "../textLink";
 import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
 import {
   NO_STATUSES,
@@ -383,7 +373,6 @@ function BoardCardBody({
     if (Array.isArray(indexed?.value) && indexed.value.length === 0) return [];
     return [{ field, indexed }];
   });
-  const renderLink = useContext(TextValueLink);
   const lines = shown.filter(({ field }) => field.type === "text");
   const chips = shown.filter(({ field }) => field.type !== "text");
   return (
@@ -427,26 +416,16 @@ function BoardCardBody({
           <Maximize2 size={13} strokeWidth={1.9} aria-hidden />
         </button>
       ) : null}
-      {lines.map(({ field, indexed }) => {
-        const text = fieldDisplayText(field, indexed, personLabel);
-        const link = renderLink?.(text, "board");
-        if (link)
-          return (
-            <div key={field.name} className="flex min-w-0" inert={!interactive}>
-              {link}
-            </div>
-          );
-        return (
-          <p
-            key={field.name}
-            title={fieldLabel?.(field.name) ?? field.name}
-            className="m-0 line-clamp-2 break-words text-[12px] leading-4 text-muted"
-          >
-            <FieldTypeIcon type="text" size={12} className="mr-1 inline align-[-2px] text-subtle" />
-            {text}
-          </p>
-        );
-      })}
+      {lines.map(({ field, indexed }) => (
+        <p
+          key={field.name}
+          title={fieldLabel?.(field.name) ?? field.name}
+          className="m-0 line-clamp-2 break-words text-[12px] leading-4 text-muted"
+        >
+          <FieldTypeIcon type="text" size={12} className="mr-1 inline align-[-2px] text-subtle" />
+          {fieldDisplayText(field, indexed, personLabel)}
+        </p>
+      ))}
       {chips.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2">
           {chips.map(({ field, indexed }) => (

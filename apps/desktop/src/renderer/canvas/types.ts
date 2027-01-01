@@ -5,7 +5,6 @@ import type {
 } from "../../ipc/bridgeContract";
 
 import type { DateChoice } from "../collections/calendarDateChoice";
-import type { BoardList } from "./boardList";
 import type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
 import type { ErrorDetailField } from "../shell/copyDetails";
 import type { ShellError } from "../shell/useShellError";
@@ -47,12 +46,6 @@ export type TypeAheadHold = {
   blank: boolean;
   end: () => void;
 };
-// A board made from files. Undo archives its new `list`, and `change` starts over with the choices open.
-export type NewBoard = {
-  message: string;
-  list?: BoardList;
-  change?: () => void;
-};
 export interface CanvasContext {
   changeView?(id: string, view: CanvasView, defer?: DateChoice): void;
   canvasTitles?: ReadonlyMap<string, string>;
@@ -69,14 +62,7 @@ export interface CanvasContext {
     source: Source | Source[],
     at?: Point,
     // "background" places a widget without taking focus from the one that asked.
-    intent?:
-      | "reference"
-      | "edit"
-      | "background"
-      | "openApp"
-      | { board: NewBoard }
-      | { beside: string }
-      | { original: string },
+    intent?: "reference" | "edit" | "background" | "openApp",
     // A new note's held typing, which its editor takes once ready.
     hold?: TypeAheadHold,
     // The section of a Page to land on, from a section link: MarkdownView's HeadingTarget, written
