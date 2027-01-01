@@ -9,6 +9,7 @@ import {
 import { movedBack, removeCard, restoreCard, sameBounds, settings } from "../../canvasPlacement";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
 import { removedCalendar } from "../collections/calendarDateChoice";
+import type { BoardList } from "./boardList";
 import type { CanvasPosition } from "./CanvasStage";
 
 // Undo goes to `before`, Redo to `after`.
@@ -26,6 +27,8 @@ export interface Step {
   nudge?: boolean;
   // For Tidy, the view it was used from.
   view?: CanvasPosition | null;
+  // The list a new board made, which goes and comes back with it.
+  list?: BoardList;
   // Takes its notice off screen, once that notice's Undo is used up.
   dismiss?: () => void;
   // When it was made, counted in steps and presses of Undo and Redo.
@@ -43,6 +46,8 @@ export interface UndoDesk {
   saveThreads(canvas: string, changes: readonly ThreadChange[], to: Side): Promise<SavedThreads>;
   // Brings what a step changed into view.
   show(canvas: string, step: Step, to: Side): void;
+  // Archives the list that came with a step Undo took away, or restores one whose widget is back.
+  settleLists(canvas: string, step: Step, to: Side): void;
   // Says no to an Undo or Redo that could change nothing of this step.
   refuse(canvas: string, step: Step): void;
 }
@@ -161,6 +166,8 @@ export function createCanvasUndo(session: WorkspaceSession) {
 
   const history = {
     desk: null as UndoDesk | null,
+    // The lists Undo has archived. A widget that comes back on any canvas may show one.
+    lists: new Set<BoardList>(),
     changes,
     record(canvas: string, step: Step, saving?: Promise<SavedThreads>) {
       const c = of(canvas);
@@ -224,6 +231,7 @@ export function createCanvasUndo(session: WorkspaceSession) {
       for (const { before, after } of canvases.values())
         for (const step of [...before.splice(0), ...after.splice(0)]) step.dismiss?.();
       canvases.clear();
+      history.lists.clear();
     },
   };
 
@@ -281,6 +289,7 @@ export function createCanvasUndo(session: WorkspaceSession) {
       if (!changed && !done.length) return failed.length ? { failed: step } : {};
       const applied = { ...kept, threads: done };
       desk.show(canvas, applied, to);
+      if (changed) desk.settleLists(canvas, applied, to);
       return {
         done: applied,
         ...(failed.length && { failed: { ...kept, cards: [], threads: failed } }),

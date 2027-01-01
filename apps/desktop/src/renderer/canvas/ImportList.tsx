@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Columns3, Table2, X } from "lucide-react";
 import {
   HELD_COLLECTIONS_REFUSALS,
@@ -12,6 +12,7 @@ import { useListAccount } from "../listAccount";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useCollectionTask } from "../useCollectionRequest";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { trackBoardList, type BoardList } from "./boardList";
 import { prepareTable } from "./canvasCells";
 import { reportInstallationFailure } from "../shell/installationNotices";
 import { listNames, type TableSource } from "./canvasNewList";
@@ -58,9 +59,28 @@ type Props = {
       initialName: string;
       validate: (signal: AbortSignal) => Promise<void>;
       pending: boolean;
+      // Makes the board at once. The form shows only when something needs a person.
+      quick: boolean;
+      // Why the form has to show, when its content has the reason.
+      stuck: boolean;
+      message: string;
+      change(): void;
     }
   | { board?: false; header: boolean; pasteText(): void }
 );
+
+export function MakingBoard({ stop }: { stop?: () => void }) {
+  return (
+    <Overlay scrim={false} panelProps={{ ...dialogPanel("Make a board"), className: "cv-making" }}>
+      <span role="status">Making a board…</span>
+      {stop && (
+        <button className="cv-btn" type="button" onClick={stop}>
+          Stop
+        </button>
+      )}
+    </Overlay>
+  );
+}
 
 // One creation, retry and recovery path for boards from files and tables from the clipboard.
 export function ImportList(props: Props) {
@@ -100,18 +120,25 @@ export function ImportList(props: Props) {
     attempt.current = null;
     setError(null);
   }
-  function finish(source?: TableSource) {
+  function finish(source?: TableSource, list?: BoardList) {
     attempt.current = null;
     close();
     if (source) {
       ctx.refresh();
-      if (board) ctx.open(source, at, "newBoard");
+      if (board)
+        ctx.open(source, at, {
+          board: {
+            message: list ? props.message : "Board added. Undo keeps its list in your Library.",
+            ...(list && { list, change: props.change }),
+          },
+        });
       else ctx.open(source, at);
     }
   }
 
   async function save(signal: AbortSignal) {
     setError(null);
+    const fresh = !attempt.current;
     const job: Attempt =
       attempt.current ??
       prepareTable(
@@ -194,7 +221,13 @@ export function ImportList(props: Props) {
           );
       }
       signal.throwIfAborted();
-      finish(job.source);
+      // Someone could have edited a list whose import stopped and carried on.
+      const list =
+        board && fresh
+          ? await trackBoardList(workspaceId, job.source, job.list.definition.name)
+          : undefined;
+      signal.throwIfAborted();
+      finish(job.source, list);
       if (!board)
         ctx.notice(
           name.trim() + " · " + rows.length + " " + (rows.length === 1 ? "row" : "rows") + " saved",
@@ -206,6 +239,17 @@ export function ImportList(props: Props) {
   const leave = () => finish(created);
   const blocked =
     !!problem || !!held || changing || !name.trim() || !rows.length || (board && props.pending);
+  const stuck = board && (props.stuck || !!problem || error !== null);
+  const [shown, setShown] = useState(!(board && props.quick));
+  if (stuck && !shown) setShown(true);
+  const start = !shown && !stuck && !blocked;
+  const started = useRef(false);
+  useEffect(() => {
+    if (!start || started.current) return;
+    started.current = true;
+    void run(setBusy, save, (cause) => setError(cause));
+  }, [start]);
+  if (!shown) return <MakingBoard stop={stop ? () => stop.abort() : busy ? undefined : close} />;
   const nameInput = (
     <label>
       {board ? "Board name" : "Table name"}

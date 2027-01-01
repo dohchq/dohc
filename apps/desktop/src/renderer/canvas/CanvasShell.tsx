@@ -218,6 +218,7 @@ import { CanvasZoom } from "./CanvasZoom";
 import { CanvasUpdates } from "./CanvasUpdates";
 import { isPlayable, type PlayEdge } from "./canvasPlayModel";
 import { canPack, type PlacedFile } from "./storyFiles";
+import type { BoardList } from "./boardList";
 import { ownedPage } from "./timeLens";
 import { canCompareImages } from "./canvasImageCompareModel";
 import { isWallPicture, replacePicture } from "./pictureWall";
@@ -979,6 +980,7 @@ function Desk({
   const runningApps = useMemo(() => running.filter((v) => v.kind === "app"), [running]);
   const {
     records: allRecords,
+    settledLayouts,
     setDeleted,
     edit,
     insert,
@@ -1206,11 +1208,16 @@ function Desk({
     return { changed, step, saving };
   }
   // Says what a change did. Its Undo and the Undo key take back the same step, once.
-  function announce(message: string, canvas: string, step: Step, until?: number) {
+  function announce(
+    message: string,
+    canvas: string,
+    step: Step,
+    more?: { until?: number; or?: { label: string; run: () => void } },
+  ) {
     const run = () => void undo.run(canvas, "before", step);
     step.dismiss = runtime.notices.showSuccess(
       message,
-      !step.cards.length && !step.threads.length ? undefined : until ? { run, until } : run,
+      !step.cards.length && !step.threads.length ? undefined : { run, ...more },
     );
   }
   function removeWidgets(canvas: string, cards: readonly Card[], threads: ThreadChange[]) {
@@ -1231,7 +1238,7 @@ function Desk({
       void saving?.then(() => {
         const until = threads.find((thread) => thread.until)?.until;
         if (until && live.current && selected.current === canvas)
-          announce("Removed from canvas. The thread stays in T3 Code.", canvas, step, until);
+          announce("Removed from canvas. The thread stays in T3 Code.", canvas, step, { until });
       });
   }
   const isOpen = (canvas: string, card: string) =>
@@ -1262,6 +1269,70 @@ function Desk({
     if (!places.length || places.some((place) => overlaps(place, view))) return;
     stage.current?.reveal(enclosingBounds(places));
   }
+  // Whether these widgets show any of the lists, or one of their records.
+  async function listsIn(cards: readonly Card[]) {
+    const { sources, missed } = await resolveCardsReporting(workspaceId, [
+      ...new Set(workReferences(cards)),
+    ]);
+    const ids = new Set<string>();
+    for (const source of sources.values()) if (source.kind === "table") ids.add(source.datasetId);
+    return { ids, missed };
+  }
+  async function archiveList(canvas: string, list: BoardList) {
+    const { startOver } = list;
+    list.startOver = undefined;
+    undo.lists.add(list);
+    // A canvas or widget that can't be read may use it.
+    const usedElsewhere = async () => {
+      const layouts = await settledLayouts();
+      if (!layouts || unavailableIds.length) return true;
+      const { ids, missed } = await listsIn(layouts.flatMap((layout) => layout.cards));
+      return !!missed || ids.has(list.datasetId);
+    };
+    let said: string | undefined;
+    try {
+      said = (await list.archive(usedElsewhere))
+        ? list.name + " is archived. Redo brings it back, or open it in Files to restore it."
+        : list.name + " is still in your Library.";
+    } catch (cause) {
+      if (live.current)
+        report("The board is off the canvas. Couldn’t archive " + list.name + ".", cause);
+    }
+    if (!live.current) return;
+    void refresh();
+    if (said) notice(said);
+    if (selected.current === canvas) startOver?.();
+  }
+  async function restoreList(list: BoardList) {
+    try {
+      await list.restore();
+      if (live.current) void refresh();
+    } catch (cause) {
+      if (live.current)
+        report("Couldn’t restore " + list.name + ". Open it in Files to restore it.", cause);
+    }
+  }
+  // Another step can bring back a widget of a list that Undo has archived since.
+  async function restoreLists(step: Step, to: Side) {
+    const back = step.cards.flatMap((card) => {
+      const now = card[to]?.();
+      const was = card[to === "before" ? "after" : "before"]?.();
+      return now && now.reference !== was?.reference ? [now] : [];
+    });
+    if (!back.length || !undo.lists.size) return;
+    const { ids, missed } = await listsIn(back).catch(() => ({
+      ids: new Set<string>(),
+      missed: true,
+    }));
+    for (const list of undo.lists) if (ids.has(list.datasetId)) void restoreList(list);
+    if (missed && live.current)
+      report("Couldn’t check every list this brought back. Restore an archived one from Files.");
+  }
+  const [boardAgain, setBoardAgain] = useState<{
+    canvas: string;
+    files: readonly PlacedFile[];
+  } | null>(null);
+  if (boardAgain && boardAgain.canvas !== id) setBoardAgain(null);
   undo.desk = {
     edit: (canvas, change) =>
       flushSync(() =>
@@ -1277,11 +1348,18 @@ function Desk({
     isOpen,
     saveThreads,
     show: showStep,
-    refuse: (canvas, step) =>
+    settleLists: (canvas, step, to) => {
+      if (!step.list) void restoreLists(step, to);
+      else if (to === "before") void archiveList(canvas, step.list);
+      else void restoreList(step.list);
+    },
+    refuse: (canvas, step) => {
+      if (step.list) step.list.startOver = undefined;
       refuseOn(canvas, [
         ...step.cards.map(({ id }) => id),
         ...step.threads.map(({ linkId }) => "thread:" + linkId),
-      ]),
+      ]);
+    },
   };
   const [drawing, setDrawing] = useState<string>();
   const drawHere =
@@ -3167,7 +3245,8 @@ function Desk({
         ? layout.cards.find((card) => card.id === alongside)?.reference
         : original;
       if (alongside && !retained) return;
-      const paired = intent === "newBoard" || !!alongside;
+      const board = typeof intent === "object" && "board" in intent ? intent.board : undefined;
+      const paired = !!board || !!alongside;
       if (visit !== undefined) setOpeningApp(undefined);
       const pending = (Array.isArray(input) ? input : [input]).flatMap((source): Source[] => {
         if (source.kind !== "browser") return [source];
@@ -3181,8 +3260,7 @@ function Desk({
       // A finished list whose canvas is gone, or being deleted, is still in the Library.
       const unplaced = () => {
         const list =
-          (intent === "background" || intent === "newBoard") &&
-          pending.find(({ kind }) => kind === "table");
+          (intent === "background" || board) && pending.find(({ kind }) => kind === "table");
         if (list && appEdits.live.current)
           notice(`${sourceName(list)} is ready. Add it to a canvas from the Library.`);
       };
@@ -3350,7 +3428,7 @@ function Desk({
           }
           if (!existing && items.length === 1) {
             const bounds = freeSpace([...now.cards, ...threads], focus.bounds, center, size, at);
-            if (intent === "newBoard") stage.current?.frameWith(bounds, now.cards);
+            if (board) stage.current?.frameWith(bounds, now.cards);
             else stage.current?.reveal(bounds, "nearest");
             return { ...now, cards: [...now.cards, { ...focus, bounds }] };
           }
@@ -3375,14 +3453,28 @@ function Desk({
         }
         return placed.layout;
       };
-      const { changed: placedAll, step } = change(canvas, placeHere, prior);
+      const { changed: placedAll, step } = change(canvas, placeHere, {
+        ...prior,
+        ...(board?.list && { list: board.list }),
+      });
       if (placedAll && hold && passageHolds.has(hold))
         announce("Copied text to a new note. Undo removes it from the canvas.", canvas, step);
-      if (placedAll && intent === "newBoard")
+      if (placedAll && board)
         announce(
-          "Board added. Undo takes it off the canvas and keeps the list in your Library.",
+          board.message,
           canvas,
           step,
+          board.change && {
+            or: {
+              label: "Change…",
+              run: () => {
+                select(canvas);
+                setDrawing(undefined);
+                if (board.list) board.list.startOver = board.change;
+                undo.run(canvas, "before", step);
+              },
+            },
+          },
         );
       if (placedAll && alongside)
         announce("Both views use the same list. Undo removes the new view.", canvas, step);
@@ -4009,6 +4101,7 @@ function Desk({
     workspaceSync: !!workspace.sync,
     stage,
     setNames,
+    setBoardAgain,
   };
   const layerDeskRef = useRef<LayerDeskBridge>(layerDesk);
   layerDeskRef.current = layerDesk;
@@ -4203,6 +4296,7 @@ function Desk({
               focusFileHere={visible ? focusFile : undefined}
               sheetOpenHere={visible ? !!sheet : false}
               landingHere={visible ? landing : null}
+              boardAgain={visible && boardAgain?.canvas === canvas ? boardAgain.files : undefined}
               opening={opening}
               lookupError={lookup.error !== null}
               lookupUnread={lookup.value?.unread}
@@ -5200,6 +5294,8 @@ interface LayerDeskBridge {
   workspaceSync: boolean;
   stage: RefObject<CanvasStageHandle | null>;
   setNames: Dispatch<SetStateAction<Record<string, string>>>;
+  // Opens a board's choices once its canvas is ready for them.
+  setBoardAgain: (again: { canvas: string; files: readonly PlacedFile[] } | null) => void;
 }
 
 type CanvasLayerProps = {
@@ -5247,6 +5343,7 @@ type CanvasLayerProps = {
   focusFileHere: string | undefined;
   sheetOpenHere: boolean;
   landingHere: { card: string; heading?: HeadingTarget; match?: ScrollTarget } | null;
+  boardAgain: readonly PlacedFile[] | undefined;
   opening: boolean;
   lookupError: boolean;
   lookupUnread: ReadonlySet<string> | undefined;
@@ -5311,6 +5408,7 @@ const CanvasLayer = memo(function CanvasLayer({
   focusFileHere,
   sheetOpenHere,
   landingHere,
+  boardAgain,
   opening,
   lookupError,
   lookupUnread,
@@ -5446,7 +5544,7 @@ const CanvasLayer = memo(function CanvasLayer({
     | "lens"
     | "story"
     | readonly Placement[]
-    | { action: "board" | "copy"; files: readonly PlacedFile[] };
+    | { action: "board" | "copy"; files: readonly PlacedFile[]; choose?: boolean };
   const [opened, setOpened] = useState<{ tool: Tool; epoch?: number } | null>(null);
   const [story, setStory] = useState<{ paths: string[]; endings: boolean; epoch?: number }>();
   const tool = opened?.tool;
@@ -5545,6 +5643,11 @@ const CanvasLayer = memo(function CanvasLayer({
     [setTool],
   );
   const closeTool = useCallback(() => setOpened(null), []);
+  useEffect(() => {
+    if (!boardAgain || !canUseFiles || sheetOpenHere) return;
+    setTool({ action: "board", files: boardAgain, choose: true });
+    deskRef.current.setBoardAgain(null);
+  }, [boardAgain, canUseFiles, sheetOpenHere, setTool, deskRef]);
   const ink = useMemo(
     () =>
       warmHere && drawHere && (inkHere || drew)
@@ -6256,6 +6359,8 @@ const CanvasLayer = memo(function CanvasLayer({
           key={toolKey}
           ctx={contextForCard}
           files={batch.files}
+          choose={batch.choose}
+          change={() => deskRef.current.setBoardAgain({ canvas, files: batch.files })}
           close={closeTool}
         />
       )}

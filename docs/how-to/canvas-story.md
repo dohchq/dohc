@@ -12,12 +12,17 @@ Starting with an empty canvas instead? Type your first sentence straight onto th
 
 ## Turn your files into a board
 
-On a private local canvas in Main, drop a trip checklist, a packing note and a photo. Choose **Make a board** to preview one card per file. To start with fewer files, click the circles beside their titles or **Shift**-click each title first. If your home excludes a file from exports or redacts it, uncheck it under **Files** before copying tasks.
+On a private local canvas in Main, drop a trip checklist, a packing note and a photo. Choose **Make a board**. The board appears beside them, with a card for each task and one for each file without tasks. Finished tasks start in **Done**. To use fewer files, click the circles beside their titles or **Shift**-click each title first.
 
-- **Checklist items** copies the words of each task once. Finished tasks start in **Done**. A file without tasks gets one card.
+The cards are copies, and each one links to its original file. Moving a card leaves the note’s checkboxes alone. **Undo** takes the board away and archives its list. **Redo** brings both back. Later, you can choose **+ → Files → Open file…**, open the list and restore it. If someone changed the list, or you use it somewhere else, Undo leaves it in **+** in the Library.
+
+For a different start, choose **Change…** in the notice. This takes the board back and opens the choices:
+
+- **Files** makes one card per file.
+- **Checklist items** copies each task, as the first board did.
 - **Canvas columns** appears when there’s a gap between groups of files from left to right. Name the columns and check the order of the cards.
 
-Uncheck anything you want to leave out, name the board and choose **Create board**. Each card links to the original file. Moving a card leaves the note’s checkboxes alone. **Undo** removes the board from the canvas. The list stays in **+** in the Library.
+Uncheck anything you want to leave out, name the board and choose **Create board**. The same choices open by themselves if dohc can’t copy from a file. For example, your home may exclude a note from exports or redact it. Uncheck that note under **Files**.
 
 Choose **… → Show table beside board**. Move a card to **Doing** and watch the same row change in the table. You can filter one view without changing the other.
 
@@ -108,7 +113,7 @@ The reader can open the file offline in a browser, choose **Write back** and typ
 
 Drop the reply onto the original canvas or choose **+ → Import files**. Select the original note and the reply and choose **Compare**. Pick the words to keep in a new note.
 
-If your reader sent a checklist, select just the reply and choose **Make a board → Checklist items**. A line like `- [ ] Bring the stamps` becomes a card in **To do**. A checked task starts in **Done**. Open the link on either card to read the reply again.
+If your reader sent a checklist, select just the reply and choose **Make a board**. A line like `- [ ] Bring the stamps` becomes a card in **To do**. A checked task starts in **Done**. Open the link on either card to read the reply again.
 
 To keep the picture you made in dohc, open **Compare** on the private local canvas, line up both sides and choose **Copy image**. Paste onto the canvas or into another app. The PNG preserves the split, side-by-side view or difference you see, up to 2,048 pixels on its long edge. Animated pictures use their first frame.
 
