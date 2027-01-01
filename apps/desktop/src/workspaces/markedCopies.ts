@@ -4,21 +4,17 @@ import { constants } from "node:fs";
 import {
   chmod,
   copyFile,
+  lstat,
+  mkdir,
+  mkdtemp,
   readdir,
   realpath,
-  rmdir,
+  rm,
   stat,
-  unlink,
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isInsideOrUnknown } from "../security/pathContainment";
-import {
-  discardUnopenedCopy,
-  isRealFolder,
-  openedCopyFolder,
-  removeOpenedCopy,
-} from "./openedCopy";
 import { SHARED_WITH_ME_FOLDER } from "./createWorkspaceFolder";
 import type { RegistryEntry } from "./registryStore";
 import { shareViewIsPresent } from "./shareViewMarker";
@@ -27,11 +23,11 @@ import { shareViewIsPresent } from "./shareViewMarker";
 // mark, so the system checks them the way it checks a download, and the other
 // app asks before saving it anywhere. The copies live in the profile folder,
 // which only one running dohc uses. Each copy gets a fresh folder inside this
-// run's folder. Quit cleans up this run's copies and the next start retries
-// earlier runs. Other apps can save files beside those copies.
+// run's folder. Quit removes this run's folder, and the next start removes
+// what earlier runs left.
 
 export interface MarkedCopies {
-  /** This run's folder, inside the profile's `opened` folder. */
+  /** This run's folder, inside the profile's `opened` folder. Only copies live here. */
   readonly folder: string;
   copy(source: string, target: string): Promise<void>;
   mark(path: string): Promise<void>;
@@ -125,46 +121,49 @@ export async function fileOrigin(
 /** Copies the file into a fresh folder, marks the copy and makes it read-only. Opens nothing; throws when any step fails. */
 export async function markedCopyOf(copies: MarkedCopies, source: string): Promise<string> {
   let folder: string | undefined;
-  let created: string | undefined;
   try {
-    folder = await openedCopyFolder(copies.folder);
+    for (const path of [dirname(copies.folder), copies.folder]) {
+      await mkdir(path, { recursive: true, mode: 0o700 });
+      if (!(await isRealFolder(path))) throw new Error(`${path} is a link or not a folder.`);
+    }
+    folder = await mkdtemp(join(copies.folder, "open-"));
     const target = join(folder, basename(source));
     await copies.copy(source, target);
-    created = target;
     // Mark first: neither system writes the mark to a read-only file.
     await copies.mark(target);
     await chmod(target, 0o444);
     return target;
   } catch (error) {
-    if (folder) await discardUnopenedCopy(folder, created).catch(() => undefined);
+    if (folder) await rm(folder, { recursive: true, force: true }).catch(() => undefined);
     throw new MarkedCopyError(error);
   }
 }
 
-async function removeRun(run: string) {
-  if (!(await isRealFolder(dirname(run))) || !(await isRealFolder(run))) return;
-  for (const name of await readdir(run)) {
-    if (/^open-[a-zA-Z0-9]{6}$/u.test(name))
-      await removeOpenedCopy(join(run, name)).catch(() => undefined);
-  }
-  await rmdir(run).catch(() => undefined);
-}
-
 /** At quit: this run's folder only. A copy another program holds open stays for the next start. */
 export async function removeMarkedCopies(copies: MarkedCopies): Promise<void> {
-  await removeRun(copies.folder);
+  if ((await isRealFolder(dirname(copies.folder))) && (await isRealFolder(copies.folder))) {
+    await rm(copies.folder, { recursive: true, force: true });
+  }
 }
 
 /** At start, after the instance lock: what earlier runs left, never this run's copies. */
 export async function removeEarlierMarkedCopies(copies: MarkedCopies): Promise<void> {
   const root = dirname(copies.folder);
   if (!(await isRealFolder(root))) return;
-  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
-  for (const entry of entries) {
-    if (entry.name === basename(copies.folder)) continue;
-    const path = join(root, entry.name);
-    if (entry.isSymbolicLink()) await unlink(path).catch(() => undefined);
-    else if (/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u.test(entry.name))
-      await removeRun(path).catch(() => undefined);
-  }
+  const names = await readdir(root).catch(() => []);
+  await Promise.all(
+    names
+      .filter((name) => name !== basename(copies.folder))
+      .map(async (name) => {
+        const path = join(root, name);
+        // Only a real folder is emptied. A link is removed itself.
+        await rm(path, { recursive: await isRealFolder(path), force: true }).catch(() => undefined);
+      }),
+  );
+}
+
+// A link here would lead outside, so dohc works only through a real folder.
+async function isRealFolder(path: string): Promise<boolean> {
+  const info = await lstat(path).catch(() => null);
+  return info !== null && !info.isSymbolicLink() && info.isDirectory();
 }

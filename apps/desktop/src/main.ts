@@ -399,7 +399,6 @@ import { canvasFileMoveOperations } from "./ipc/canvasFileMoveOperations";
 import { createCanvasFileMoves } from "./workspaces/canvasFileMoves";
 import { createShareChangeGate } from "./workspaces/shareChangeGate";
 import { createEditorDraftAsks } from "./window/editorDraftAsks";
-import { beginFileDrag } from "./window/nativeFileDrag";
 import { atOneVersion, createWorkspaceFilesIpc } from "./ipc/workspaceFilesIpc";
 import {
   removeEarlierMarkedCopies,
@@ -11674,11 +11673,6 @@ function registerIpcHandlers(): AgentDoors {
     dialog,
     shell,
     markedCopies,
-    beginFileDrag,
-    resolveReference: (workspace, reference) =>
-      withEngineAdapter(workspace, (adapter) =>
-        adapter.resolveWorkReference({ workspaceId: workspace.workspaceId, reference }),
-      ),
     withRendererWorkspaceOperation,
     exactRendererWorkspaceReferences,
     workspaceFileListings,

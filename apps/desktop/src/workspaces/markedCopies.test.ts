@@ -1,15 +1,5 @@
 import { execFile } from "node:child_process";
-import {
-  chmod,
-  mkdir,
-  readFile,
-  readdir,
-  rename,
-  stat,
-  symlink,
-  utimes,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
@@ -22,7 +12,6 @@ import {
   removeMarkedCopies,
   systemMarkedCopies,
 } from "./markedCopies";
-import { stageDragCopy } from "./openedCopy";
 import { withPrivacyDenial } from "./privacyDenial";
 import { createTestScratch } from "./testTemp";
 
@@ -44,95 +33,6 @@ function shown(error: unknown, platform: NodeJS.Platform) {
 }
 
 describe("marked copies", () => {
-  it.each(["discard", "quit", "restart"] as const)(
-    "keeps Save As files and replaced PDFs but removes the untouched drag copy on %s",
-    async (when) => {
-      const profile = await createTestScratch("drag-save-");
-      const run = unmarked(profile);
-      const bytes = Buffer.from("%PDF-1.7\nunsigned");
-      const first = await stageDragCopy(run.folder, "Plan.pdf", bytes);
-      const saved = join(dirname(first.file), "Signed.pdf");
-      await writeFile(saved, "signed");
-      const other = await stageDragCopy(run.folder, "Plan.pdf", bytes);
-      const renamed = join(dirname(other.file), "Previous.pdf");
-      await rename(other.file, renamed);
-      await writeFile(other.file, "%PDF-1.7\napproved");
-      await chmod(other.file, 0o444);
-      const edited = await stageDragCopy(run.folder, "Plan.pdf", bytes);
-      const original = await stat(edited.file);
-      await chmod(edited.file, 0o600);
-      await writeFile(edited.file, "%PDF-1.7\nreviewed");
-      await utimes(edited.file, original.atime, original.mtime);
-      await chmod(edited.file, 0o444);
-
-      if (when === "discard") {
-        await first.discard();
-        await other.discard();
-        await edited.discard();
-      } else if (when === "quit") await removeMarkedCopies(run);
-      else await removeEarlierMarkedCopies(unmarked(profile));
-
-      await expect(stat(first.file)).rejects.toMatchObject({ code: "ENOENT" });
-      expect(await readFile(saved, "utf8")).toBe("signed");
-      expect(await readFile(other.file, "utf8")).toBe("%PDF-1.7\napproved");
-      expect(await readFile(renamed)).toEqual(bytes);
-      expect(await readFile(edited.file, "utf8")).toBe("%PDF-1.7\nreviewed");
-    },
-  );
-
-  it("never mistakes a drag saved one folder up for a legacy shared copy on the next start", async () => {
-    const profile = await createTestScratch("drag-moved-");
-    const run = unmarked(profile);
-    const bytes = Buffer.from("%PDF-1.7\nplan");
-    const copy = await stageDragCopy(run.folder, "Plan.pdf", bytes);
-    const saved = join(dirname(dirname(copy.file)), "Keep.pdf");
-    await rename(copy.file, saved);
-    const shared = await markedCopyOf(run, saved);
-    await removeMarkedCopies(run);
-    await expect(stat(shared)).rejects.toMatchObject({ code: "ENOENT" });
-    await removeEarlierMarkedCopies(unmarked(profile));
-    expect(await readFile(saved)).toEqual(bytes);
-  });
-
-  it("skips a redirected drag folder and unrecognized files in an earlier run", async () => {
-    const profile = await createTestScratch("drag-link-");
-    const run = unmarked(profile);
-    const bytes = Buffer.from("%PDF-1.7\nplan");
-    const copy = await stageDragCopy(run.folder, "Plan.pdf", bytes);
-    const outside = join(profile, "outside");
-    await rename(dirname(copy.file), outside);
-    await symlink(outside, dirname(copy.file), linkType);
-    const old = join(run.folder, "open-abc123", ".dohc");
-    await mkdir(old, { recursive: true });
-    await writeFile(join(old, "Edited.pdf"), bytes);
-    await writeFile(join(run.folder, "notes.txt"), "keep");
-    await writeFile(join(dirname(run.folder), "draft.txt"), "draft");
-
-    await removeEarlierMarkedCopies(unmarked(profile));
-    expect(await readFile(join(outside, "Plan.pdf"))).toEqual(bytes);
-    expect(await readFile(join(old, "Edited.pdf"))).toEqual(bytes);
-    expect(await readFile(join(run.folder, "notes.txt"), "utf8")).toBe("keep");
-    expect(await readFile(join(dirname(run.folder), "draft.txt"), "utf8")).toBe("draft");
-  });
-
-  it("removes only the unfinished copy if marking fails before it becomes read-only", async () => {
-    const profile = await createTestScratch("marked-copy-failed-");
-    const original = join(profile, "Report.pdf");
-    await writeFile(original, "original");
-    const run = unmarked(profile);
-    let copy = "";
-    const mark = async (file: string) => {
-      copy = file;
-      await writeFile(join(dirname(file), "keep.txt"), "keep");
-      throw new Error("Mark failed");
-    };
-    await expect(markedCopyOf({ ...run, mark }, original)).rejects.toMatchObject({
-      name: "MarkedCopyError",
-    });
-    await expect(stat(copy)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(await readFile(join(dirname(copy), "keep.txt"), "utf8")).toBe("keep");
-  });
-
   it("copies into a fresh folder with the same name and bytes, and leaves the original alone", async () => {
     const scratch = await createTestScratch("marked-copy-");
     const original = join(scratch, "report.bin");

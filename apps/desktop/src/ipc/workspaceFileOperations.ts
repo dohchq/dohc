@@ -16,7 +16,6 @@ import {
   ExportWorkspaceZipResult,
   ExportDocumentFilePayload,
   ExportDocumentFileResult,
-  DragCanvasFilePayload,
   ImportWorkspaceFilesPayload,
   ImportWorkspaceFilesResult,
   ReadWorkspaceTextPayload,
@@ -144,14 +143,6 @@ export const workspaceFileOperations = {
     handlerCheck: dialogCheck,
     payload: ExportDocumentFilePayload,
     result: ExportDocumentFileResult,
-  },
-  dragCanvasFile: {
-    capabilityId: "document.file.export",
-    channel: "desktop:drag-canvas-file",
-    scope: "workspace",
-    guard: "active-workspace",
-    inactiveMessage: "Drag stopped because this window changed workspaces.",
-    payload: DragCanvasFilePayload,
   },
   importWorkspaceFiles: {
     capabilityId: "file.import",
