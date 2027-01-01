@@ -185,6 +185,7 @@ async function harness() {
     shareViewFiles: shareFiles,
     listWorkspaces: () => registered,
     ensureOwnedProjectionCurrent: repair,
+    withVersionLock: (_, work) => work("main"),
     renderHtmlToPdf: renderPdf,
     notifyRenderer: notify,
     largeFiles,
