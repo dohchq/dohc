@@ -17,9 +17,14 @@ import { canLinkInRoom } from "./CanvasRoom";
 import { ordinaryFile } from "./storyFiles";
 import type { CanvasContext } from "./types";
 
+export function CanvasListLinks({ ctx, children }: { ctx: CanvasContext; children: ReactNode }) {
+  const render = useCanvasListLinks(ctx);
+  return <TextValueLink.Provider value={render}>{children}</TextValueLink.Provider>;
+}
+
 // Only an exact work link in a text cell can open a source. A path typed
 // into a list is just text. Resolve again on each click, including after moves.
-export function CanvasListLinks({ ctx, children }: { ctx: CanvasContext; children: ReactNode }) {
+export function useCanvasListLinks(ctx: CanvasContext) {
   const { workspaceId, open, report, versionEpoch, canvasTitles } = ctx;
   const local = ctx.directOpen && !ctx.openVersion && canLinkInRoom(ctx.channel);
   const links = useWorkReferenceLinks(
@@ -36,8 +41,8 @@ export function CanvasListLinks({ ctx, children }: { ctx: CanvasContext; childre
     ctx.files,
     useContext(CanvasFileRevision),
   );
-  const render = useCallback(
-    (text: string, place: TextLinkPlace) => {
+  return useCallback(
+    (text: string, place: TextLinkPlace | "label") => {
       if (!text.startsWith("@[work:")) return null;
       const token = extractChatWorkReferenceTokens(text)[0];
       if (!token || token.text !== text) return null;
@@ -55,7 +60,6 @@ export function CanvasListLinks({ ctx, children }: { ctx: CanvasContext; childre
     },
     [local, links, workspaceId, canvasTitles],
   );
-  return <TextValueLink.Provider value={render}>{children}</TextValueLink.Provider>;
 }
 
 function FileLink({
@@ -69,7 +73,7 @@ function FileLink({
   canvasTitles: CanvasContext["canvasTitles"];
   links: WorkReferenceLinks;
   reference: string;
-  place: TextLinkPlace;
+  place: TextLinkPlace | "label";
 }) {
   const view = useWorkReferenceView(links, reference);
   const path = view?.open?.to === "file" ? view.open.path : undefined;
@@ -78,6 +82,7 @@ function FileLink({
   const folder = path ? dirnameOf(path) : "";
   const where = canvasFolderLabel(folder, canvasTitles) ?? folder;
   const name = path ? [fileDisplayName(path), where].filter(Boolean).join(" · ") : undefined;
+  if (place === "label") return <bdi>{name ?? "Finding file…"}</bdi>;
   // Keep the same keyboard target during a refresh, without showing the old path.
   const picture = path && place === "board" && isImage({ kind: "file", path });
   return (

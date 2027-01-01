@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createRecord } from "./helpers/dataCollection";
+import { editCell } from "./helpers/dataCollection";
 import { fileSetTrip } from "./fixtures/fileSetTrip";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
@@ -9,7 +9,6 @@ import {
   canvasWidget,
   cleanupDesktopWorkspace,
   createCanvas,
-  createCanvasList,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   placeCanvasFile,
@@ -257,34 +256,40 @@ test("drop files on an empty canvas and make a board from just two piles", async
 test("rehearse a change to a paired board and return to the untouched list", async () => {
   test.setTimeout(90_000);
   const workspace = await createTempWorkspace();
-  const desktop = await launchDesktopApp({ workspace });
+  let desktop: LaunchedDesktopApp | null = null;
   try {
+    await writeWorkspaceFiles(workspace, [{ path: "Crossing.md", contents: "- [ ] Ferry\n" }]);
+    desktop = await launchDesktopApp({ workspace });
     const { page } = desktop;
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     const canvas = page.locator("[data-current-canvas]");
     await openWorkspaceFromFirstRun(page, workspace);
-    await createCanvas(page);
-    const first = await createCanvasList(page, "Saturday", "Board");
-    await widgetMenu(first, "Show table beside board");
+    await button("Start with files").click();
+    await button("Crossing.md").click();
+    await button("Start with 1 file").click();
+    await button("Make a board").click();
+    await button("Checklist items").click();
+    await page.getByRole("textbox", { name: "Board name" }).fill("Saturday");
+    await button("Create board").click();
+    await widgetMenu(canvasWidget(page, "Saturday"), "Show table beside board");
     const widgets = canvas.locator('[data-cv-kind="table"]');
     const board = widgets.filter({ has: page.getByRole("list", { name: "Doing", exact: true }) });
     const table = widgets.filter({ has: page.getByRole("grid") });
-    await createRecord(table, "Ferry");
-    await page.keyboard.press("Escape");
     await expect(board.getByText("Ferry", { exact: true })).toBeVisible();
     await button("Canvas").click({ button: "right" });
     await page.getByRole("menuitem", { name: /Rehearse changes/ }).click();
     const review = page.getByRole("dialog", { name: "Rehearse changes" });
     await review.getByRole("textbox", { name: "Draft name" }).fill("Rain plan");
     await review.getByRole("checkbox", { name: /Saturday/ }).check();
+    await review.getByText("Preview all rows & fields").click();
+    await expect(review.getByRole("cell").getByText("Crossing", { exact: true })).toBeVisible();
     await button("Create draft").click();
     await expect(canvas).toHaveAccessibleName("Rain plan");
     await expect(widgets).toHaveCount(2);
     await cameraStill(page);
     await page.screenshot({ path: test.info().outputPath("rehearsal.png"), scale: "css" });
     await expect(board.getByText("Ferry", { exact: true })).toBeVisible();
-    await createRecord(table, "Bus");
-    await page.keyboard.press("Escape");
+    await editCell(table, table.getByRole("gridcell", { name: "Ferry", exact: true }), "Bus");
     await expect(board.getByText("Bus", { exact: true })).toBeVisible();
     await page
       .getByRole("group", { name: "Rehearsal" })
@@ -292,6 +297,12 @@ test("rehearse a change to a paired board and return to the untouched list", asy
       .click();
     const compare = page.getByRole("dialog", { name: "Compare rehearsal" });
     await expect(compare).toContainText("Bus");
+    const source = compare.getByRole("cell").filter({ hasText: "Crossing" });
+    await expect(source.getByText("Crossing", { exact: true })).toBeVisible();
+    const token = source.getByText(/^@\[work:/);
+    await expect(token).toBeHidden();
+    await source.getByText("Crossing", { exact: true }).click();
+    await expect(token).toBeVisible();
     await button("Go to original").click();
     await expect(canvas).toHaveAccessibleName("Canvas");
     await expect(table.getByText("Ferry", { exact: true })).toBeVisible();
