@@ -4,16 +4,22 @@ import {
   shareSenderLabel,
 } from "@dohc/security-contract/share-labels";
 import { isComposingKey } from "./ui/keys";
-import { useEscapeBack, useMouseBackButton } from "./useMouseBackButton";
+import { useEscapeBack } from "./useMouseBackButton";
 import { useRequestSequence } from "./useRequestSequence";
 import { isCloudSyncFolderCancelled } from "../ipc/errorWords";
 import { ipcErrorMessage } from "./ipcError";
-import { ArrowLeft, Check, FolderInput, FolderOpen, AppWindow } from "lucide-react";
-import { useContext, useEffect, useRef, useState } from "react";
+import { AppWindow, Check, FolderInput, FolderOpen } from "lucide-react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { bridge } from "./bridge";
 import { displayPath } from "./NewWorkspaceCard";
 import { CloudLogin } from "./CloudLogin";
-import { SHARE_ACCESS_WORDS } from "./shareAccess";
+import { CopiedFiles, OpenCard } from "./OpenCard";
+import {
+  SHARE_ACCESS_WORDS,
+  ShareAccessLevel,
+  SharePersonRow,
+  ShareSettingRow,
+} from "./shareAccess";
 import type {
   MountShareResult,
   RelayShareReceivedRow,
@@ -23,8 +29,8 @@ import type {
 import { parseShareCode } from "../workspaces/syncCode";
 import type { ConnectionNoticeHost } from "./shell/connectionNotices";
 import { ShellErrorReporter, type ReportShellFailure } from "./shell/useShellError";
-import { IconButton, PrimaryButton, SectionLabel } from "./ui/controls";
-import { FolderChip } from "./ui/Step";
+import { FieldError, GhostButton, PrimaryButton } from "./ui/controls";
+import { PathLine } from "./ui/PathLine";
 import {
   SEGMENT_TRACK,
   segmentOption,
@@ -105,14 +111,15 @@ export function shareLevel(share: RelayShareReceivedRow | null): ShareAccess | n
   return share === null || share.damaged ? null : share.access;
 }
 
+// Where each way of opening puts the share, for its tooltip.
 function openingWords(mode: "mount" | "separate", level: ShareAccess | null): string {
-  if (mode === "mount") return "Adds a read-only copy to this workspace.";
+  if (mode === "mount") return `Adds it to ${displayPath("shared-with-me/")} in this workspace.`;
   if (level === "edit") return "Opens as its own editable workspace.";
   return level === null ? "Opens as its own workspace." : "Opens as its own read-only workspace.";
 }
 
 const OPEN_MODES = [
-  { value: "mount", label: "Add to this workspace", icon: FolderInput },
+  { value: "mount", label: "Add read-only copy", icon: FolderInput },
   { value: "separate", label: "Open separately", icon: AppWindow },
 ] as const satisfies ReadonlyArray<SegmentedOption<"mount" | "separate">>;
 
@@ -128,7 +135,7 @@ export function OpenSharedView(
       share?: RelayShareReceivedRow;
     };
     // Present when opened from inside a workspace: enables the default
-    // "Add to this workspace" mode (a shared-with-me/ mount). Absent on
+    // "Add read-only copy" mode (a shared-with-me/ mount). Absent on
     // first-run, where there is no workspace to mount into yet.
     mountInto?: MountInto;
   } & ConnectionNoticeHost,
@@ -141,20 +148,21 @@ export function OpenSharedView(
   // share. `chosen` wins; `suggested` counts only for the share it answers.
   const [chosen, setChosen] = useState<string | null>(null);
   const [suggested, setSuggested] = useState<{ shareId: string; root: string } | null>(null);
-  const [settledSuggestionShareId, setSettledSuggestionShareId] = useState<string | null>(null);
   const [pickedMode, setPickedMode] = useState<"mount" | "separate" | null>(null);
   const [pastedLevels, setPastedLevels] = useState<ReadonlyMap<string, ShareAccess | null>>(
     () => new Map(),
   );
   const accessLookups = useRef(new Map<string, Promise<RelayShareReceivedRow | null>>());
   const [signingIn, setSigningIn] = useState(false);
+  const errorId = useId();
+  const codeErrorId = useId();
   const signInPanel = useRef<HTMLDivElement>(null);
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notCode, setNotCode] = useState(false);
   // How many files the open's first pull has read, while it runs.
   const [readFiles, setReadFiles] = useState<number | null>(null);
   const reportShellError = useContext(ShellErrorReporter);
-  useMouseBackButton(props.onBack);
   const sessionRef = useRequestSequence();
   const folderRequestRef = useRequestSequence();
   const suggestRequestRef = useRequestSequence();
@@ -248,7 +256,6 @@ export function OpenSharedView(
   // retires the request in flight, so an old answer never lands.
   useEffect(() => {
     const request = suggestRequestRef.next();
-    setSettledSuggestionShareId(null);
     if (mounting || shareId === null) return;
     void bridge()
       .getDefaultShareRoot({ shareId })
@@ -257,9 +264,6 @@ export function OpenSharedView(
       })
       .catch(() => {
         if (suggestRequestRef.isCurrent(request)) setSuggested(null);
-      })
-      .finally(() => {
-        if (suggestRequestRef.isCurrent(request)) setSettledSuggestionShareId(shareId);
       });
     // suggestRequestRef is a stable ref holder.
   }, [mounting, shareId]);
@@ -273,8 +277,6 @@ export function OpenSharedView(
   }, [opening, shareId]);
 
   const folder = chosen ?? (!mounting && suggested?.shareId === shareId ? suggested.root : null);
-  const checkingDefaultFolder =
-    !mounting && shareId !== null && settledSuggestionShareId !== shareId;
 
   async function chooseFolder() {
     const request = folderRequestRef.next();
@@ -292,6 +294,7 @@ export function OpenSharedView(
   async function open() {
     // Enter reaches here without the button, so the lookup gates both.
     if (opening || checkingAccess || shareCode.length === 0) return;
+    if (shareId === null) return setNotCode(true);
     if (!mounting && !folder) return;
     if (gate !== "signed-in") {
       setSigningIn(true);
@@ -342,59 +345,43 @@ export function OpenSharedView(
     gate !== "checking" &&
     !opening &&
     !checkingAccess &&
-    shareCode.length > 0 &&
+    shareId !== null &&
     (mounting || folder !== null);
-  const missingInputReason =
-    canOpen || gate === "checking" || opening || checkingAccess || checkingDefaultFolder
-      ? null
-      : shareCode.length === 0
-        ? !mounting && folder === null
-          ? "Paste a share code and choose a folder."
-          : "Paste a share code."
-        : !mounting && folder === null
-          ? "Choose an empty folder."
-          : null;
+  const shown = preview !== null && preview.shareId === shareId ? preview : null;
+  const subject = shown ? (shown.subjectName ?? shareSubjectFallback(shown.selector)) : null;
+  const sender = shown ? shareSenderLabel(shown.sharerName, shown.granterEmail) : null;
 
   return (
-    <div
-      data-testid="open-shared-view"
-      className="dohc-elevated flex w-105 max-w-full flex-col gap-4 rounded-xl border border-line bg-panel p-5"
+    <OpenCard
+      testId="open-shared-view"
+      title={(props.resolvedShare ? subject : null) ?? "Open a share"}
+      onBack={props.onBack}
+      leaveHint={opening ? `dohc keeps ${mounting ? "adding" : "opening"} the share.` : undefined}
     >
-      <div className="flex items-center gap-2">
-        <IconButton aria-label="Back" title="Back" onClick={props.onBack} className="shrink-0">
-          <ArrowLeft size={13} aria-hidden />
-        </IconButton>
-        <h2 className="m-0 text-base font-semibold text-ink">Open a share</h2>
-      </div>
-
-      <div className="flex flex-col gap-1.5">
-        <SectionLabel>Share code</SectionLabel>
-        {props.resolvedShare ? (
-          <div className="flex h-9 w-full items-center gap-2.5 rounded-md border border-line bg-bg px-3">
-            <code className="min-w-0 flex-1 truncate font-mono text-[13px] text-ink">
-              {props.resolvedShare.shareId}
-            </code>
-            <Check size={13} strokeWidth={2.2} aria-hidden className="shrink-0 text-success" />
-          </div>
-        ) : (
+      {props.resolvedShare ? null : (
+        <div className="flex flex-col gap-1.5">
           <div className="relative">
             <input
               data-testid="open-share-code"
               aria-label="Share code"
+              aria-invalid={notCode || undefined}
+              aria-describedby={notCode ? codeErrorId : undefined}
               value={code}
               onChange={(event) => {
                 setCode(event.currentTarget.value);
                 setError(null);
+                setNotCode(false);
               }}
+              onBlur={() => setNotCode(shareCode.length > 0 && shareId === null)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !isComposingKey(event)) void open();
               }}
-              placeholder="dohc-share:…"
+              placeholder="Share code"
               spellCheck={false}
               autoCapitalize="off"
               autoCorrect="off"
               autoFocus
-              className="h-9 w-full rounded-md border border-line bg-bg pl-3 pr-9 font-mono text-[13px] text-ink placeholder:text-subtle"
+              className="h-9 w-full rounded-lg border border-line bg-bg pl-3 pr-9 text-[13px] text-ink placeholder:text-subtle aria-invalid:border-danger!"
             />
             {shareId !== null ? (
               <Check
@@ -405,108 +392,98 @@ export function OpenSharedView(
               />
             ) : null}
           </div>
-        )}
-      </div>
-
-      {preview?.shareId === shareId && (
-        <div data-testid="open-share-summary" className="flex flex-col gap-0.5">
-          <p className="m-0 truncate text-[13px] font-medium text-ink">
-            {preview.subjectName ?? shareSubjectFallback(preview.selector)}
-          </p>
-          <p className="m-0 text-[12px] leading-4 text-muted [overflow-wrap:anywhere]">
-            {preview.damaged
-              ? `${shareAccessLabel(preview.access)} access`
-              : SHARE_ACCESS_WORDS[preview.access]}{" "}
-            · From {shareSenderLabel(preview.sharerName, preview.granterEmail)}
-          </p>
+          {notCode ? <FieldError id={codeErrorId}>This isn’t a share code.</FieldError> : null}
         </div>
       )}
-      {props.mountInto ? (
-        <div className="flex flex-col gap-1.5">
-          <SectionLabel>How to open</SectionLabel>
-          <div
-            className={`grid grid-cols-2 gap-1 ${SEGMENT_TRACK}`}
-            role="radiogroup"
-            aria-label="How to open it"
-            onKeyDown={modeGroup.onKeyDown}
-          >
-            {OPEN_MODES.map(({ value, label, icon: Icon }, index) => (
-              <button
-                key={value}
-                {...modeGroup.radio(index)}
-                data-testid={`open-share-mode-${value}`}
-                className={`flex h-9 items-center justify-center gap-2 text-xs font-medium ${segmentOption(!checkingAccess && mode === value)}`}
+
+      {shareId === null ? null : (
+        <div className="flex flex-col">
+          {shown && sender ? (
+            <div data-testid="open-share-summary">
+              {props.resolvedShare ? null : <ShareSettingRow name={subject!} />}
+              <SharePersonRow name={sender === "the owner" ? "The owner" : sender}>
+                <ShareAccessLevel>
+                  {shown.damaged
+                    ? shareAccessLabel(shown.access)
+                    : SHARE_ACCESS_WORDS[shown.access]}
+                </ShareAccessLevel>
+              </SharePersonRow>
+            </div>
+          ) : null}
+          {props.mountInto ? (
+            <div
+              className={`my-1 grid grid-cols-2 gap-1 ${SEGMENT_TRACK}`}
+              role="radiogroup"
+              aria-label="How to open it"
+              onKeyDown={modeGroup.onKeyDown}
+            >
+              {OPEN_MODES.map(({ value, label, icon: Icon }, index) => (
+                <button
+                  key={value}
+                  {...modeGroup.radio(index)}
+                  title={openingWords(value, level)}
+                  data-testid={`open-share-mode-${value}`}
+                  className={`flex h-8 items-center justify-center gap-2 text-xs font-medium ${segmentOption(!checkingAccess && mode === value)}`}
+                >
+                  <Icon size={14} strokeWidth={1.9} aria-hidden />
+                  {label}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {mounting ? null : (
+            <ShareSettingRow name="Folder">
+              <GhostButton
+                data-testid="open-share-choose-folder"
+                aria-label={folder ? "Change folder" : "Choose folder"}
+                title={folder ? displayPath(folder) : undefined}
+                disabled={opening}
+                onClick={() => void chooseFolder()}
+                className="-mr-2 min-w-0 max-w-[75%]"
               >
-                <Icon size={14} strokeWidth={1.9} aria-hidden />
-                {label}
-              </button>
-            ))}
-          </div>
-          {checkingAccess ? null : (
-            <p data-testid="open-share-mode-help" className="m-0 text-[12px] leading-4 text-muted">
-              {openingWords(mode, level)}
-            </p>
+                <FolderOpen
+                  size={13}
+                  strokeWidth={1.9}
+                  aria-hidden
+                  className="shrink-0 text-subtle"
+                />
+                {folder ? <PathLine path={displayPath(folder)} /> : "Choose…"}
+              </GhostButton>
+            </ShareSettingRow>
           )}
         </div>
-      ) : null}
-
-      <div className="flex flex-col gap-1.5">
-        <SectionLabel>{mounting ? "Destination" : "Folder"}</SectionLabel>
-        {mounting ? (
-          // Plain text, not a chip: there is nothing to change here.
-          <p className="m-0 flex h-9 items-center gap-2 px-0.5 text-[13px]">
-            <FolderOpen size={13} strokeWidth={1.9} aria-hidden className="shrink-0 text-subtle" />
-            <span className="text-ink">{displayPath("shared-with-me/")}</span>
-          </p>
-        ) : (
-          <FolderChip
-            folder={folder ? displayPath(folder) : null}
-            placeholder="Choose an empty folder"
-            testId="open-share-choose-folder"
-            disabled={opening}
-            onClick={() => void chooseFolder()}
-          />
-        )}
-      </div>
+      )}
 
       {error ? (
-        <p data-testid="open-share-error" role="alert" className="m-0 text-xs text-danger">
+        <FieldError id={errorId} testId="open-share-error">
           {error}
-        </p>
+        </FieldError>
       ) : null}
-      <div className="flex flex-col gap-2">
-        <PrimaryButton
-          type="button"
-          data-testid="open-share-start"
-          disabled={!canOpen}
-          aria-describedby={missingInputReason ? "open-share-missing-input" : undefined}
-          onClick={() => void open()}
-        >
-          {/* The busy label is the disabled button's reason, as it is while
-              opening, and it names no mode before the grant decides one. */}
-          {checkingAccess
-            ? "Checking share…"
-            : opening
-              ? mounting
-                ? "Adding share…"
-                : "Opening share…"
-              : mounting
-                ? "Add share"
-                : "Open share"}
-        </PrimaryButton>
-        {missingInputReason ? (
-          <p id="open-share-missing-input" className="m-0 text-xs leading-relaxed text-muted">
-            {missingInputReason}
-          </p>
-        ) : null}
-      </div>
+      <PrimaryButton
+        data-testid="open-share-start"
+        disabled={!canOpen}
+        aria-describedby={error ? errorId : undefined}
+        onClick={() => void open()}
+      >
+        {/* The busy label is the disabled button's reason, and it names no
+            mode before the grant decides one. */}
+        {checkingAccess
+          ? "Checking…"
+          : opening
+            ? mounting
+              ? "Adding…"
+              : "Opening…"
+            : mounting
+              ? "Add"
+              : "Open"}
+      </PrimaryButton>
 
       {signingIn && gate !== "signed-in" ? (
         <div
           ref={signInPanel}
           tabIndex={-1}
           aria-describedby="open-share-sign-in-description"
-          className="flex flex-col gap-2 rounded-md border border-line bg-bg p-3"
+          className="border-t border-line outline-none"
         >
           <p id="open-share-sign-in-description" className="sr-only">
             Shares are addressed to your account on the server. Sign in to that server to open this
@@ -522,21 +499,8 @@ export function OpenSharedView(
         </div>
       ) : null}
       {opening && readFiles !== null ? (
-        <p
-          data-testid="open-share-progress"
-          role="status"
-          className="m-0 text-xs tabular-nums text-muted"
-        >
-          {`Copied ${readFiles} ${readFiles === 1 ? "file" : "files"} so far.`}
-        </p>
+        <CopiedFiles count={readFiles} testId="open-share-progress" />
       ) : null}
-      {opening ? (
-        <p className="m-0 text-xs text-subtle">
-          {mounting
-            ? "If you go back, dohc keeps adding the share to shared-with-me/."
-            : `If you go back, dohc keeps opening the share into the folder you chose.`}
-        </p>
-      ) : null}
-    </div>
+    </OpenCard>
   );
 }

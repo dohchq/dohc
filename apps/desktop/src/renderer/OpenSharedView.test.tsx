@@ -104,7 +104,7 @@ describe("OpenSharedView", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("retires folder errors and pending picks when switching to Add to this workspace", async () => {
+  it("retires folder errors and pending picks when switching to Add read-only copy", async () => {
     const late = deferred<string>();
     bridgeMock.pickWorkspaceRoot
       .mockRejectedValueOnce(new Error("Picker failed"))
@@ -196,6 +196,19 @@ describe("OpenSharedView", () => {
       alreadyAdded: false,
       left: false,
     });
+  });
+
+  it("says a pasted text is not a share code and asks the server for nothing", async () => {
+    const user = userEvent.setup();
+    render(<OpenSharedView onWorkspaceReady={vi.fn()} onBack={vi.fn()} />);
+    const input = await screen.findByTestId("open-share-code");
+    await user.type(input, "https://drive.example/s/abc{Enter}");
+    expect(screen.getByRole("alert").textContent).toBe("This isn’t a share code.");
+    expect(bridgeMock.getRelayReceivedShare).not.toHaveBeenCalled();
+    expect(bridgeMock.openSharedView).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "dohc-share:share-a:http://r.test" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    await findFolder("/home/sam/dohc/shared/share-a");
   });
 
   it("never opens share B into the folder suggested for share A", async () => {
