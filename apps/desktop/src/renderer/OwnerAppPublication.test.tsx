@@ -1561,7 +1561,7 @@ describe("owner app publication", () => {
         publishBox({ links: [row], listed: () => [live, stored] });
         renderLocal();
         await openLocal();
-        const update = await within(linkRow()).findByRole("button", { name: "Publish changes" });
+        const update = await within(linkRow()).findByRole("button", { name: "Update" });
         await waitFor(() => expect((update as HTMLButtonElement).disabled).toBe(false));
         await userEvent.setup().click(update);
         await screen.findByRole("heading", { name: "Republish this revision" });
@@ -1570,7 +1570,7 @@ describe("owner app publication", () => {
         );
       });
 
-      it("says when the source changed since publishing, and Publish changes leaves replacing the old revision to the server", async () => {
+      it("says when the source changed since publishing, and Update leaves replacing the old revision to the server", async () => {
         const old = linkPublication("e".repeat(64), "f".repeat(64));
         let rows: Publication[] = [old];
         publishBox({
@@ -1584,7 +1584,7 @@ describe("owner app publication", () => {
             "Changes not published",
           ),
         );
-        const publish = within(linkRow()).getByRole("button", { name: "Publish changes" });
+        const publish = within(linkRow()).getByRole("button", { name: "Update" });
         await waitFor(() => expect((publish as HTMLButtonElement).disabled).toBe(false));
         await userEvent.setup().click(publish);
         await screen.findByRole("heading", { name: "Publish for anyone with the link" });
@@ -1810,11 +1810,11 @@ it("shows declared external calls on a staged review card and waits for verified
   expect(approve.disabled).toBe(false);
 });
 
-describe("appLinkUrl and Copy app link", () => {
+describe("appLinkUrl and Copy link", () => {
   const pubId = "c".repeat(64);
   const otherPubId = "d".repeat(64);
 
-  it("offers Copy app link only for verified active publications whose link URL is known", async () => {
+  it("offers Copy link only for verified active publications whose link URL is known", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn(async () => undefined);
     api.listRelayShareLinks.mockResolvedValue({
@@ -1865,7 +1865,7 @@ describe("appLinkUrl and Copy app link", () => {
       value: { writeText },
       configurable: true,
     });
-    const copyButtons = await screen.findAllByRole("button", { name: "Copy app link" });
+    const copyButtons = await screen.findAllByRole("button", { name: "Copy link" });
     expect(copyButtons).toHaveLength(1);
     await user.click(copyButtons[0]!);
     expect(writeText).toHaveBeenCalledWith(`https://share.example/s/secret?app=${pubId}#frag`);

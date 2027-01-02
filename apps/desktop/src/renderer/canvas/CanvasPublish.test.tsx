@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import type { IntakeRequest, IntakeResult, WorkspaceSummary } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { Overlay } from "../Overlay";
 import { CanvasPublish, CanvasSyncedPublishedApps } from "./CanvasPublish";
 import { useIntakeDelivery } from "./intakeDeliveryMonitor";
 afterEach(() => {
@@ -189,12 +190,17 @@ it("reviews locally and sends only the confirmed digest", async () => {
     }),
     form.appRoot,
   );
-  const button = await screen.findByRole("button", { name: "Publish app" });
+  const button = await screen.findByRole("button", { name: "Publish" });
   expect(screen.getByText("Requests")).toBeTruthy();
   expect(screen.getByText("Name")).toBeTruthy();
-  expect(screen.getByText("Select")).toBeTruthy();
+  expect(screen.getByText("Select · Required")).toBeTruthy();
   expect(screen.getByText("Multi-select")).toBeTruthy();
   expect(screen.queryByText("Text")).toBeNull();
+  // What publishing commits to shows without opening Details.
+  const kept = screen.getByText(/keeps submissions after the link ends/);
+  expect(kept.textContent).toContain("forms.example.test");
+  expect(kept.textContent).toContain("can contact other websites");
+  expect(kept.closest("details")).toBeNull();
   expect(publishIntake.mock.calls.map(([input]) => input.action)).toEqual(["list", "review"]);
   fireEvent.click(button);
   expect(publishIntake).toHaveBeenCalledWith({ action: "publish", workspaceId: "home", digest });
@@ -208,7 +214,7 @@ it("keeps End link reachable after removing an app and does not report an unconf
   fireEvent.click(await screen.findByText(form.appRoot));
   fireEvent.click(screen.getByRole("button", { name: "End link" }));
   expect(publishIntake.mock.calls.map(([input]) => input.action)).toEqual(["list", "review"]);
-  fireEvent.click(screen.getByRole("button", { name: "Confirm end" }));
+  fireEvent.click(screen.getByRole("button", { name: "End link" }));
   expect(await screen.findByText("Server disconnected")).toBeTruthy();
   expect(screen.getByRole("button", { name: "End link" })).toBeTruthy();
   expect(screen.queryByText(/Link ended\./)).toBeNull();
@@ -220,12 +226,35 @@ it("leaves a pending confirmation behind when switching forms in Published apps"
   const { publishIntake } = setup(async () => ({ account, items: [scoped, other] }));
   fireEvent.click(await screen.findByText(form.appRoot));
   fireEvent.click(await screen.findByRole("button", { name: "End link" }));
-  expect(screen.getByRole("button", { name: "Confirm end" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Back to published apps" }));
   fireEvent.click(await screen.findByText(other.appRoot));
   expect(await screen.findByRole("button", { name: "End link" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Confirm end" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   expect(publishIntake.mock.calls.some(([input]) => input.action === "end")).toBe(false);
+});
+
+it("steps back from ending a link on Escape before closing the panel", async () => {
+  vi.stubGlobal("dohcDesktop", {
+    publishIntake: async () => ({ account, items: [scoped] }),
+    onCloudSessionChanged: () => () => {},
+  });
+  const close = vi.fn();
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <Overlay onClose={close}>
+        <CanvasPublish workspaceId="home" appRoot={form.appRoot} />
+      </Overlay>
+    </WorkspaceSessionProvider>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "End link" }));
+  const escape = () =>
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  escape();
+  expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+  expect(close).not.toHaveBeenCalled();
+  escape();
+  expect(close).toHaveBeenCalledOnce();
 });
 
 it("drops an old home's late review and offers no action under another account", async () => {
@@ -240,14 +269,14 @@ it("drops an old home's late review and offers no action under another account",
     ...window.dohcDesktop,
     cloudStatus: async () => ({ connected: true, settled: true, ...account }),
   });
-  await screen.findByText(/Checking the draft/);
+  await screen.findByText(/Checking the app/);
   rerender(page("other"));
   await screen.findByText(/This account can’t manage/);
   expect(await screen.findByRole("button", { name: "Disconnect" })).toBeTruthy();
   await act(async () =>
     pending.resolve({ account, items: [], review: { ...form, digest: "a".repeat(64) } }),
   );
-  expect(screen.queryByRole("button", { name: /Publish app|Copy app link|End link/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Publish$|Copy link|End link/ })).toBeNull();
   expect(publishIntake.mock.calls.map(([input]) => input.action)).toEqual([
     "list",
     "review",
@@ -269,16 +298,16 @@ it("stops Try again for review when the draft changed after a failed publish", a
       ...(input.action === "review" ? { review: { ...form, digest } } : {}),
     };
   }, form.appRoot);
-  fireEvent.click(await screen.findByRole("button", { name: "Publish app" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Publish" }));
   expect((await screen.findByRole("alert")).textContent).toBe("Network interrupted.");
   const retry = await screen.findByRole("button", { name: "Try again" });
   digest = "b".repeat(64);
   publishIntake.mockClear();
   fireEvent.click(retry);
-  expect(await screen.findByRole("button", { name: "Publish app" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Publish" })).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(publishIntake.mock.calls.map(([input]) => input.action)).not.toContain("publish");
-  fireEvent.click(screen.getByRole("button", { name: "Publish app" }));
+  fireEvent.click(screen.getByRole("button", { name: "Publish" }));
   expect(publishIntake).toHaveBeenLastCalledWith({
     action: "publish",
     workspaceId: "home",

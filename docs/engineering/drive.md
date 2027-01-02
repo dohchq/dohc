@@ -436,7 +436,7 @@ This check uses the form that the desktop creates for a Collection.
 4. **Operator:** Open the app's review. Under **Publish**, choose **Create link** beside **Anyone with the link**.
    Check that the review says dohc made a view link to the app's folder, and that the table lists only the form's Adds records action, with a check under Link, Helpers, and You.
    Then choose **Publish**.
-5. **Operator:** Choose **Copy app link** beside **Anyone with the link**, and close the review.
+5. **Operator:** Choose **Copy link** beside **Anyone with the link**, and close the review.
 6. **Operator:** Open the link in a private browser window that is not signed in to Drive. The form opens.
    Enter `drive-entry-check-<UTC time>` as the Name, and choose **Submit**.
 7. **Operator:** On the desktop, open the Collection. Choose **Manage Collection**, then **Refresh**. Close the Collection and open it again.

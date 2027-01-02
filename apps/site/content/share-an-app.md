@@ -22,8 +22,8 @@ For example, [Lightbox](/examples/lightbox) has a photographer's studio and a cl
 
 1. On the app, choose **… → Publish app**.
 2. Under **Anyone with the link**, choose **Create link**. To reuse an existing view link for this folder, choose **Publish**.
-3. Review the files and the actions under **Workspace data access**. Even a view link can let visitors submit data through the app.
-4. Confirm with **Publish**, then choose **Copy app link**.
+3. Review the actions under **Workspace data access**, and the files under **Details**. Even a view link can let visitors submit data through the app.
+4. Confirm with **Publish**, then choose **Copy link**.
 
 ## Check what visitors can do
 
@@ -31,7 +31,7 @@ Open the link in a private browser window before sending it. For a client galler
 
 ## Update the app
 
-After editing the code, open **… → Publish app** again. Choose **Publish changes**, review the update and confirm with **Publish**. People can reopen the same link to see the update.
+After editing the code, open **… → Publish app** again. Choose **Update**, review the update and confirm with **Publish**. People can reopen the same link to see the update.
 
 ## Stop sharing
 

@@ -87,7 +87,7 @@ The Collection is already on the workspace's server, so publishing moves nothing
 Keep the server online while friends submit.
 Dataset records and uploaded files do not require ordinary file-share selectors.
 
-To update the app, run the same two commands, or choose **Publish changes** in the app's sharing dialog.
+To update the app, run the same two commands, or choose **Update** in the app's sharing dialog.
 The new version replaces the old one once its Collections are connected, so the link never opens an app without its records.
 The share link and app links copied from any earlier version open the new version.
 Someone with the old version open sees a message to reopen the share link.

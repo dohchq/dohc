@@ -1,11 +1,12 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { ArrowRight, Globe, LockKeyhole } from "lucide-react";
+import { Globe } from "lucide-react";
 import type { IntakeResult } from "../../ipc/bridgeContract";
 import { APP_LINK_SECRET, appLinkUrl } from "../appReviewCollectionContext";
 import { bridge } from "../bridge";
 import { CloudLogin } from "../CloudLogin";
 import { FIELD_TYPE_LABELS } from "../collections/FieldForm";
 import { ipcErrorMessage } from "../ipcError";
+import { EscapeStep } from "../Overlay";
 import { CopyButton } from "../ui/CopyButton";
 import { serverName } from "../workbench/accessReason";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -173,6 +174,7 @@ export function CanvasPublish({
       </>
     );
   const closed = ended || (syncedHome && !active);
+  const canUpdate = hasChanges && !review.error && !failure;
   return (
     <div className="cv-publish">
       {!appRoot && (
@@ -190,16 +192,13 @@ export function CanvasPublish({
           Back to published apps
         </button>
       )}
-      <h3>
-        <Globe size={16} />
-        {selected}
-      </h3>
+      <h3 title={selected}>{selected}</h3>
       {closed && (
         <p role="status">
-          Link ended. Your form and records stay here.{" "}
+          Link ended.
           {active &&
             !paused &&
-            "Keep this home open and stay signed in to receive remaining submissions."}
+            " Keep this home open and stay signed in to get the last submissions."}
         </p>
       )}
       {active && paused ? (
@@ -208,19 +207,19 @@ export function CanvasPublish({
         account &&
         active?.accountMatches &&
         active.problem && (
-          <section>
+          <div className="cv-publish-problem">
             <p role="status">
               Delivery paused.{" "}
               {active.problem === "fetch failed"
-                ? "Check your connection and try again."
+                ? "Check your connection."
                 : ipcErrorMessage(new Error(active.problem), "Check your connection.")}
             </p>
             {receive && (
-              <button className="cv-btn mt-2" disabled={busy} onClick={delivery.retry}>
-                {delivery.pending ? "Retrying delivery…" : "Retry delivery"}
+              <button className="cv-btn" disabled={busy} onClick={delivery.retry}>
+                {delivery.pending ? "Retrying…" : "Retry delivery"}
               </button>
             )}
-          </section>
+          </div>
         )
       )}
       {!account || (active && !active.accountMatches) ? (
@@ -228,7 +227,7 @@ export function CanvasPublish({
           {account && active ? (
             <p>
               This account can’t manage the link on {serverName(active.serverUrl)}. Disconnect to
-              switch, which pauses sync for every workspace on this computer.
+              switch accounts. That pauses sync for every workspace on this computer.
             </p>
           ) : active ? (
             <p>
@@ -236,7 +235,7 @@ export function CanvasPublish({
               submissions.
             </p>
           ) : (
-            <p>Sign in to publish this form. Your files stay on this computer.</p>
+            <p>Sign in to publish.</p>
           )}
           <CloudLogin
             embedded
@@ -248,73 +247,77 @@ export function CanvasPublish({
       ) : (
         !closed && (
           <>
-            <p>
-              {account.email} · {serverName(active?.serverUrl ?? account.serverUrl)}
-            </p>
-            {active?.phase === "live" ? (
+            {details && !confirm && (
               <p role="status">
-                <b>Published.</b>{" "}
-                {syncedHome
-                  ? "This form was published before sync. Publishing it again from its widget won’t update this link."
-                  : hasChanges
-                    ? "Your draft differs from the last confirmed version. Update it to share changes on the same link."
-                    : draft && !review.error && "Your draft matches the last confirmed version."}
+                {active?.phase === "live" && <b>Published. </b>}
+                Anyone with the link can add to <b>{details.listName}</b>. They can’t see it.
               </p>
-            ) : (
-              active && (
-                <p>
-                  Publishing was interrupted.{" "}
-                  {syncedHome
-                    ? "End this link and publish from the synced home."
-                    : "Review the same draft to finish or end this link."}
-                </p>
-              )
             )}
-            {details && (
-              <>
-                <section>
-                  <strong>{hasChanges && "Draft access · "}Anyone with the link</strong>
-                  <p>
-                    Can add records to <b>{details.listName}</b> using <code>{details.action}</code>
-                    .
-                  </p>
-                  <ul>
+            {active && !confirm && (active.phase !== "live" || syncedHome || canUpdate) && (
+              <p>
+                {active.phase !== "live"
+                  ? syncedHome
+                    ? "Publishing was interrupted. End this link, then publish from the widget."
+                    : "Publishing was interrupted. Publish again or end the link."
+                  : syncedHome
+                    ? "Published before sync. Publishing again won’t update this link."
+                    : "Update to publish your latest changes."}
+              </p>
+            )}
+            {draft && !confirm && (active?.phase !== "live" || hasChanges) && (
+              <p>
+                {serverName(active?.serverUrl ?? account.serverUrl)} keeps submissions after the
+                link ends. The app can contact other websites.
+              </p>
+            )}
+            {details && !confirm && (
+              <details>
+                <summary>{hasChanges ? "Update details" : "Details"}</summary>
+                <dl>
+                  <dt>Fields</dt>
+                  <dd>
                     {details.fields.map((field) => (
-                      <li key={field.fieldId}>
+                      <span key={field.fieldId}>
                         {field.name}
-                        {field.type && field.type !== "text" && (
-                          <small>{FIELD_TYPE_LABELS[field.type]}</small>
-                        )}
-                        {field.required && <small>Required</small>}
-                      </li>
+                        <small>
+                          {[
+                            field.type && field.type !== "text" && FIELD_TYPE_LABELS[field.type],
+                            field.required && "Required",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </small>
+                      </span>
                     ))}
-                  </ul>
-                  <p>Visitors can’t read, edit or delete records.</p>
-                </section>
+                  </dd>
+                  <dt>Files</dt>
+                  <dd>
+                    {details.files.map((file) => (
+                      <span key={file}>{file}</span>
+                    ))}
+                  </dd>
+                  <dt>Server</dt>
+                  <dd>{serverName(active?.serverUrl ?? account.serverUrl)}</dd>
+                  <dt>Account</dt>
+                  <dd>{account.email}</dd>
+                </dl>
                 <p>
-                  The server gets the app, its file names, the list name and field rules. It keeps
-                  submission history after the link ends. The app can contact other websites.
+                  The server gets this app, the list’s name and its field rules. Nothing else in
+                  this home is shared.
                 </p>
-                <details>
-                  <summary>App files ({details.files.length})</summary>
-                  {details.files.map((file) => (
-                    <code key={file}>{file}</code>
-                  ))}
-                </details>
-                <p className="cv-publish-private">
-                  <LockKeyhole size={15} />
-                  Shares no canvas, Room, private files or existing records.
-                </p>
-              </>
+              </details>
             )}
-            {review.pending && <p role="status">Checking the draft…</p>}
+            {review.pending && <p role="status">Checking the app…</p>}
             {review.error && <p role="alert">{reason(review.error)}</p>}
             {failure && <p role="alert">{failure.message}</p>}
             {confirm && (
-              <p>
-                Stops new visits and submissions, even from open forms. Copies and other websites
-                aren’t affected. You can’t reopen this link.
-              </p>
+              <>
+                <EscapeStep leave={busy ? null : () => setConfirm(false)} />
+                <p>
+                  Visits and submissions stop, even from open forms. You can’t reopen this link. The
+                  server keeps past submissions, and copies sent elsewhere stay.
+                </p>
+              </>
             )}
             <footer>
               {confirm ? (
@@ -323,32 +326,35 @@ export function CanvasPublish({
                     Cancel
                   </button>
                   <button className="cv-primary" disabled={busy} onClick={() => void change(true)}>
-                    {changing ? "Ending…" : "Confirm end"}
+                    {changing ? "Ending…" : "End link"}
                   </button>
                 </>
               ) : (
                 <>
                   {active && (
-                    <button className="cv-btn" disabled={busy} onClick={() => setConfirm(true)}>
+                    <button
+                      className="cv-btn cv-publish-end"
+                      disabled={busy}
+                      onClick={() => setConfirm(true)}
+                    >
                       End link
                     </button>
                   )}
                   {active?.phase === "live" && (
                     <CopyButton
-                      label="Copy app link"
+                      label="Copy link"
                       getText={copy}
                       primary={!hasChanges}
                       sensitive={APP_LINK_SECRET}
                     />
                   )}
-                  {hasChanges && !review.error && !failure && draft && (
+                  {canUpdate && draft && (
                     <button
                       className="cv-primary"
                       disabled={busy || review.pending}
                       onClick={() => void change(false)}
                     >
-                      {changing ? "Updating…" : "Update published app"}
-                      <ArrowRight size={15} />
+                      {changing ? "Updating…" : "Update"}
                     </button>
                   )}
                   {!syncedHome && (review.error || failure) && (
@@ -366,7 +372,7 @@ export function CanvasPublish({
                           void review.retry();
                         }}
                       >
-                        Review again
+                        Check again
                       </button>
                       {failure?.action === "publish" &&
                         !review.error &&
@@ -378,7 +384,6 @@ export function CanvasPublish({
                             onClick={() => void change(false, true)}
                           >
                             {changing ? "Publishing…" : "Try again"}
-                            <ArrowRight size={15} />
                           </button>
                         )}
                     </>
@@ -389,8 +394,7 @@ export function CanvasPublish({
                       disabled={busy || review.pending}
                       onClick={() => void change(false)}
                     >
-                      {changing ? "Publishing…" : "Publish app"}
-                      <ArrowRight size={15} />
+                      {changing ? "Publishing…" : "Publish"}
                     </button>
                   )}
                 </>
