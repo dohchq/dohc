@@ -50,6 +50,9 @@ export function EscapeStep(props: { leave: (() => void) | null }) {
   return <span ref={marker} hidden />;
 }
 
+/** Whether this renders inside an Overlay, and not on a page of its own. */
+export const useInDialog = () => useContext(EscapeSteps) !== null;
+
 // Marks every dialog's backdrop, for getElementsByClassName: the browser keeps
 // that list and searches the page again only after the page changes.
 export const MODAL_CLASS = "dohc-modal";
