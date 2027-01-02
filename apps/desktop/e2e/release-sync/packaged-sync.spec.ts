@@ -489,7 +489,11 @@ async function syncFromPrevious(
   if (early) {
     await page.getByTestId("activity-settings").click();
     await page.getByTestId("settings-nav-cloud").click();
-  } else await openCanvasSyncSettings(page);
+  } else {
+    // The first-run Settings button goes away as the new canvas opens.
+    await expect(page.getByRole("button", { name: "Workspace menu", exact: true })).toBeVisible();
+    await openCanvasSyncSettings(page);
+  }
   await page.getByTestId("settings-cloud-connect").click();
   await askToConnect(pc, person);
   await signUp(person, account);
