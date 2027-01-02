@@ -2,7 +2,7 @@ import { sharedCollectionFolders } from "@dohc/security-contract/share-selector"
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { isMain } from "../canvasLayout";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import { ArrowLeft, CloudOff, CloudUpload, Folder, LogIn, X, type LucideIcon } from "lucide-react";
+import { ArrowLeft, CloudUpload, Folder, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { withErrorWords } from "../ipc/errorWords";
 import { appShareNotices, type AppShareNotice } from "./appShareNotice";
@@ -843,31 +843,34 @@ function ShareSetup(props: {
       return null;
     case "not-synced":
       return (
-        <SetupBand
-          reason="not-synced"
-          icon={CloudOff}
-          action="Set up sync"
-          onStartSetup={props.onStartSetup}
-        >
-          <p className="m-0">
-            {props.canvas
-              ? "Sync uploads your whole home to your server: every canvas, Room and file, with History. Files stay here too. Lists move to the server and stay there if you turn sync off, with an offline copy here. People you invite next get only this canvas."
-              : "Sharing needs sync."}
-          </p>
-        </SetupBand>
+        <SetupStep reason="not-synced" action="Set up sync" onStartSetup={props.onStartSetup}>
+          {props.canvas ? (
+            <>
+              <p className="m-0">
+                Sharing needs sync, which uploads your whole home to your server. Lists stay there
+                even if you turn sync off. People you invite get only this canvas.
+              </p>
+              <details className="mt-2 text-[12px] leading-4 text-muted">
+                <summary className="w-fit cursor-pointer rounded-sm hover:text-ink">
+                  What uploads
+                </summary>
+                <p className="m-0 mt-1.5">
+                  Every canvas, Room and file, with History. Files stay here too. Lists move to the
+                  server, with an offline copy here.
+                </p>
+              </details>
+            </>
+          ) : (
+            <p className="m-0">Sharing needs sync.</p>
+          )}
+        </SetupStep>
       );
     case "signed-out":
       if (props.canvas && props.onConnected) {
         return (
-          <div
-            data-testid="share-setup"
-            data-reason="signed-out"
-            className="border-t border-line pt-3"
-          >
+          <div data-testid="share-setup" data-reason="signed-out">
             <p className="m-0 text-[13px] leading-5 text-ink">
-              Sign in to share this canvas.{" "}
-              {server ? "Use the account that syncs this home." : "Next, choose whether to sync."}{" "}
-              This invites no one yet.
+              {server ? "Sign in with the account that syncs this home." : "Sign in to share."}
             </p>
             <CloudLogin
               embedded
@@ -881,42 +884,33 @@ function ShareSetup(props: {
         );
       }
       return (
-        <SetupBand
-          reason="signed-out"
-          icon={LogIn}
-          action="Sign in"
-          onStartSetup={props.onStartSetup}
-        >
+        <SetupStep reason="signed-out" action="Sign in" onStartSetup={props.onStartSetup}>
           {server === null &&
           typeof context.facts.cloud === "object" &&
           !context.facts.cloud.workspaceSynced ? (
             <p className="m-0">Sign in to share.</p>
           ) : (
-            <>
-              <p className="m-0">
-                Signed out of{" "}
-                {server === null ? (
-                  "this workspace's server"
-                ) : (
-                  <span className="font-medium">{serverName(server)}</span>
-                )}
-                .
-              </p>
-              <p className="m-0 text-muted">Others may have access.</p>
-            </>
+            <p className="m-0">
+              Signed out of{" "}
+              {server === null ? (
+                "this workspace's server"
+              ) : (
+                <span className="font-medium">{serverName(server)}</span>
+              )}
+              . Others may have access.
+            </p>
           )}
-        </SetupBand>
+        </SetupStep>
       );
     case "other-account":
       return (
-        <SetupBand
+        <SetupStep
           reason="other-account"
-          icon={CloudOff}
           action="Sync and sharing"
           onStartSetup={props.onStartSetup}
         >
           <p className="m-0">{SYNC_UNCONFIRMED_ACCOUNT} Resume sync to share.</p>
-        </SetupBand>
+        </SetupStep>
       );
   }
 }
@@ -940,23 +934,20 @@ function NotSent(props: { target: RelayShareTarget; notSent: readonly string[] }
   );
 }
 
-function SetupBand(props: {
+function SetupStep(props: {
   reason: AccessReason;
-  icon: LucideIcon;
   action: string;
   onStartSetup: () => void;
   children: ReactNode;
 }) {
-  const Icon = props.icon;
   return (
     <div
       data-testid="share-setup"
       data-reason={props.reason}
-      className="flex flex-wrap items-center gap-3 border-t border-line pt-4 text-[13px] leading-5 text-ink"
+      className="flex flex-col gap-4 text-[13px] leading-5 text-ink"
     >
-      <Icon size={14} aria-hidden className="shrink-0 text-muted" />
-      <div className="min-w-0 flex-1 basis-36">{props.children}</div>
-      <PrimaryButton className="shrink-0" onClick={props.onStartSetup}>
+      <div>{props.children}</div>
+      <PrimaryButton className="self-end" onClick={props.onStartSetup}>
         {props.action}
       </PrimaryButton>
     </div>
