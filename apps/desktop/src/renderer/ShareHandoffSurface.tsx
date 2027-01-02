@@ -1,56 +1,32 @@
 import { shareSenderLabel } from "@dohc/security-contract/share-labels";
 import { isCloudSyncFolderCancelled } from "../ipc/errorWords";
 import type { RelayShareReceivedRow, ShareAccess } from "../ipc/bridgeContract";
-import { useMouseBackButton } from "./useMouseBackButton";
 import { useRequestSequence } from "./useRequestSequence";
-import { ArrowLeft } from "lucide-react";
-import { useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useId, useState, type ComponentProps, type ReactNode } from "react";
 import type { ShareHandoffStatus, WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
 import { CloudLogin } from "./CloudLogin";
 import { ipcErrorMessage } from "./ipcError";
-import { OpenSharedView, shareLevel, type MountedShare } from "./OpenSharedView";
+import { OpenSharedView, shareLevel } from "./OpenSharedView";
 import type { ConnectionNoticeHost } from "./shell/connectionNotices";
-import { CopyButton } from "./ui/CopyButton";
-import { FieldError, IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
-import { inputCount } from "./ui/inputCount";
+import { CopiedFiles, OpenCard } from "./OpenCard";
+import { SHARE_ACCESS_WORDS, ShareAccessLevel, SharePersonRow } from "./shareAccess";
+import { FieldError, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { CHATS_INVITATION_NOTE } from "../notices/noticeTarget";
 import { PendingState } from "./ui/PendingState";
 import { serverName } from "./workbench/accessReason";
 
-const REFUSED_COPY =
-  "dohc could not open this share link. It may have expired or already been used. Go back to the share page in your browser and choose Open in dohc again.";
+const REFUSED_COPY = "This link no longer works. Choose Open in dohc again in your browser.";
 const NETWORK_COPY = "dohc could not reach the server. Check your connection.";
 const BUSY_COPY = "The server is busy. Wait a few seconds.";
-const MISSING_COPY =
-  "dohc could not find this share in your account. The person who shared it may have ended it.";
-const CANVAS_ACCESS_COPY: Record<ShareAccess, string> = {
-  view: "You can view it.",
-  comment: "You can comment on it.",
-  edit: "You can edit it.",
-};
-// Why Chats has not shown the invitation. With chats off there is nothing to
-// read again, so `copy` stands alone, without Try again.
-export type HandoffChatsOutcome =
-  | { shareId: string; outcome: "absent" | "failed" | "late" }
-  | { shareId: string; outcome: "off"; copy: string };
-// What Chats found when it could not show the invitation. `late`: Chats did
-// not answer in time.
-const CHATS_OUTCOME_COPY = {
-  absent:
-    "This invitation is not in Chats for this account. The person who shared it may have ended it.",
-  failed: "dohc could not read Chats to find this invitation. Check your connection.",
-  late: "dohc could not open this invitation in Chats yet.",
-} as const;
-
+const MISSING_COPY = "This share isn’t for this account, or it has ended.";
 type ReceivedShareState =
   | { kind: "idle" }
   | { kind: "loading"; shareId: string }
   | { kind: "missing"; shareId: string; removed: string | null }
   | { kind: "failed"; shareId: string; message: string }
-  // `inputs` counts input before the lookup, so a click elsewhere during it
-  // keeps Join from taking focus.
-  | { kind: "chats"; shareId: string; inputs: number }
+  // A Group invitation or message request waits in Chats.
+  | { kind: "chats"; shareId: string }
   | {
       kind: "ready";
       shareId: string;
@@ -58,37 +34,52 @@ type ReceivedShareState =
     };
 
 async function lookupReceivedShare(shareId: string): Promise<ReceivedShareState> {
-  const inputs = inputCount();
   const result = await bridge().getRelayReceivedShare({ shareId });
   if (!result.found) return { kind: "missing", shareId, removed: result.removed?.message ?? null };
-  if ("chats" in result) return { kind: "chats", shareId, inputs };
+  if ("chats" in result) return { kind: "chats", shareId };
   return { kind: "ready", shareId, share: result.share };
 }
 
-function HandoffCard(props: { title: string; onBack?: () => void; children?: ReactNode }) {
-  useMouseBackButton(props.onBack);
+const handoffTitle = (canvas: boolean) => (canvas ? "Open a canvas" : "Open a share");
+
+function HandoffCard(props: {
+  title: string;
+  onBack: () => void;
+  leaveHint?: string | undefined;
+  children?: ReactNode;
+}) {
+  return <OpenCard testId="share-handoff-surface" {...props} />;
+}
+
+// Why the share did not open, and the one thing to try.
+function HandoffProblem(props: {
+  children: string;
+  retry?: { label: string; run: () => void } | undefined;
+}) {
   return (
-    <div
-      data-testid="share-handoff-surface"
-      className="dohc-elevated flex w-105 flex-col gap-3 rounded-xl border border-line bg-panel p-5"
-    >
-      <div className="flex items-center gap-2">
-        {props.onBack ? (
-          <IconButton aria-label="Back" title="Back" onClick={props.onBack} className="shrink-0">
-            <ArrowLeft size={13} aria-hidden />
-          </IconButton>
-        ) : null}
-        <h2 className="m-0 text-base font-semibold text-ink">{props.title}</h2>
-      </div>
-      {props.children}
-    </div>
+    <>
+      <p role="alert" className="m-0 text-[13px] leading-5 text-danger wrap-anywhere">
+        {props.children}
+      </p>
+      {props.retry ? (
+        <SecondaryButton className="self-end" onClick={props.retry.run}>
+          {props.retry.label}
+        </SecondaryButton>
+      ) : null}
+    </>
   );
 }
 
-function OpeningCard(props: { onBack: () => void }) {
+const HandoffNote = (props: { children: ReactNode; testId?: string }) => (
+  <p data-testid={props.testId} className="m-0 text-[13px] leading-5 text-ink wrap-anywhere">
+    {props.children}
+  </p>
+);
+
+function OpeningCard(props: { canvas: boolean; onBack: () => void }) {
   return (
-    <HandoffCard title="Opening share…" onBack={props.onBack}>
-      <PendingState label="Waiting for the server…" />
+    <HandoffCard title={handoffTitle(props.canvas)} onBack={props.onBack}>
+      <PendingState label="Opening…" />
     </HandoffCard>
   );
 }
@@ -155,36 +146,32 @@ function CanvasInvitationCard(props: {
     }
   }
 
-  if (phase === "checking") return <OpeningCard onBack={props.onBack} />;
+  if (phase === "checking") return <OpeningCard canvas onBack={props.onBack} />;
 
   const sender = shareSenderLabel(share.sharerName, share.granterEmail);
   return (
-    <HandoffCard title="Open a canvas" onBack={props.onBack}>
-      <p
-        data-testid="canvas-invitation"
-        className="m-0 text-[13px] leading-relaxed text-ink [overflow-wrap:anywhere]"
-      >
-        <strong>{sender === "the owner" ? "The owner" : sender}</strong> shared{" "}
-        {share.subjectName ? <strong>{share.subjectName}</strong> : "a canvas"} with you.{" "}
-        {accessConfirmed ? CANVAS_ACCESS_COPY[share.access] : null}
-      </p>
+    <HandoffCard
+      title={share.subjectName ?? "Shared canvas"}
+      onBack={props.onBack}
+      leaveHint={opening ? "dohc keeps opening the canvas." : undefined}
+    >
+      <div data-testid="canvas-invitation">
+        <SharePersonRow name={sender === "the owner" ? "The owner" : sender}>
+          {accessConfirmed ? (
+            <ShareAccessLevel>{SHARE_ACCESS_WORDS[share.access]}</ShareAccessLevel>
+          ) : null}
+        </SharePersonRow>
+      </div>
       {error ? <FieldError id={errorId}>{error}</FieldError> : null}
       <PrimaryButton
-        type="button"
         data-testid="canvas-invitation-open"
         disabled={opening}
         aria-describedby={error ? errorId : undefined}
         onClick={() => void open()}
       >
-        {opening ? "Opening canvas…" : "Open canvas"}
+        {opening ? "Opening…" : "Open canvas"}
       </PrimaryButton>
-      {opening ? (
-        <p role="status" className="m-0 text-xs tabular-nums text-muted">
-          {readFiles === null
-            ? "If you go back, dohc keeps opening the canvas."
-            : `Copied ${readFiles} ${readFiles === 1 ? "file" : "files"} so far. If you go back, dohc keeps opening the canvas.`}
-        </p>
-      ) : null}
+      {opening && readFiles !== null ? <CopiedFiles count={readFiles} /> : null}
     </HandoffCard>
   );
 }
@@ -195,16 +182,6 @@ export function ShareHandoffSurface(
     onWorkspaceReady: (workspace: Workspace) => void;
     onBack: () => void;
     onOpened: () => void;
-    // Shows Chats at a Group invitation or message request, where it waits
-    // with Join or Accept. Without it, the card says where to find it.
-    openInChats?: (invitation: { shareId: string; inputs: number }) => void;
-    // Why Chats has not shown it yet, and Try again, which reads Chats again.
-    chatsOutcome?: HandoffChatsOutcome;
-    onRetryChats?: () => void;
-    mountInto?: {
-      workspaceId: string;
-      onMounted: (mounted: MountedShare) => void;
-    };
   } & ConnectionNoticeHost,
 ) {
   // A new handoff can name the same share, and a single invitation survives
@@ -241,7 +218,6 @@ function HandoffContent(props: ComponentProps<typeof ShareHandoffSurface>) {
     kind: "idle",
   });
   const lookupRequest = useRequestSequence();
-  const errorId = useId();
   const [failedCall, setFailedCall] = useState<{ key: string; message: string } | null>(null);
   const statusKey =
     props.status.status === "idle" ? "idle" : `${props.status.status}:${props.status.statusId}`;
@@ -253,10 +229,6 @@ function HandoffContent(props: ComponentProps<typeof ShareHandoffSurface>) {
       setFailedCall({ key, message: ipcErrorMessage(error, "dohc could not open this share.") }),
     );
   };
-  // The acceptance card has no Back control; Cancel is its way out, so the
-  // mouse's back button follows Cancel there.
-  useMouseBackButton(props.status.status === "waiting-for-acceptance" ? props.onBack : undefined);
-
   useEffect(() => {
     const request = lookupRequest.next();
     if (shareId === null) {
@@ -284,111 +256,68 @@ function HandoffContent(props: ComponentProps<typeof ShareHandoffSurface>) {
     };
   }, [lookupAttempt, shareId]);
 
-  const chatsInvitation =
-    receivedShare.kind === "chats" &&
-    receivedShare.shareId === shareId &&
-    props.openInChats !== undefined
-      ? receivedShare
-      : null;
-  const opensInChats = chatsInvitation !== null;
-  const openInChats = useRef(props.openInChats);
-  openInChats.current = props.openInChats;
-  useEffect(() => {
-    if (chatsInvitation)
-      openInChats.current?.({ shareId: chatsInvitation.shareId, inputs: chatsInvitation.inputs });
-  }, [chatsInvitation]);
-
   if (props.status.status === "idle") return null;
+
+  const title = handoffTitle(!!invitation);
+  const problem = (children: string, retry?: { label: string; run: () => void }) => (
+    <HandoffCard title={title} onBack={props.onBack}>
+      <HandoffProblem retry={retry}>{children}</HandoffProblem>
+    </HandoffCard>
+  );
+  const lookUpAgain = (label: string) => ({
+    label,
+    run: () => setLookupAttempt((attempt) => attempt + 1),
+  });
 
   if (props.status.status === "waiting-for-sign-in") {
     return (
-      <HandoffCard title={invitation ? "Open a canvas" : "Open a share"} onBack={props.onBack}>
-        <p className="m-0 text-xs leading-relaxed text-muted">
-          {invitation
-            ? "Sign in with the email address the invitation was sent to."
-            : "Sign in to open the share from your browser."}
-        </p>
+      <HandoffCard title={title} onBack={props.onBack}>
+        {invitation ? <HandoffNote>Sign in with the email that was invited.</HandoffNote> : null}
         {signIn("sign-in")}
       </HandoffCard>
     );
   }
 
   if (props.status.status === "waiting-for-acceptance") {
-    const acceptanceStatus = props.status;
+    const { statusId, email } = props.status;
     return (
-      <HandoffCard title="Open a share">
-        <div className="flex flex-col gap-1 text-xs leading-relaxed text-muted">
-          <p className="m-0">Signed in as {acceptanceStatus.email}.</p>
-          <p className="m-0">Opening this shows your email to the person who shared it.</p>
-        </div>
-        {callError ? <FieldError id={errorId}>{callError}</FieldError> : null}
-        <div className="flex items-center justify-end gap-2">
-          <SecondaryButton type="button" onClick={props.onBack}>
-            Cancel
-          </SecondaryButton>
-          <PrimaryButton
-            type="button"
-            onClick={() =>
-              call(() => bridge().acceptShareHandoff({ statusId: acceptanceStatus.statusId }))
-            }
-          >
-            Open share
-          </PrimaryButton>
-        </div>
+      <HandoffCard title={title} onBack={props.onBack}>
+        <HandoffNote>The person who shared this will see your email, {email}.</HandoffNote>
+        {callError ? <HandoffProblem>{callError}</HandoffProblem> : null}
+        <PrimaryButton onClick={() => call(() => bridge().acceptShareHandoff({ statusId }))}>
+          Open share
+        </PrimaryButton>
       </HandoffCard>
     );
   }
 
   if (props.status.status === "redeeming") {
-    return <OpeningCard onBack={props.onBack} />;
+    return <OpeningCard canvas={!!invitation} onBack={props.onBack} />;
   }
 
   if (props.status.status === "failed-wrong-server" && invitation) {
     return (
-      <HandoffCard title="Open a canvas" onBack={props.onBack}>
-        <p role="alert" className="m-0 text-xs leading-relaxed text-ink [overflow-wrap:anywhere]">
-          This invitation is on {serverName(invitation.serverUrl)}. Disconnect from the server
-          below, then sign in there. The invitation waits here.
-        </p>
+      <HandoffCard title={title} onBack={props.onBack}>
+        <HandoffProblem>
+          {`This invitation is on ${serverName(invitation.serverUrl)}. Disconnect, then sign in there.`}
+        </HandoffProblem>
         {signIn("other-server")}
       </HandoffCard>
     );
   }
 
   if (props.status.status === "failed-wrong-server") {
-    return (
-      <HandoffCard title="Open a share" onBack={props.onBack}>
-        <p role="alert" className="m-0 text-xs leading-relaxed text-danger">
-          This share link belongs to {serverName(props.status.linkRelayUrl)}, not the server you are
-          signed in to. Sign in to that server, then choose Open in dohc again.
-        </p>
-      </HandoffCard>
+    return problem(
+      `This share is on ${serverName(props.status.linkRelayUrl)}. Sign in there, then choose Open in dohc again.`,
     );
   }
 
-  if (props.status.status === "failed-refused") {
-    return (
-      <HandoffCard title="Open a share" onBack={props.onBack}>
-        <div className="flex items-start gap-2">
-          <p role="alert" className="m-0 min-w-0 flex-1 text-xs leading-relaxed text-danger">
-            {REFUSED_COPY}
-          </p>
-          <CopyButton label="Copy" pinName iconOnly getText={() => REFUSED_COPY} />
-        </div>
-      </HandoffCard>
-    );
-  }
+  if (props.status.status === "failed-refused") return problem(REFUSED_COPY);
 
   if (props.status.status === "failed-network" || props.status.status === "failed-busy") {
-    return (
-      <HandoffCard title="Open a share" onBack={props.onBack}>
-        <p role="alert" className="m-0 text-xs leading-relaxed text-danger">
-          {callError ?? (props.status.status === "failed-busy" ? BUSY_COPY : NETWORK_COPY)}
-        </p>
-        <SecondaryButton type="button" onClick={() => call(() => bridge().retryShareHandoff())}>
-          Try again
-        </SecondaryButton>
-      </HandoffCard>
+    return problem(
+      callError ?? (props.status.status === "failed-busy" ? BUSY_COPY : NETWORK_COPY),
+      { label: "Try again", run: () => call(() => bridge().retryShareHandoff()) },
     );
   }
 
@@ -419,90 +348,37 @@ function HandoffContent(props: ComponentProps<typeof ShareHandoffSurface>) {
         onOpened={props.onOpened}
         onConnectionError={props.onConnectionError}
         initialServerUrl={props.initialServerUrl}
-        {...(props.mountInto ? { mountInto: props.mountInto } : {})}
       />
     );
   }
 
   if (receivedShare.kind === "missing" && receivedShare.shareId === shareId) {
+    const { removed } = receivedShare;
     return (
-      <HandoffCard title={invitation ? "Open a canvas" : "Open a share"} onBack={props.onBack}>
-        <p
-          role="alert"
-          className="m-0 text-xs leading-relaxed text-danger [overflow-wrap:anywhere]"
-        >
-          {receivedShare.removed ??
+      <HandoffCard title={title} onBack={props.onBack}>
+        <HandoffProblem retry={lookUpAgain("Check again")}>
+          {removed ??
             (invitation
               ? `This invitation isn’t for ${invitation.email ?? "this account"}, or it has ended.`
               : MISSING_COPY)}
-        </p>
-        <SecondaryButton type="button" onClick={() => setLookupAttempt((attempt) => attempt + 1)}>
-          Check again
-        </SecondaryButton>
-        {invitation && receivedShare.removed === null ? (
-          <>
-            <p className="m-0 text-xs leading-relaxed text-muted">
-              Sent to another address? Disconnect, then sign in with that one.
-            </p>
-            {signIn("other-account")}
-          </>
-        ) : null}
+        </HandoffProblem>
+        {invitation && removed === null ? signIn("other-account") : null}
       </HandoffCard>
     );
   }
 
-  if (receivedShare.kind === "chats" && receivedShare.shareId === shareId && !opensInChats) {
+  if (receivedShare.kind === "chats" && receivedShare.shareId === shareId) {
     return (
-      <HandoffCard title="Open a share" onBack={props.onBack}>
-        <p
-          role="status"
-          data-testid="handoff-opens-in-chats"
-          className="m-0 text-xs leading-relaxed text-muted"
-        >
-          {CHATS_INVITATION_NOTE}
-        </p>
-      </HandoffCard>
-    );
-  }
-
-  const chatsOutcome =
-    opensInChats && props.chatsOutcome?.shareId === shareId ? props.chatsOutcome : null;
-  if (chatsOutcome !== null) {
-    const copy =
-      chatsOutcome.outcome === "off" ? chatsOutcome.copy : CHATS_OUTCOME_COPY[chatsOutcome.outcome];
-    return (
-      <HandoffCard title="Open a share" onBack={props.onBack}>
-        <div className="flex items-start gap-2">
-          <p
-            role="alert"
-            data-testid={`handoff-chats-${chatsOutcome.outcome}`}
-            className="m-0 min-w-0 flex-1 text-xs leading-relaxed text-danger"
-          >
-            {copy}
-          </p>
-          <CopyButton label="Copy" pinName iconOnly getText={() => copy} />
+      <HandoffCard title={title} onBack={props.onBack}>
+        <div role="status">
+          <HandoffNote testId="handoff-opens-in-chats">{CHATS_INVITATION_NOTE}</HandoffNote>
         </div>
-        {chatsOutcome.outcome === "off" ? null : (
-          <SecondaryButton type="button" onClick={props.onRetryChats}>
-            Try again
-          </SecondaryButton>
-        )}
       </HandoffCard>
     );
   }
 
-  if (receivedShare.kind === "failed" && receivedShare.shareId === shareId) {
-    return (
-      <HandoffCard title={invitation ? "Open a canvas" : "Open a share"} onBack={props.onBack}>
-        <p role="alert" className="m-0 text-xs leading-relaxed text-danger">
-          {receivedShare.message}
-        </p>
-        <SecondaryButton type="button" onClick={() => setLookupAttempt((attempt) => attempt + 1)}>
-          Try again
-        </SecondaryButton>
-      </HandoffCard>
-    );
-  }
+  if (receivedShare.kind === "failed" && receivedShare.shareId === shareId)
+    return problem(receivedShare.message, lookUpAgain("Try again"));
 
-  return <OpeningCard onBack={props.onBack} />;
+  return <OpeningCard canvas={!!invitation} onBack={props.onBack} />;
 }

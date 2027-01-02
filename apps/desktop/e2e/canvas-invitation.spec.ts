@@ -169,10 +169,9 @@ test("@canvas-cutover-shares an email invitation opens its canvas on a computer 
 
     const guest = await launch(guestTemp, link);
     await test.step("a first launch of dohc shows the invitation, not an empty start", async () => {
-      await expect(card(guest.page)).toContainText(
-        "Sign in with the email address the invitation was sent to.",
-        { timeout: 30_000 },
-      );
+      await expect(card(guest.page)).toContainText("Sign in with the email that was invited.", {
+        timeout: 30_000,
+      });
       await expect(guest.page.getByTestId("cloud-server-url")).toHaveValue(stack!.relayUrl);
       await shoot(guest.page, "invitation-first-launch");
       const approvalPage = await browserPage();
@@ -184,8 +183,8 @@ test("@canvas-cutover-shares an email invitation opens its canvas on a computer 
     await test.step("the card names the canvas and who shared it, and one press opens it", async () => {
       const invitation = guest.page.getByTestId("canvas-invitation");
       await expect(invitation).toContainText(ownerAccount.email, { timeout: 60_000 });
-      await expect(invitation).toContainText(title);
-      await expect(invitation).toContainText("You can comment on it.");
+      await expect(card(guest.page).getByRole("heading", { name: title })).toBeVisible();
+      await expect(invitation).toContainText("Can comment");
       // Any website can open a dohc link, so nothing is copied before the press.
       expect(await receivedCopies(guest.page)).toBe(0);
       await shoot(guest.page, "invitation-card");

@@ -52,7 +52,7 @@ function receivedShare(shareId: string, shareCode: string, grantId = `grant-${sh
   };
 }
 
-it("opens an Edit handoff as a standalone live view while mounts remain read-only", async () => {
+it("opens an Edit handoff as a standalone live view", async () => {
   bridgeMock.getRelayReceivedShare.mockResolvedValue({
     found: true,
     share: { ...receivedShare("share-edit", "edit-code"), access: "edit" },
@@ -64,7 +64,6 @@ it("opens an Edit handoff as a standalone live view while mounts remain read-onl
       onWorkspaceReady={onWorkspaceReady}
       onBack={() => {}}
       onOpened={() => {}}
-      mountInto={{ workspaceId: "host", onMounted: vi.fn() }}
     />,
   );
   const user = userEvent.setup();
@@ -72,7 +71,6 @@ it("opens an Edit handoff as a standalone live view while mounts remain read-onl
   expect(
     [...screen.getByTestId("open-share-summary").children].map((line) => line.textContent),
   ).toEqual(["Trip plans", "Can edit · From Ana (granter@dohc.test)"]);
-  expect(screen.getByTestId("open-share-mode-separate").getAttribute("aria-checked")).toBe("true");
   await user.click(screen.getByTestId("open-share-choose-folder"));
   await user.click(screen.getByTestId("open-share-start"));
   await waitFor(() =>
@@ -138,14 +136,12 @@ describe("ShareHandoffSurface", () => {
     );
 
     expect(screen.getByRole("heading", { name: "Open a share" })).toBeTruthy();
-    expect(screen.getByText("Signed in as current-account@dohc.test.")).toBeTruthy();
     expect(
-      screen.getByText("Opening this shows your email to the person who shared it."),
+      screen.getByText(
+        "The person who shared this will see your email, current-account@dohc.test.",
+      ),
     ).toBeTruthy();
-    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
-      "Cancel",
-      "Open share",
-    ]);
+    expect(bridgeMock.acceptShareHandoff).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "Open share" }));
     expect(bridgeMock.acceptShareHandoff).toHaveBeenCalledOnce();
@@ -153,7 +149,7 @@ describe("ShareHandoffSurface", () => {
       statusId: "accept-current",
     });
 
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Back" }));
     expect(onBack).toHaveBeenCalledOnce();
   });
 
@@ -223,12 +219,10 @@ describe("a canvas invitation", () => {
       new Error("This share ended before it could be opened. Ask the owner to share again."),
     );
     const { onOpened, onWorkspaceReady } = showInvitation();
-    expect((await screen.findByTestId("canvas-invitation")).textContent).toContain(
-      "You can view it.",
-    );
+    expect((await screen.findByTestId("canvas-invitation")).textContent).toContain("Can view");
     await userEvent.click(screen.getByRole("button", { name: "Open canvas" }));
     const alert = await screen.findByRole("alert");
-    expect(document.body.textContent).not.toContain("You can view it.");
+    expect(document.body.textContent).not.toContain("Can view");
     expect(screen.queryByRole("button", { name: "Open canvas" })).toBeNull();
     expect(alert.textContent).toBe(removal.removed.message);
     expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
@@ -248,7 +242,7 @@ describe("a canvas invitation", () => {
     const { onOpened } = showInvitation();
     await userEvent.click(await screen.findByRole("button", { name: "Open canvas" }));
     expect((await screen.findByRole("alert")).textContent).toContain("Check your connection.");
-    expect(document.body.textContent).not.toContain("You can view it.");
+    expect(document.body.textContent).not.toContain("Can view");
     expect(onOpened).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Open canvas" }));
     await waitFor(() => expect(onOpened).toHaveBeenCalledOnce());
@@ -271,9 +265,7 @@ describe("a canvas invitation", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Open canvas" }));
     await waitFor(() => expect(bridgeMock.getRelayReceivedShare).toHaveBeenCalledTimes(2));
     replace(next);
-    expect((await screen.findByTestId("canvas-invitation")).textContent).toContain(
-      "You can comment on it.",
-    );
+    expect((await screen.findByTestId("canvas-invitation")).textContent).toContain("Can comment");
     await act(async () => recheck.resolve(removal));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(bridgeMock.openSharedView).toHaveBeenCalledOnce();
