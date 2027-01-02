@@ -37,7 +37,7 @@ dohc app createLink '{"workspaceId":"WORKSPACE_ID","appRoot":"accounting/portal"
 1. Choose **+ → Apps** and select `accounting/portal`. On the report, choose **… → Publish app**.
 2. Under **Anyone with the link**, select **Choose a link**. Under **Who can open it**, pick the view link for `accounting`.
 3. Select **Prepare app**. Review the files and data access, then select **Publish**.
-4. Choose **Copy app link** and check the reports in a private browser window before sending the link.
+4. Choose **Copy link** and check the reports in a private browser window before sending the link.
 
 The accountant can read the ledger, trial balance, income statement and balance sheet. They can't post entries.
 

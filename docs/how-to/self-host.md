@@ -432,16 +432,16 @@ The release includes the isolated app runtime. The release build checks its comp
 To publish a local form without syncing the workspace, use one generated create action with text fields.
 
 1. On the form widget, choose **… → Publish app**.
-2. Sign in to the server and review the compiled app, list and fields.
-3. Choose **Publish app** to confirm, then **Copy app link**.
+2. Sign in to the server and open **Details** to review the app, list and fields.
+3. Choose **Publish**, then **Copy link**.
 
 Anyone with the link can submit, even while your computer is off.
 Open the home while signed in to receive submissions.
 Local records stay on your computer. The server keeps a history of submissions.
 
-To share edits on the same link, choose **Update published app**.
+To share edits on the same link, choose **Update**.
 To stop access, choose **dohc → Settings → Published apps**, select the form and
-choose **End link**, then **Confirm end**. You can do this even after removing its widget.
+choose **End link**, then **End link** again. You can do this even after removing its widget.
 The app and records remain in your home.
 
 ### Serve published apps behind Cloudflare

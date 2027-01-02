@@ -476,7 +476,7 @@ export function OwnerAppReviewDialog(
   const [notice, setNotice] = useState<string | null>(null);
   const [publications, setPublications] = useState<Publication[]>([]);
   const [pendingWithdraw, setPendingWithdraw] = useState<Publication[] | null>(null);
-  // The versions Publish changes replaces. The server ends them once the new one is live, and their links open it.
+  // The versions Update replaces. The server ends them once the new one is live, and their links open it.
   const [supersedes, setSupersedes] = useState<Publication[]>([]);
   // A link made here, with its URL from createLink, until the link list reads it back.
   const [createdLink, setCreatedLink] = useState<{ grantId: string; url: string } | null>(null);
@@ -1582,11 +1582,12 @@ export function OwnerAppReviewDialog(
 
   const localView = view === "local" && !prepared;
   // A candidate under review lists the files Approve changes binds; the source check's list is the fallback.
-  const paths = localView
-    ? (staged?.sourcePaths ??
-      (needsCandidate ? localCandidate?.sourcePaths : undefined) ??
-      review?.source?.sourcePaths)
-    : undefined;
+  const paths =
+    localView && !props.publishOnly
+      ? (staged?.sourcePaths ??
+        (needsCandidate ? localCandidate?.sourcePaths : undefined) ??
+        review?.source?.sourcePaths)
+      : undefined;
   const shown = (path: string) =>
     path.startsWith(`${props.appRoot}/`) ? path.slice(props.appRoot.length + 1) : path;
   // What the app may use now is always its approval's, whatever its source or a staged review asks for.
@@ -1692,7 +1693,7 @@ export function OwnerAppReviewDialog(
   // Unknown source counts as current, so a failed check never claims changes.
   const current = (rows: OwnPublication[]) =>
     sourceRevision === null || rows.some((row) => row.sourceRevision === sourceRevision);
-  const folderScope = `Anyone with the link can view files in ${props.appRoot}, even if you cancel before publishing the app.`;
+  const folderScope = `The link opens the files in ${props.appRoot}, even if you don’t publish.`;
   const newLinkNote = `dohc made a view link to ${folder}. Only you have it until you copy it.`;
   // A link made for this folder alone. The quick path reuses it instead of making another.
   const folderLink =
@@ -1769,7 +1770,7 @@ export function OwnerAppReviewDialog(
         <CopyButton
           key={copyUrl}
           size="row"
-          label="Copy app link"
+          label="Copy link"
           sensitive={APP_LINK_SECRET}
           disabled={rowBusy}
           getText={() => copyUrl}
@@ -1778,7 +1779,7 @@ export function OwnerAppReviewDialog(
       {current(rows)
         ? null
         : publishChanges
-          ? rowButton("Publish changes", publishChanges)
+          ? rowButton("Update", publishChanges)
           : rowButton("Choose a link")}
       <SecondaryButton
         size="row"
@@ -1911,21 +1912,25 @@ export function OwnerAppReviewDialog(
           aria-modal="true"
           aria-labelledby="app-publication-title"
           data-testid="app-publication-dialog"
-          className="dohc-elevated flex max-h-[calc(100vh-128px)] w-[min(520px,calc(100vw-32px))] flex-col gap-6 overflow-y-auto rounded-xl border border-line bg-panel p-6 text-left"
+          className="dohc-elevated flex max-h-[calc(100vh-128px)] w-[min(520px,calc(100vw-32px))] flex-col gap-5 overflow-y-auto rounded-xl border border-line bg-panel p-6 text-left"
         >
           {/* The title, then Close, then the files toggle, so Tab follows the header the way it reads. */}
-          <header className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3">
-            <span className="row-span-2 grid size-9 place-items-center rounded-lg bg-panel-2 text-muted">
-              <AppWindow size={18} aria-hidden />
-            </span>
+          <header
+            className={`grid items-start gap-x-3 ${props.publishOnly ? "grid-cols-[minmax(0,1fr)_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto]"}`}
+          >
+            {props.publishOnly ? null : (
+              <span className="row-span-2 grid size-9 place-items-center rounded-lg bg-panel-2 text-muted">
+                <AppWindow size={18} aria-hidden />
+              </span>
+            )}
             <h2
               ref={heading}
               tabIndex={-1}
               id="app-publication-title"
               className="m-0 truncate text-base font-semibold text-ink"
-              title={title}
+              title={props.publishOnly ? `Publish ${title}` : title}
             >
-              {title}
+              {props.publishOnly ? `Publish ${title}` : title}
             </h2>
             <IconButton
               aria-label="Close"
@@ -1935,7 +1940,9 @@ export function OwnerAppReviewDialog(
             >
               <X size={14} aria-hidden />
             </IconButton>
-            <div className="col-span-2 col-start-2 mt-1 flex min-w-0 items-center gap-3 text-[12px] text-muted empty:hidden">
+            <div
+              className={`${props.publishOnly ? "col-span-2" : "col-span-2 col-start-2"} mt-1 flex min-w-0 items-center gap-3 text-[12px] text-muted empty:hidden`}
+            >
               {main ? null : (
                 <span className="min-w-0 truncate" title={props.version?.name}>
                   {props.version?.name ? `Version: ${props.version.name}` : "Not Main"}
@@ -2278,10 +2285,10 @@ export function OwnerAppReviewDialog(
                 </>
               )}
               {showLinks ? (
-                <section aria-labelledby="app-links-title">
-                  <h3 id="app-links-title" className="m-0 mb-2 text-[13px] font-medium text-ink">
-                    Publish
-                  </h3>
+                <section aria-label="Publish">
+                  {props.publishOnly ? null : (
+                    <h3 className="m-0 mb-2 text-[13px] font-medium text-ink">Publish</h3>
+                  )}
                   {linksSignedOut && connect ? (
                     <div
                       data-testid="app-links-signed-out"
@@ -2336,7 +2343,7 @@ export function OwnerAppReviewDialog(
                   ) : (
                     <ul
                       data-testid="app-publish-rows"
-                      className="m-0 list-none divide-y divide-line rounded-lg border border-line bg-bg p-0"
+                      className={`m-0 list-none p-0 ${props.publishOnly ? "[&>li]:px-0" : "divide-y divide-line rounded-lg border border-line bg-bg"}`}
                     >
                       <AudienceRow
                         icon={LinkIcon}
@@ -2345,7 +2352,7 @@ export function OwnerAppReviewDialog(
                         {...linkRowState()}
                       />
                       {phonesRow}
-                      <li className="flex items-center justify-end px-1.5 py-1">
+                      <li className={props.publishOnly ? "-ml-2" : "flex justify-end px-1.5 py-1"}>
                         <GhostButton disabled={rowBusy} onClick={manage}>
                           Manage publications
                         </GhostButton>
@@ -2369,13 +2376,7 @@ export function OwnerAppReviewDialog(
                 </p>
               ) : null}
               {status}
-              {props.publishOnly ? (
-                <footer className="flex justify-end gap-2">
-                  <PrimaryButton disabled={committing} onClick={props.onClose}>
-                    Done
-                  </PrimaryButton>
-                </footer>
-              ) : (
+              {props.publishOnly ? null : (
                 /* A failed action shows right above the button that retries it, so the two stay one part. */
                 <div className="flex flex-col gap-2">
                   {approveFailed !== null ? (
@@ -2518,18 +2519,15 @@ export function OwnerAppReviewDialog(
               >
                 {reactivating ? "Republish this revision" : "Publish for anyone with the link"}
               </h3>
-              <p className="m-0 text-[13px] text-ink">
-                {reactivating
-                  ? "Later source edits aren’t included."
-                  : "Later edits wait until you publish changes."}
-              </p>
-              <div className="text-[12px] text-muted">
-                <span className="font-medium text-ink">Link</span>
-                <p className="m-0 break-words">
+              {reactivating ? (
+                <p className="m-0 text-[13px] text-ink">Later source edits aren’t included.</p>
+              ) : null}
+              <div className="text-[13px] text-muted">
+                <p className="m-0 break-words text-ink">
                   {liveLink ? linkLabel(liveLink, links) : preparedLink}
                 </p>
                 {preparedNote ? (
-                  <p data-testid="app-publication-link-note" className="m-0 mt-1 text-ink">
+                  <p data-testid="app-publication-link-note" className="m-0 mt-1">
                     {preparedNote}
                   </p>
                 ) : null}
@@ -2537,23 +2535,6 @@ export function OwnerAppReviewDialog(
               {prepared.likelySecrets.length > 0 ? (
                 <LikelySecretsWarning secrets={prepared.likelySecrets} />
               ) : null}
-              <details className="text-[12px] text-muted">
-                <summary className="cursor-pointer">
-                  {prepared.sourcePaths.length === 1
-                    ? "1 file included"
-                    : `${prepared.sourcePaths.length} files included`}
-                </summary>
-                <ul
-                  data-testid="app-publication-source-paths"
-                  className="mb-0 mt-2 max-h-40 list-none overflow-y-auto rounded-md border border-line bg-bg p-2 text-[12px] text-muted"
-                >
-                  {prepared.sourcePaths.map((path) => (
-                    <li key={path} className="break-all">
-                      {path}
-                    </li>
-                  ))}
-                </ul>
-              </details>
               <div className="flex flex-col gap-3 text-[13px] text-muted">
                 <h3 className="m-0 text-[13px] font-medium text-ink">Workspace data access</h3>
                 {prepared.capabilities.length === 0 ? (
@@ -2591,8 +2572,18 @@ export function OwnerAppReviewDialog(
                 />
               </div>
               <details className="text-[12px] text-muted">
-                <summary className="cursor-pointer">Publication revision</summary>
-                <dl className="space-y-2 font-mono">
+                <summary className="cursor-pointer">Details</summary>
+                <ul
+                  data-testid="app-publication-source-paths"
+                  className="my-2 max-h-40 list-none overflow-y-auto rounded-md border border-line bg-bg p-2 text-[12px] text-muted"
+                >
+                  {prepared.sourcePaths.map((path) => (
+                    <li key={path} className="break-all">
+                      {path}
+                    </li>
+                  ))}
+                </ul>
+                <dl className="m-0 space-y-2 font-mono">
                   <div>
                     <dt>Version</dt>
                     <dd className="m-0 break-all">{prepared.versionId}</dd>
@@ -2779,7 +2770,7 @@ export function OwnerAppReviewDialog(
                                 <CopyButton
                                   key={directAppUrl}
                                   size="row"
-                                  label="Copy app link"
+                                  label="Copy link"
                                   sensitive={APP_LINK_SECRET}
                                   disabled={!!busy || responsesBusy}
                                   getText={() => directAppUrl}

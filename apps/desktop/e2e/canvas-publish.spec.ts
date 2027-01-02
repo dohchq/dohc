@@ -363,26 +363,29 @@ window.addEventListener("message",event=>{
 
     await test.step("Closing the review publishes nothing", async () => {
       const dialog = await openPublish();
-      await expect(dialog.getByRole("button", { name: "Copy app link" })).toHaveCount(0);
+      await expect(dialog.getByRole("button", { name: "Copy link" })).toHaveCount(0);
       await closePanel();
       expectNothingPrivateIn("relay", await relayBytes());
     });
 
     const appUrl = await test.step("Review and publish the app, then copy its link", async () => {
       const dialog = await openPublish();
-      // The review names the server, the list and exactly the fields a visitor fills in.
+      // The review names the server and what it keeps, the list, and the fields a visitor fills in.
+      await expect(dialog.getByText(/keeps submissions after the link ends/)).toBeVisible();
       await expect(dialog).toContainText(new URL(proxy.origin).host);
       await expect(dialog).toContainText(LIST);
-      await expect(dialog).toContainText("Name");
-      await expect(dialog).toContainText("Request");
+      await dialog.getByText("Details", { exact: true }).click();
+      await expect(dialog.getByText("Name", { exact: true })).toBeVisible();
+      await expect(dialog.getByText("Request", { exact: true })).toBeVisible();
+      await expect(dialog.getByText("Nothing else in this home is shared.")).toBeVisible();
       expectNothingPrivateIn("review", await dialog.innerText());
       await page.screenshot({ path: info.outputPath("1-review.png") });
-      await dialog.getByRole("button", { name: "Publish app", exact: true }).click();
+      await dialog.getByRole("button", { name: "Publish", exact: true }).click();
       await expect(dialog.getByText(/Publishing was interrupted/)).toBeVisible();
-      await expect(dialog.getByRole("button", { name: "Copy app link" })).toHaveCount(0);
+      await expect(dialog.getByRole("button", { name: "Copy link" })).toHaveCount(0);
       await closePanel();
       await openPublish();
-      await dialog.getByRole("button", { name: "Publish app", exact: true }).click();
+      await dialog.getByRole("button", { name: "Publish", exact: true }).click();
       const url = await copyAppLink(info, desktop!.app, dialog);
       const registrations = writes
         .filter((request) => request.startsWith("/sync/workspaces\n"))
@@ -501,7 +504,7 @@ window.addEventListener("message",event=>{
       await showCanvas(shop);
       const dialog = await openPublish();
       await expect(dialog.getByText(/This account can’t manage/)).toBeVisible();
-      await expect(dialog.getByRole("button", { name: /Copy app link|End link/ })).toHaveCount(0);
+      await expect(dialog.getByRole("button", { name: /Copy link|End link/ })).toHaveCount(0);
       expect(await ownerCount(name)).toBe(0);
       await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();
       // This account's own server stays filled in, with Drive one step away.
@@ -535,22 +538,18 @@ window.addEventListener("message",event=>{
         `\n(() => { const note = document.createElement("p"); note.textContent = "Updated form v2"; document.body.prepend(note); })();\n`,
       );
       const dialog = await openPublish();
-      await expect(
-        dialog.getByRole("button", { name: "Update published app", exact: true }),
-      ).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Update", exact: true })).toBeVisible();
       loseUpdateReply = true;
-      await dialog.getByRole("button", { name: "Update published app", exact: true }).click();
-      await expect(dialog.getByRole("button", { name: "Review again" })).toBeVisible();
+      await dialog.getByRole("button", { name: "Update", exact: true }).click();
+      await expect(dialog.getByRole("button", { name: "Check again" })).toBeVisible();
       expect(loseUpdateReply).toBe(false);
       const duringRetry = await visitor();
       await openAppLink(duringRetry, appUrl);
       await expect(formOf(duringRetry).getByText("Updated form v2")).toBeVisible();
       await duringRetry.close();
-      await dialog.getByRole("button", { name: "Review again" }).click();
-      await dialog.getByRole("button", { name: "Update published app", exact: true }).click();
-      await expect(
-        dialog.getByRole("button", { name: "Update published app", exact: true }),
-      ).toHaveCount(0);
+      await dialog.getByRole("button", { name: "Check again" }).click();
+      await dialog.getByRole("button", { name: "Update", exact: true }).click();
+      await expect(dialog.getByRole("button", { name: "Update", exact: true })).toHaveCount(0);
       const updatedUrl = await copyAppLink(info, desktop!.app, dialog);
       expect(updatedUrl).toBe(appUrl);
       await closePanel();
@@ -569,11 +568,11 @@ window.addEventListener("message",event=>{
       await expect(form.getByRole("button", { name: "Submit", exact: true })).toBeEnabled();
 
       const dialog = await openPublish();
-      await expect(dialog.getByRole("button", { name: "Copy app link" })).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Copy link" })).toBeVisible();
       await dialog.getByRole("button", { name: "End link", exact: true }).click();
       await page.screenshot({ path: info.outputPath("2-end-link.png") });
-      await dialog.getByRole("button", { name: "Confirm end", exact: true }).click();
-      await expect(dialog.getByRole("button", { name: "Copy app link" })).toHaveCount(0);
+      await dialog.getByRole("button", { name: "End link", exact: true }).click();
+      await expect(dialog.getByRole("button", { name: "Copy link" })).toHaveCount(0);
       await expect(dialog.getByRole("status")).toContainText("Link ended.");
       await closePanel();
 

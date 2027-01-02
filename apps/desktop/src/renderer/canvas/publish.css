@@ -4,22 +4,14 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
   color: var(--cv-muted);
-  & h3, & footer, & li, & .cv-publish-private {display:flex; gap:8px; align-items:center}
-  & h3, & strong, & b, & li, & footer {color:var(--cv-ink)}
-  & h3 {font-size:15px}
-  & svg {flex:none}
-  & section {border:1px solid var(--cv-line);padding:12px 14px;border-radius:12px;background:var(--cv-card)}
-  & ul {margin:8px 0;padding:0}
-  & li {padding:5px 0;border-top:1px solid var(--cv-line)}
-  & small {margin-left:auto;color:var(--cv-muted)}
-  & summary {
-    cursor:pointer;color:var(--cv-ink);border-radius:6px;
-    &:hover {background:var(--cv-hover)}
-    &:active {background:var(--dohc-selected)}
-  }
-  & details[open] summary::marker {color:var(--cv-accent)}
-  & details code {display:block;user-select:text}
-  & .cv-publish-private {align-items:baseline}
-  & footer {justify-content:flex-end}
+  & h3, & b, & dd, & footer {color:var(--cv-ink)}
+  & h3 {font-size:13px;font-weight:500}
+  & summary {cursor:pointer;width:fit-content;padding-right:6px;border-radius:6px;&:hover {color:var(--cv-ink)}}
+  & dl {display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 18px;margin:10px 0}
+  & dd {margin:0;user-select:text;& span {display:flex;justify-content:space-between;gap:12px}}
+  & small {flex:none;color:var(--cv-muted)}
+  & footer {display:flex;gap:8px;align-items:center;justify-content:flex-end}
+  & .cv-publish-end {margin:0 auto 0 -10px;color:var(--cv-muted)}
+  & .cv-publish-problem {display:flex;gap:12px;align-items:center;justify-content:space-between;& .cv-btn {flex:none;color:var(--cv-ink)}}
   & [role=alert] {color:light-dark(#96390c,#ffad80)}
 }

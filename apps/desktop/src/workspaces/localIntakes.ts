@@ -85,7 +85,7 @@ const IntakeSchema = z.strictObject({
   registered: z.literal(true).optional(),
   grant: z.strictObject({ shareId: label, grantId: label }).optional(),
   publicationId: label.optional(),
-  /** First published ID on this link, so Copy app link always returns the exact same URL across updates. */
+  /** First published ID on this link, so Copy link always returns the exact same URL across updates. */
   linkPublicationId: label.optional(),
   phase: z.enum(PHASES),
 });

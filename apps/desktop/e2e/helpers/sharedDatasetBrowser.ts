@@ -30,7 +30,7 @@ export async function copyAppLink(testInfo: TestInfo, app: ElectronApplication, 
   const url = await holdSystemClipboard(testInfo, async (remainingMs) => {
     await app.evaluate(({ clipboard }) => clipboard.writeText(""));
     await row
-      .getByRole("button", { name: "Copy app link", exact: true })
+      .getByRole("button", { name: "Copy link", exact: true })
       .click({ timeout: remainingMs() });
     await expect
       .poll(() => app.evaluate(({ clipboard }) => clipboard.readText()), { timeout: remainingMs() })
