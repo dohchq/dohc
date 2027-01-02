@@ -78,14 +78,12 @@ export function CanvasFirstRun(props: {
         />
         {route === "share" ? (
           <Overlay onClose={closeRoute} panelProps={dialogPanel("Open a share")}>
-            <div className="dohc-elevated w-[min(480px,calc(100vw-32px))] rounded-xl border border-line bg-panel p-5">
-              <OpenSharedView
-                onWorkspaceReady={props.onWorkspaceReady}
-                onBack={closeRoute}
-                onConnectionError={connectionNotices.reporter(reopen("share"))}
-                initialServerUrl={retryServerUrl}
-              />
-            </div>
+            <OpenSharedView
+              onWorkspaceReady={props.onWorkspaceReady}
+              onBack={closeRoute}
+              onConnectionError={connectionNotices.reporter(reopen("share"))}
+              initialServerUrl={retryServerUrl}
+            />
           </Overlay>
         ) : route === "join" ? (
           <Overlay

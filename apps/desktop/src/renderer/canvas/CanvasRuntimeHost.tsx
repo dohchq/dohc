@@ -2058,42 +2058,40 @@ export function CanvasRuntimeHost(props: {
 
       {dialog.openShare ? (
         <Overlay onClose={() => closeDialog("openShare")} panelProps={dialogPanel("Open a share")}>
-          <div className="dohc-elevated w-[min(480px,calc(100vw-32px))] rounded-xl border border-line bg-panel p-5">
-            <DialogBoundary>
-              <LazyOpenSharedView
-                resolvedShare={
-                  dialog.openShare === "blank" ? undefined : dialog.openShare.resolvedShare
-                }
-                level={dialog.openShare === "blank" ? undefined : dialog.openShare.level}
-                onBack={() => closeDialog("openShare")}
-                onOpened={() => closeDialog("openShare")}
-                onWorkspaceReady={(opened) => {
-                  const openShare = dialog.openShare;
+          <DialogBoundary onClose={() => closeDialog("openShare")}>
+            <LazyOpenSharedView
+              resolvedShare={
+                dialog.openShare === "blank" ? undefined : dialog.openShare.resolvedShare
+              }
+              level={dialog.openShare === "blank" ? undefined : dialog.openShare.level}
+              onBack={() => closeDialog("openShare")}
+              onOpened={() => closeDialog("openShare")}
+              onWorkspaceReady={(opened) => {
+                const openShare = dialog.openShare;
+                closeDialog("openShare");
+                const target =
+                  openShare && openShare !== "blank"
+                    ? (openShare.controls ??
+                      (openShare.path
+                        ? ({ to: "file", path: openShare.path } as const)
+                        : undefined))
+                    : undefined;
+                props.onSwitchWorkspace(opened, target);
+              }}
+              mountInto={{
+                workspaceId,
+                onMounted: (mounted) => {
                   closeDialog("openShare");
-                  const target =
-                    openShare && openShare !== "blank"
-                      ? (openShare.controls ??
-                        (openShare.path
-                          ? ({ to: "file", path: openShare.path } as const)
-                          : undefined))
-                      : undefined;
-                  props.onSwitchWorkspace(opened, target);
-                }}
-                mountInto={{
-                  workspaceId,
-                  onMounted: (mounted) => {
-                    closeDialog("openShare");
-                    void notices.shareMounts.reloadShareMounts();
-                    void deskRef.current?.refreshFiles();
-                    const added = addedShareNotice(mounted, () => {
-                      void notices.openShareToEdit({ shareId: mounted.shareId, path: null });
-                    });
-                    notices.showSuccess(added.message, undefined, undefined, added.action);
-                  },
-                }}
-              />
-            </DialogBoundary>
-          </div>
+                  void notices.shareMounts.reloadShareMounts();
+                  void deskRef.current?.refreshFiles();
+                  const added = addedShareNotice(mounted, () => {
+                    void notices.openShareToEdit({ shareId: mounted.shareId, path: null });
+                  });
+                  notices.showSuccess(added.message, undefined, undefined, added.action);
+                },
+              }}
+            />
+          </DialogBoundary>
         </Overlay>
       ) : null}
 

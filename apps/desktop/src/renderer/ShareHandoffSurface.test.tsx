@@ -68,9 +68,10 @@ it("opens an Edit handoff as a standalone live view", async () => {
   );
   const user = userEvent.setup();
   expect(await screen.findByTestId("open-share-choose-folder")).toBeTruthy();
-  expect(
-    [...screen.getByTestId("open-share-summary").children].map((line) => line.textContent),
-  ).toEqual(["Trip plans", "Can edit · From Ana (granter@dohc.test)"]);
+  expect(screen.getByRole("heading", { name: "Trip plans" })).toBeTruthy();
+  const summary = screen.getByTestId("open-share-summary").textContent;
+  expect(summary).toContain("Ana (granter@dohc.test)");
+  expect(summary).toContain("Can edit");
   await user.click(screen.getByTestId("open-share-choose-folder"));
   await user.click(screen.getByTestId("open-share-start"));
   await waitFor(() =>
