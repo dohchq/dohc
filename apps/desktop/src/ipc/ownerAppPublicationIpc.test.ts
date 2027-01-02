@@ -334,7 +334,7 @@ it("lets an agent update what a canvas recipient has, and leaves the first inclu
   };
   const agent = (request: object) => h.cli("w", request);
   const refusal =
-    "Only a person can include it, in dohc: open the canvas, choose Share, then Manage apps in that person’s menu.";
+    "Only a person can include it, in dohc: open the canvas, choose Share, then Apps… in that person’s menu.";
   await expect(include(agent, null)).rejects.toThrow(
     `This app asks to use Responses, and no one has shared that yet. ${refusal}`,
   );

@@ -316,17 +316,15 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await expect(sheet.getByRole("heading", { name: `Share ${title}` })).toBeVisible();
     const pricesRow = sheet.getByTestId(`canvas-share-list-${prices.datasetId}`);
     const stockRow = sheet.getByTestId(`canvas-share-list-${stock.datasetId}`);
-    await expect(pricesRow).toContainText("Not shared", { timeout: 30_000 });
-    await sheet.getByRole("button", { name: "Include Stock" }).click();
-    await expect(stockRow).not.toContainText("Not shared");
-    const preview = sheet.getByRole("region", { name: "What this invitation includes" });
-    const entry = (name: string) => preview.getByRole("listitem").filter({ hasText: name });
-    await expect(entry("Stock")).toContainText("View only");
-    await expect(entry("Prices")).toContainText("List left out");
-    await expect(entry("Plan")).toContainText("shared if synced");
+    // What the invitation includes shows once an address is typed.
+    await sheet.getByTestId("share-email").fill(`${RECIPIENT}@dohc.test`);
+    const includeStock = stockRow.getByRole("switch", { name: "Include Stock" });
+    await expect(pricesRow.getByRole("switch")).not.toBeChecked({ timeout: 30_000 });
+    await includeStock.click();
+    await expect(includeStock).toBeChecked();
+    await expect(pricesRow.getByRole("switch")).not.toBeChecked();
     // Files kept outside the canvas stay out until the owner moves each one in, by name.
     const outside = sheet.getByRole("region", { name: "Files outside this canvas" });
-    await expect(outside).toContainText("They won’t see Supplier or Menu.");
     await expect(outside.getByRole("button", { name: "Move Supplier here" })).toBeVisible({
       timeout: 30_000,
     });
@@ -340,7 +338,8 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await sheet.getByRole("button", { name: "Close" }).click();
     await tabs.getByRole("button", { name: title, exact: true }).click({ button: "right" });
     await desk.getByRole("menuitem", { name: "Share canvas…" }).click();
-    await sheet.getByRole("button", { name: "Include Stock" }).click();
+    await sheet.getByTestId("share-email").fill(`${RECIPIENT}@dohc.test`);
+    await includeStock.click();
     await outside.getByRole("button", { name: "Move Menu here" }).click({ timeout: 30_000 });
     await expect(outside.getByRole("button", { name: "Move Menu back" })).toBeVisible({
       timeout: 30_000,
@@ -352,16 +351,15 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await expect(outside.getByRole("button", { name: "Move Menu back" })).toBeVisible({
       timeout: 30_000,
     });
-    await expect(outside).toContainText("They won’t see Supplier.");
-    await expect(entry("Menu")).toContainText("shared if synced");
-    await expect(entry("Supplier")).toHaveCount(0);
-    await expect(preview).toContainText("All history");
-    await expect(preview).not.toContainText("Secret price");
+    await expect(outside.getByRole("button", { name: "Move Supplier here" })).toBeVisible();
+    await expect(sheet.getByRole("region", { name: "Always included" })).toContainText(
+      "Room history",
+    );
+    await expect(sheet).not.toContainText("Secret price");
     await sheet.screenshot({ path: test.info().outputPath("invitation.png") });
     // One click shares, at View.
-    await sheet.getByTestId("share-email").fill(`${RECIPIENT}@dohc.test`);
     await sheet.getByTestId("share-create").click();
-    await expect(sheet.getByTestId("share-invited")).toContainText(`${RECIPIENT}@dohc.test`, {
+    await expect(sheet.getByTestId("share-people")).toContainText(`${RECIPIENT}@dohc.test`, {
       timeout: 30_000,
     });
     await expect(sheet.getByTestId("share-automation-warning")).toHaveCount(0);
@@ -440,12 +438,12 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await sheet.getByTestId("share-email").fill(`${EDITOR}@dohc.test`);
     await sheet.getByTestId("share-access").click();
     await desk.getByTestId("share-access-edit").click();
-    await sheet.getByRole("button", { name: "Include Stock" }).click();
+    await includeStock.click();
+    await stockRow.getByRole("button", { name: "Read only in Stock" }).click();
     await stockRow.getByRole("checkbox", { name: /^Edit record/ }).check();
-    await expect(entry("Stock")).toContainText("Can read and change records");
-    await expect(entry("Prices")).toContainText("List left out");
+    await expect(pricesRow.getByRole("switch")).not.toBeChecked();
     await sheet.getByTestId("share-create").click();
-    await expect(sheet.getByTestId("share-invited")).toContainText(`${EDITOR}@dohc.test`, {
+    await expect(sheet.getByTestId("share-people")).toContainText(`${EDITOR}@dohc.test`, {
       timeout: 30_000,
     });
     await expect(sheet.getByTestId("share-automation-warning")).toHaveCount(0);

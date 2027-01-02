@@ -161,7 +161,7 @@ export function CanvasShareApps({
               same.
             </p>
           ) : (
-            <p className="m-0 text-muted">Place an app on this canvas to include it.</p>
+            <p className="m-0 text-muted">No apps on this canvas.</p>
           )}
           {current.references.map((reference) => {
             const appRoot = current.roots.get(reference);

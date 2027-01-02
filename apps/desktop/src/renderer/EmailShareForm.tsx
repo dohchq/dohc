@@ -1,8 +1,18 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Check } from "lucide-react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   MAX_CANVAS_SHARE_LISTS,
   SHARE_ACCESS_VALUES,
 } from "@dohc/security-contract/share-selector";
+import { EscapeStep } from "./Overlay";
 import { isComposingKey } from "./ui/keys";
 import type {
   CreateRelaySharePayload,
@@ -26,7 +36,7 @@ import { ipcErrorMessage } from "./ipcError";
 import { FieldError, PrimaryButton, RetryRow } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
 import { nextInvitationCopy } from "./invitationCopy";
-import { SHARE_ACCESS_DESCRIPTIONS, ShareAccessMenu } from "./shareAccess";
+import { ShareAccessMenu } from "./shareAccess";
 import { INVITATION_SECRET } from "./shareCopySecrets";
 import { useRequestSequence } from "./useRequestSequence";
 import { isEmail } from "./workbench/memberPicker";
@@ -50,11 +60,10 @@ const NO_ROOM = "This canvas's Room isn't on your server yet. Share turns on whe
 // A canvas share also offers Comment, which lets the person post in its Room.
 export function accessOptions(
   target: RelayShareTarget,
-): ReadonlyArray<{ value: ShareAccess; description: string; testId: string }> {
+): ReadonlyArray<{ value: ShareAccess; testId: string }> {
   const levels = target.kind === "paths" && target.canvas ? SHARE_ACCESS_VALUES : CORE_LEVELS;
   return levels.map((value) => ({
     value,
-    description: SHARE_ACCESS_DESCRIPTIONS[value],
     testId: `share-access-${value}`,
   }));
 }
@@ -100,6 +109,9 @@ export function EmailShareForm(props: {
     browserInvitation: boolean;
   }) => void;
   onSent?: () => void;
+  // Who has access now. It gives way to what an invitation includes while
+  // someone is being invited.
+  children?: ReactNode;
 }) {
   const [email, setEmail] = useState("");
   const [access, setAccess] = useState<ShareAccess>("view");
@@ -121,7 +133,6 @@ export function EmailShareForm(props: {
   } | null>(null);
   const invited = made && !props.retiredGrantIds?.includes(made.result.grantId) ? made : null;
   const initialEmail = props.showInitialEmailStatus === false ? null : invited?.result;
-  const emailId = useId();
   const errorId = useId();
   const form = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -171,6 +182,7 @@ export function EmailShareForm(props: {
   const includedCount = included.length + collections.length;
   const overLimit = includedCount > MAX_CANVAS_SHARE_LISTS;
   const busy = phase !== "idle";
+  const composing = email !== "";
   const noRoom = !!canvas && lists.roomRead?.wire === null;
   // Lists read again after a refusal hold Share, so it can't send the rules they replace.
   const waiting =
@@ -199,6 +211,26 @@ export function EmailShareForm(props: {
     }
     apply();
   }
+
+  // Picks belong to one invitation, so they go with its address.
+  function startOver() {
+    setPicked({});
+    setFolders([]);
+    setTried(false);
+  }
+  function clearAddress() {
+    edit(() => {
+      setEmail("");
+      setError(null);
+      startOver();
+    });
+  }
+
+  // A notice opened this canvas for someone's apps, which show with the people.
+  const appsFor = canvas?.appsFor;
+  useEffect(() => {
+    if (appsFor && phase !== "creating") clearAddress();
+  }, [canvas]);
 
   async function createShare() {
     if (busy || waiting) return;
@@ -257,9 +289,7 @@ export function EmailShareForm(props: {
         if (warned) automations.forget();
         setInvited({ result, share: asked });
         setEmail("");
-        setPicked({});
-        setFolders([]);
-        setTried(false);
+        startOver();
         props.onCreated?.({
           shareId: result.shareId,
           grantId: result.grantId,
@@ -285,166 +315,170 @@ export function EmailShareForm(props: {
   }
 
   return (
-    <div ref={form} className="flex flex-col">
-      <div className="flex flex-col gap-1">
-        <label htmlFor={emailId} className="text-[12px] font-medium text-muted">
-          Invite by email
-        </label>
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            ref={field}
-            id={emailId}
-            data-testid="share-email"
-            type="email"
-            value={email}
-            disabled={phase === "creating"}
-            aria-invalid={error?.address || undefined}
-            aria-describedby={error ? errorId : undefined}
-            onChange={(event) => {
-              const next = event.currentTarget.value;
-              edit(() => {
-                setEmail(next);
-                setError(null);
-                if (tried) {
-                  setPicked({});
-                  setFolders([]);
-                  setTried(false);
-                }
-              });
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !isComposingKey(event)) void createShare();
-            }}
-            placeholder="name@example.com"
-            spellCheck={false}
-            className="h-8 min-w-0 flex-[1_1_10rem] rounded-md border border-line bg-bg px-3 text-[13px] text-ink placeholder:text-subtle aria-invalid:border-danger disabled:opacity-50"
-          />
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-            <ShareAccessMenu
-              label="Access"
-              access={access}
-              options={options}
+    <div className="flex flex-col gap-3">
+      <div ref={form} className="flex flex-col gap-3">
+        <div className="flex flex-col gap-1">
+          <div
+            className={`flex h-10 items-center rounded-lg border bg-bg pr-1 focus-within:border-accent ${error?.address ? "border-danger" : "border-line"}`}
+          >
+            <input
+              ref={field}
+              data-testid="share-email"
+              type="email"
+              aria-label="Invite by email"
+              value={email}
               disabled={phase === "creating"}
-              testId="share-access"
-              width={288}
-              align="end"
-              onPick={(next) => edit(() => setAccess(next))}
+              aria-invalid={error?.address || undefined}
+              aria-describedby={error ? errorId : undefined}
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                edit(() => {
+                  setEmail(next);
+                  setError(null);
+                  if (tried || next === "") startOver();
+                });
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !isComposingKey(event)) void createShare();
+              }}
+              placeholder="Invite by email"
+              spellCheck={false}
+              className="h-full min-w-0 flex-1 rounded-lg bg-transparent px-3 text-[13px] text-ink outline-none placeholder:text-subtle disabled:opacity-50"
             />
-            <PrimaryButton
-              type="button"
-              className="shrink-0"
-              data-testid="share-create"
-              disabled={busy || waiting}
-              onClick={() => void createShare()}
-            >
-              {phase === "checking"
-                ? "Checking automations…"
-                : phase === "creating"
-                  ? canvas
-                    ? "Sharing…"
-                    : "Inviting…"
-                  : `${canvas ? "Share" : "Invite"}${note?.warning ? " anyway" : ""}`}
-            </PrimaryButton>
+            {composing ? (
+              <ShareAccessMenu
+                label="Access"
+                access={access}
+                options={options}
+                disabled={phase === "creating"}
+                testId="share-access"
+                align="end"
+                onPick={(next) => edit(() => setAccess(next))}
+              />
+            ) : null}
           </div>
+          {error ? (
+            <FieldError id={errorId} testId="share-error">
+              {error.words}
+            </FieldError>
+          ) : null}
+        </div>
+
+        {/* Kept while hidden, so a file moved here can still go back. */}
+        <div data-testid="share-compose" hidden={!composing} className="flex flex-col gap-3">
+          {composing ? (
+            <EscapeStep
+              leave={
+                phase === "creating"
+                  ? null
+                  : () => {
+                      clearAddress();
+                      field.current?.focus();
+                    }
+              }
+            />
+          ) : null}
+          {canvas && props.target.kind === "paths" ? (
+            <div className="flex flex-col">
+              <CanvasInvitation
+                paths={props.target.paths}
+                lists={lists}
+                collections={collections}
+              />
+              <CanvasShareLists
+                lists={lists.missed && !lists.inventory ? [] : lists.lists}
+                collections={lists.missed && !lists.inventory ? [] : lists.collections}
+                pickedFolders={collections}
+                onPickFolder={(path, include) =>
+                  edit(() =>
+                    setFolders((now) => [
+                      ...now.filter((each) => each !== path),
+                      ...(include ? [path] : []),
+                    ]),
+                  )
+                }
+                missed={lists.missed}
+                onRetry={lists.retry}
+                access={access}
+                picked={picked}
+                disabled={phase === "creating"}
+                onPick={(dataset, operationIds) =>
+                  edit(() =>
+                    setPicked((now) => {
+                      const next: Record<string, ListPick> = { ...now };
+                      const { datasetId, revision, revisionSha256 } = dataset;
+                      if (operationIds === null) delete next[datasetId];
+                      else next[datasetId] = { revision, revisionSha256, operationIds };
+                      return next;
+                    }),
+                  )
+                }
+              />
+              <CanvasShareFiles
+                workspaceId={props.workspaceId}
+                canvasId={canvas.id}
+                files={lists.files}
+                collections={collections}
+                disabled={busy}
+                revision={props.sharesRevision ?? ""}
+                onMoving={setMoving}
+                onMoved={lists.retry}
+              />
+              {overLimit ? (
+                <p role="alert" className="m-0 text-[12px] text-ink">
+                  You included {includedCount} lists. Include up to {MAX_CANVAS_SHARE_LISTS} per
+                  invitation.
+                </p>
+              ) : null}
+              {lists.roomFailed || noRoom ? (
+                <RetryRow
+                  testId={lists.roomFailed ? "canvas-share-room-failed" : "canvas-share-no-room"}
+                  onRetry={lists.retryRoom}
+                >
+                  {lists.roomFailed ? "dohc couldn't read this canvas's Room." : NO_ROOM}
+                </RetryRow>
+              ) : null}
+            </div>
+          ) : null}
+          {note?.warning || note?.failed ? <AutomationShareNote note={note} /> : null}
+          <PrimaryButton
+            type="button"
+            className="self-end"
+            data-testid="share-create"
+            disabled={busy || waiting}
+            onClick={() => void createShare()}
+          >
+            {phase === "checking"
+              ? "Checking automations…"
+              : phase === "creating"
+                ? "Sharing…"
+                : note?.warning
+                  ? "Share anyway"
+                  : "Share"}
+          </PrimaryButton>
         </div>
       </div>
 
-      {error ? (
-        <FieldError id={errorId} testId="share-error" className="mt-2">
-          {error.words}
-        </FieldError>
-      ) : null}
-
-      {canvas && props.target.kind === "paths" ? (
-        <div className="mt-3 flex flex-col gap-3">
-          <CanvasShareFiles
-            workspaceId={props.workspaceId}
-            canvasId={canvas.id}
-            files={lists.files}
-            collections={collections}
-            disabled={busy}
-            revision={props.sharesRevision ?? ""}
-            onMoving={setMoving}
-            onMoved={lists.retry}
-          />
-          {overLimit ? (
-            <p role="alert" className="m-0 text-[12px] text-ink">
-              You included {includedCount} lists. Include up to {MAX_CANVAS_SHARE_LISTS} per
-              invitation.
-            </p>
-          ) : null}
-          {lists.roomFailed || noRoom ? (
-            <RetryRow
-              testId={lists.roomFailed ? "canvas-share-room-failed" : "canvas-share-no-room"}
-              onRetry={lists.retryRoom}
-            >
-              {lists.roomFailed ? "dohc couldn't read this canvas's Room." : NO_ROOM}
-            </RetryRow>
-          ) : null}
-          <CanvasShareLists
-            lists={lists.missed && !lists.inventory ? [] : lists.lists}
-            collections={lists.missed && !lists.inventory ? [] : lists.collections}
-            pickedFolders={collections}
-            onPickFolder={(path, include) =>
-              edit(() =>
-                setFolders((now) => [
-                  ...now.filter((each) => each !== path),
-                  ...(include ? [path] : []),
-                ]),
-              )
-            }
-            missed={lists.missed}
-            onRetry={lists.retry}
-            access={access}
-            picked={picked}
-            disabled={phase === "creating"}
-            onPick={(dataset, operationIds) =>
-              edit(() =>
-                setPicked((now) => {
-                  const next: Record<string, ListPick> = { ...now };
-                  const { datasetId, revision, revisionSha256 } = dataset;
-                  if (operationIds === null) delete next[datasetId];
-                  else next[datasetId] = { revision, revisionSha256, operationIds };
-                  return next;
-                }),
-              )
-            }
-          />
-          <CanvasInvitation
-            paths={props.target.paths}
-            lists={lists}
-            access={access}
-            included={included}
-            collections={collections}
-          />
-        </div>
-      ) : null}
-      {note?.warning || note?.failed ? (
-        <div className="mt-2">
-          <AutomationShareNote note={note} />
-        </div>
-      ) : null}
       <div
         data-testid="share-invited"
-        className={invited ? "mt-2 flex min-h-6 flex-wrap items-center gap-2" : undefined}
+        className={invited && !composing ? "flex min-h-6 flex-wrap items-center gap-2" : "sr-only"}
       >
-        <p role="status" className="m-0 min-w-48 flex-1 text-[12px] leading-4 text-muted">
-          {invited ? (
-            initialEmail?.invitationEmail === "sent" ? (
-              <>
-                Email invitation sent to{" "}
-                <span className="break-words text-ink">{invited.result.recipientEmail}</span>.
-              </>
-            ) : (
-              <>
-                Invited{" "}
-                <span className="break-words text-ink">{invited.result.recipientEmail}</span>.
-                {initialEmail ? ` ${whyNoEmail(initialEmail)}` : null}
-              </>
-            )
+        <p
+          role="status"
+          className="m-0 flex min-w-40 flex-1 items-center gap-1.5 text-[12px] leading-4 text-muted"
+        >
+          {invited && !composing ? (
+            <>
+              <Check size={13} aria-hidden className="shrink-0 text-ink" />
+              {initialEmail?.invitationEmail === "sent"
+                ? "Invitation sent"
+                : initialEmail
+                  ? whyNoEmail(initialEmail)
+                  : "Invited"}
+            </>
           ) : null}
         </p>
-        {invited ? (
+        {invited && !composing ? (
           <CopyButton
             key={invited.result.grantId}
             label="Copy invitation"
@@ -460,11 +494,11 @@ export function EmailShareForm(props: {
           />
         ) : null}
       </div>
-      {invitedNote?.failed ? (
-        <div className="mt-2">
-          <AutomationShareNote note={invitedNote} />
-        </div>
-      ) : null}
+      {invitedNote?.failed && !composing ? <AutomationShareNote note={invitedNote} /> : null}
+
+      <div data-testid="share-resting" hidden={composing} className="flex flex-col">
+        {props.children}
+      </div>
     </div>
   );
 }

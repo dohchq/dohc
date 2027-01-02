@@ -141,7 +141,7 @@ test("@canvas-cutover-shares an email invitation opens its canvas on a computer 
         await sheet.getByTestId("share-access").click();
         await desk.getByTestId("share-access-comment").click();
         await sheet.getByTestId("share-create").click();
-        await expect(sheet.getByTestId("share-invited")).toContainText(guestAccount.email, {
+        await expect(sheet.getByTestId("share-people")).toContainText(guestAccount.email, {
           timeout: 60_000,
         });
         await expect.poll(() => mail.messages.length, { timeout: 30_000 }).toBe(before + 1);

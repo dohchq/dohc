@@ -1,3 +1,4 @@
+import { ChevronDown } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
@@ -14,7 +15,9 @@ import { canvasFolder, workReferences } from "../../canvasLayout";
 import type { ShareAccess } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { OperationPicker, shareableOperations } from "../CollectionPermissionsDialog";
-import { RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
+import { SwitchControl } from "../settings/SettingRow";
+import { ShareSettingRow } from "../shareAccess";
+import { GhostButton, RetryRow } from "../ui/controls";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { basenameOf, dirnameOf } from "../path";
@@ -146,7 +149,7 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         collections,
       ]);
       return {
-        inventory: { cards: layout.cards, sources, unread, policy, listFolders },
+        inventory: { sources, policy, listFolders },
         signature,
         hash,
         lists,
@@ -319,58 +322,15 @@ export function includedLists(
   );
 }
 
-/** Why a list offers nothing at this level, said in one line. */
-function nothingOffered(dataset: DatasetDescription) {
-  return shareableOperations(dataset).length
-    ? "Its actions change records, so it can come only at Can edit."
-    : "It has no actions you can share.";
-}
+/** Why a list offers nothing at this level. */
+const nothingOffered = (dataset: DatasetDescription) =>
+  shareableOperations(dataset).length ? "Needs Can edit" : "Nothing to share";
 
-const RECORD_ACCESS: Record<ShareAccess, string> = {
-  view: "Can read records and comments.",
-  comment: "Can read and comment on records.",
-  edit: "Can add, change and delete records, and see earlier versions.",
-};
-const FIRST_RECORDS = 5;
-
-// What including this list sends, before it's sent: which files, and what stays.
-function DocumentListReach({ list, access }: { list: DocumentList; access: ShareAccess }) {
-  const [all, setAll] = useState(false);
-  const { records } = list;
-  const shown = all ? records : records.slice(0, FIRST_RECORDS);
-  const more = records.length - FIRST_RECORDS;
-  return (
-    <div
-      data-testid={`canvas-share-collection-reach-${list.path}`}
-      className="flex flex-col gap-1 pl-3 text-[12px] leading-4 text-muted"
-    >
-      <p className="m-0 wrap-anywhere">
-        {records.length === 0 ? (
-          "No records yet. Any added later are shared."
-        ) : (
-          <>
-            {records.length === 1 ? "1 record" : `${records.length} records`}, and any added later:{" "}
-            <span className="text-ink">{shown.join(", ")}</span>
-          </>
-        )}{" "}
-        {more > 0 ? (
-          <button
-            type="button"
-            className="text-ink underline underline-offset-2"
-            aria-expanded={all}
-            onClick={() => setAll(!all)}
-          >
-            {all ? "Show fewer" : `Show ${more} more`}
-          </button>
-        ) : null}
-      </p>
-      <p className="m-0">
-        {RECORD_ACCESS[access]} Only you change its fields and views. Its automations, images and
-        other files stay private.
-        {access === "edit" && list.automated ? " Their changes can run automations." : null}
-      </p>
-    </div>
-  );
+/** What someone can do with an included list, as its button says it. */
+function actionWords(dataset: DatasetDescription, chosen: readonly string[]) {
+  const picked = dataset.operations.filter((op) => chosen.includes(op.operationId));
+  if (picked.length && picked.every((op) => op.readOnly)) return "Read only";
+  return picked.length === 1 ? "1 action" : `${picked.length} actions`;
 }
 
 export function CanvasShareLists(props: {
@@ -386,14 +346,13 @@ export function CanvasShareLists(props: {
   disabled: boolean;
   onPick: (dataset: DatasetDescription, operationIds: string[] | null) => void;
 }) {
-  const heading = useId();
+  // The list whose actions show.
+  const [open, setOpen] = useState<string | null>(null);
+  const actionsId = useId();
   if (!props.lists.length && !props.collections.length && !props.missed) return null;
   const shown = pickedAt(props.lists, props.picked, props.access);
   return (
-    <section aria-labelledby={heading} className="flex flex-col gap-2">
-      <SectionLabel as="h3" id={heading} className="m-0">
-        Lists on this canvas
-      </SectionLabel>
+    <section aria-label="Lists on this canvas" className="flex flex-col">
       {props.missed ? (
         <RetryRow testId="canvas-share-lists-failed" onRetry={props.onRetry}>
           dohc couldn’t check all the widgets on this canvas.
@@ -405,35 +364,47 @@ export function CanvasShareLists(props: {
         const pick = shown[datasetId];
         const chosen = pick?.operationIds ?? [];
         const reads = offered.filter((operation) => operation.readOnly);
-        const label = chosen.length ? "Leave out" : pick ? "Cancel" : "Include";
+        // A list with no action ticked yet isn't included, so its actions show.
+        const choosing = !!pick && (open === datasetId || !chosen.length);
         return (
           <div
             key={datasetId}
             data-testid={`canvas-share-list-${datasetId}`}
             onClickCapture={onlyFirstClick}
-            className="flex flex-col gap-2"
           >
-            <div className="flex items-center gap-2 text-[13px]">
-              <span className="min-w-0 flex-1 truncate text-ink">{name}</span>
-              {chosen.length ? null : <span className="text-[12px] text-muted">Not shared</span>}
-              {offered.length ? (
-                <SecondaryButton
-                  size="compact"
+            <ShareSettingRow name={name}>
+              {chosen.length && offered.length > 1 ? (
+                <GhostButton
+                  aria-label={`${actionWords(dataset, chosen)} in ${name}`}
+                  aria-expanded={choosing}
+                  aria-controls={`${actionsId}-${datasetId}`}
                   disabled={props.disabled}
-                  aria-label={`${pick && !chosen.length ? "Cancel including" : label} ${name}`}
-                  onClick={() =>
-                    props.onPick(dataset, pick ? null : reads.map((op) => op.operationId))
-                  }
+                  onClick={() => setOpen(choosing ? null : datasetId)}
                 >
-                  {label}
-                </SecondaryButton>
+                  {actionWords(dataset, chosen)}
+                  <ChevronDown size={12} aria-hidden className="text-subtle" />
+                </GhostButton>
               ) : null}
-            </div>
-            {offered.length ? null : (
-              <p className="m-0 text-[12px] leading-4 text-muted">{nothingOffered(dataset)}</p>
-            )}
-            {pick ? (
-              <div className="pl-3">
+              {offered.length ? (
+                <SwitchControl
+                  label={`Include ${name}`}
+                  checked={chosen.length > 0}
+                  disabled={props.disabled}
+                  onChange={(include) => {
+                    setOpen(null);
+                    // A list with nothing to read opens with no action ticked.
+                    props.onPick(
+                      dataset,
+                      include && (reads.length || !pick) ? reads.map((op) => op.operationId) : null,
+                    );
+                  }}
+                />
+              ) : (
+                <span className="text-[12px] text-muted">{nothingOffered(dataset)}</span>
+              )}
+            </ShareSettingRow>
+            {choosing ? (
+              <div id={`${actionsId}-${datasetId}`} className="pb-2 pl-3">
                 <OperationPicker
                   operations={
                     dataset.tables.length > 1
@@ -446,7 +417,10 @@ export function CanvasShareLists(props: {
                   selected={chosen}
                   disabled={props.disabled}
                   legend={`What they can do in ${name}`}
-                  onChange={(ids) => props.onPick(dataset, ids)}
+                  onChange={(ids) => {
+                    setOpen(datasetId);
+                    props.onPick(dataset, ids);
+                  }}
                 />
               </div>
             ) : null}
@@ -455,29 +429,29 @@ export function CanvasShareLists(props: {
       })}
       {props.collections.map((list) => {
         const included = props.pickedFolders.includes(list.path);
-        const label = included ? "Leave out" : "Include";
+        const count = list.records.length;
         return (
           <div
             key={list.path}
             data-testid={`canvas-share-collection-${list.path}`}
             onClickCapture={onlyFirstClick}
-            className="flex flex-col gap-2"
           >
-            <div className="flex items-center gap-2 text-[13px]">
-              <span title={list.path} className="min-w-0 flex-1 truncate text-ink">
-                {list.name}
-              </span>
-              {included ? null : <span className="text-[12px] text-muted">Not shared</span>}
-              <SecondaryButton
-                size="compact"
+            <ShareSettingRow
+              name={list.name}
+              title={`${count} ${count === 1 ? "record" : "records"} in ${list.path}, and any added later`}
+            >
+              <SwitchControl
+                label={`Include ${list.name}`}
+                checked={included}
                 disabled={props.disabled}
-                aria-label={`${label} ${list.name}`}
-                onClick={() => props.onPickFolder(list.path, !included)}
-              >
-                {label}
-              </SecondaryButton>
-            </div>
-            {included ? <DocumentListReach list={list} access={props.access} /> : null}
+                onChange={(include) => props.onPickFolder(list.path, include)}
+              />
+            </ShareSettingRow>
+            {included && props.access === "edit" && list.automated ? (
+              <p className="m-0 pb-2 text-[12px] leading-4 text-muted">
+                Their changes can run its automations.
+              </p>
+            ) : null}
           </div>
         );
       })}

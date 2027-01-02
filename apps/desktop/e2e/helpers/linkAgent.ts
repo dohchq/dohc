@@ -151,7 +151,7 @@ function rpc(
 export async function signInLinkAgent(input: {
   handle: ShareWebHandle;
   browser: Browser;
-  // The address Copy for an agent puts on the clipboard.
+  // The address Copy agent address puts on the clipboard.
   address: string;
   clientName: string;
   // The test's loopback listener, which the consent page's Allow returns to.

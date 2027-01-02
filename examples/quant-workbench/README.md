@@ -50,7 +50,7 @@ Outliers are readings far from their series' trailing 30-day average, the mean o
 
 ## Share a snapshot
 
-1. In a workspace connected to a relay, share the `quant-workbench/report` folder with a **Can view** link. Open the link's **Link options** and choose **Copy link ID**. An agent can instead use `dohc_publish_app` with `action: "createLink"`, `appRoot: "quant-workbench/report"`, `access: "view"`, and a fresh UUID in `operationId`, and use the returned `grantId`.
+1. In a workspace connected to a relay, share the `quant-workbench/report` folder with a **Can view** link. Open the link's **Link settings** (**…**) and choose **Connect → Copy link ID**. An agent can instead use `dohc_publish_app` with `action: "createLink"`, `appRoot: "quant-workbench/report"`, `access: "view"`, and a fresh UUID in `operationId`, and use the returned `grantId`.
 2. Choose **Share**, then pick the saved snapshot. Paste the ID under **Report link ID** and choose **Link report**.
 3. On the canvas, open the report widget’s **…** menu and choose **Publish app**. Select the same link, review and approve the report, then choose **Copy app link**. An agent can instead use `action: "prepare"` with the returned `shareId` and `grantId`, approve, and insert the returned `appQuery` before the link URL's fragment.
 4. Open the app link in a browser and choose **Open app**.

@@ -498,7 +498,7 @@ earlier version leaves none.
 An app that an agent can't publish on a link or include for a person on a canvas
 leaves such a row too: one for the app's links and one for each person. It goes when
 a person publishes, includes, unpublishes or removes the app here, or when Publish
-app or Manage apps reads the server's list and finds that people have another version
+app or a person's **Apps…** reads the server's list and finds that people have another version
 or none. It also goes when dohc lists the shares and the link or the person's access
 has ended. An answer never removes what an agent asked for after it started.
 

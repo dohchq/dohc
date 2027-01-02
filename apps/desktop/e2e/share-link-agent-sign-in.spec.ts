@@ -1,6 +1,6 @@
 import { relayJson } from "./helpers/relayPeer";
 import type { RelayWorkspaceIdentity } from "@dohc/workspace-contracts/relay";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type ElectronApplication, type Locator, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
@@ -27,7 +27,7 @@ import {
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
-// The standard MCP sign-in with the address Copy for an agent gives: an agent
+// The standard MCP sign-in with the address Copy agent address gives: an agent
 // registers, a person allows it, and it calls tools with its token. The token
 // survives a share-web restart, refreshes, works only at its own link, writes
 // as the agent, and stops at Disconnect or a reused refresh token.
@@ -45,14 +45,19 @@ const PLAN = "# Trip plan\n\nPack light.\n";
 const OTHER_PATH = "docs/budget.md";
 const COMMENT = "Booked the cabin for Friday.";
 
-async function createCopiedLink(dialog: Locator): Promise<void> {
-  await holdSystemClipboard(test.info(), async (remainingMs) => {
-    await dialog
-      .getByRole("button", { name: "Create link", exact: true })
-      .click({ timeout: remainingMs() });
-    await expect(dialog.getByText("Copied", { exact: true }).first()).toBeVisible({
-      timeout: remainingMs(),
-    });
+// Chooses Create link or Copy link, and returns the link either one copies.
+async function copiedLink(
+  app: ElectronApplication,
+  dialog: Locator,
+  name: "Create link" | "Copy link",
+): Promise<URL> {
+  return holdSystemClipboard(test.info(), async (remainingMs) => {
+    // An earlier copy can still say Copied, so wait for the link itself.
+    await app.evaluate(({ clipboard }) => clipboard.writeText(""));
+    await dialog.getByRole("button", { name, exact: true }).click({ timeout: remainingMs() });
+    const copied = () => app.evaluate(({ clipboard }) => clipboard.readText());
+    await expect.poll(copied, { timeout: remainingMs() }).toMatch(/^https?:/);
+    return new URL(await copied());
   });
 }
 
@@ -164,22 +169,26 @@ test("@share-link-agent-sign-in an agent signs in to a share link, keeps working
       .toBe(true);
 
     let dialog = await openLinkPane(page, OTHER_PATH);
-    await createCopiedLink(dialog);
-    await dialog.getByRole("button", { name: "Link details", exact: true }).click();
-    const otherUrl = new URL((await dialog.getByTestId("share-link-url").textContent()) ?? "");
+    const otherUrl = await copiedLink(desktop.app, dialog, "Create link");
     const otherAddress = `${otherUrl.origin}/mcp/s/${otherUrl.hash.slice(1)}`;
     await closeDialog(page, dialog);
 
     dialog = await openLinkPane(page, PATH);
-    await dialog.getByTestId("share-link-create-access").click();
+    await copiedLink(desktop.app, dialog, "Create link");
+    const settings = dialog.getByRole("button", { name: "Link settings", exact: true });
+    await settings.click();
+    await dialog.getByRole("button", { name: "Access for this link: Can view" }).click();
     await dialog.getByRole("menuitemradio", { name: "Can comment", exact: true }).click();
-    await createCopiedLink(dialog);
-    await dialog.getByRole("button", { name: "Link details", exact: true }).click();
-    const linkUrl = new URL((await dialog.getByTestId("share-link-url").textContent()) ?? "");
+    await dialog.getByRole("button", { name: "Turn on comments", exact: true }).click();
+    await expect(dialog.getByTestId("share-link-confirmation")).toBeHidden();
+    const back = dialog.getByRole("button", { name: "Back to Share" });
+    if (await back.isVisible()) await back.click();
+    const linkUrl = await copiedLink(desktop.app, dialog, "Copy link");
     expect(linkUrl.origin).toBe(sharedDatasetViewerOrigin);
     const secret = linkUrl.hash.slice(1);
+    await settings.click();
     const address = await holdSystemClipboard(test.info(), async (remainingMs) => {
-      await dialog.getByRole("button", { name: "Link options" }).click({ timeout: remainingMs() });
+      await dialog.getByTestId("share-link-agents-menu").click({ timeout: remainingMs() });
       await dialog.getByTestId("share-link-agent-copy").click({ timeout: remainingMs() });
       await expect(dialog).toContainText("Copied for an agent", { timeout: remainingMs() });
       return desktop!.app.evaluate(({ clipboard }) => clipboard.readText());
@@ -242,15 +251,14 @@ test("@share-link-agent-sign-in an agent signs in to a share link, keeps working
       }),
     ).toMatchObject({ status: 200, result: { ok: true } });
     dialog = await openLinkPane(page, PATH);
-    await dialog.getByRole("button", { name: "Link options" }).click();
-    await dialog.getByRole("menuitem", { name: "Comments", exact: true }).click();
+    await dialog.getByRole("button", { name: "Link settings", exact: true }).click();
+    await dialog.getByRole("button", { name: "Show comments", exact: true }).click();
     const comment = dialog.locator("[data-comment-message-id]").filter({ hasText: COMMENT });
     await expect(comment).toContainText("Claude Code");
     await expect(comment).toContainText("Unverified");
     await expect(comment.getByRole("button", { name: "Block", exact: true })).toBeVisible();
 
     // The link's Agents list names both, and the post is Claude Code's last action.
-    await dialog.getByRole("button", { name: "Link details", exact: true }).click();
     const agents = dialog.getByRole("region", { name: "Agents" });
     await expect(agents.getByRole("listitem")).toHaveCount(2);
     await expect(agents.getByRole("listitem").filter({ hasText: "Claude Code" })).toContainText(

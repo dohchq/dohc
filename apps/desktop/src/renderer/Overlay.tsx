@@ -26,6 +26,30 @@ const HELD_FIELD = "[data-unsaved]";
 // A transformed canvas card clips fixed descendants to its own bounds.
 export const PortalOverlays = createContext(false);
 
+type OpenStep = { leave: () => (() => void) | null; shows: () => boolean };
+const EscapeSteps = createContext<OpenStep[] | null>(null);
+
+// Rendered inside a level of a dialog, such as a page or a question, that
+// Escape leaves before the dialog closes, wherever focus is. The newest level
+// on screen goes first, and one that is hidden waits. While `leave` is null,
+// as during the level's request, Escape closes the dialog.
+export function EscapeStep(props: { leave: (() => void) | null }) {
+  const steps = useContext(EscapeSteps);
+  const marker = useRef<HTMLSpanElement>(null);
+  const leave = useRef(props.leave);
+  leave.current = props.leave;
+  useLayoutEffect(() => {
+    if (!steps) return;
+    const step: OpenStep = {
+      leave: () => leave.current,
+      shows: () => !marker.current?.parentElement?.closest("[hidden], [inert]"),
+    };
+    steps.push(step);
+    return () => void steps.splice(steps.indexOf(step), 1);
+  }, [steps]);
+  return <span ref={marker} hidden />;
+}
+
 // Marks every dialog's backdrop, for getElementsByClassName: the browser keeps
 // that list and searches the page again only after the page changes.
 export const MODAL_CLASS = "dohc-modal";
@@ -126,6 +150,7 @@ export function Overlay(props: {
   const onCloseRef = useRef(props.onClose);
   onCloseRef.current = props.onClose;
   const idRef = useRef(Symbol("overlay"));
+  const escapeSteps = useRef<OpenStep[]>([]).current;
 
   useEffect(() => {
     const id = idRef.current;
@@ -165,7 +190,11 @@ export function Overlay(props: {
         )
           return;
         event.stopPropagation();
-        onCloseRef.current?.();
+        const leave = escapeSteps.findLast((step) => step.shows())?.leave();
+        if (leave) {
+          event.preventDefault();
+          leave();
+        } else onCloseRef.current?.();
         return;
       }
       // macOS closes a dialog with ⌘W, as it closes a window. A dialog with no
@@ -195,7 +224,7 @@ export function Overlay(props: {
       scrim={props.scrim}
       onBackdropClick={pressTopBackdrop}
     >
-      {props.children}
+      <EscapeSteps.Provider value={escapeSteps}>{props.children}</EscapeSteps.Provider>
     </OverlayFrame>
   );
   return portal && typeof document !== "undefined" ? createPortal(frame, document.body) : frame;

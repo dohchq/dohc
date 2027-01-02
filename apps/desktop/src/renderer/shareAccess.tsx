@@ -13,12 +13,6 @@ export const SHARE_ACCESS_WORDS: Record<ShareAccess, string> = {
   edit: "Can edit",
 };
 
-export const SHARE_ACCESS_DESCRIPTIONS: Record<ShareAccess, string> = {
-  view: "Can read, not change.",
-  comment: "Can read and comment.",
-  edit: "Can edit and view History.",
-};
-
 const ACCESS_LEVEL =
   "flex h-7 shrink-0 items-center rounded-md px-2 text-[12px] font-medium text-muted";
 const ACCESS_TRIGGER = `inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[12px] font-medium text-ink transition-colors enabled:not-aria-expanded:hover:bg-hover aria-expanded:bg-selected disabled:text-subtle ${ROW_PRESS}`;
@@ -28,25 +22,19 @@ const ACCESS_TRIGGER = `inline-flex h-7 shrink-0 items-center gap-1 rounded-md p
 export function ShareAccessMenu(props: {
   label: string;
   access: ShareAccess;
-  options: ReadonlyArray<{ value: ShareAccess; description?: string; testId?: string }>;
+  options: ReadonlyArray<{ value: ShareAccess; testId?: string }>;
   actions?: readonly MenuEntry[];
-  note?: string;
   disabled: boolean;
   testId: string;
-  width?: number;
   align?: "start" | "end";
   onPick: (access: ShareAccess) => void;
 }) {
   const [open, setOpen] = useState(false);
   const actions = props.actions ?? [];
-  const described = props.options.some((option) => option.description);
   const levels: MenuEntry[] = props.options.map((option) => ({
     id: option.value,
     label: SHARE_ACCESS_WORDS[option.value],
     checked: option.value === props.access,
-    ...(described
-      ? { description: option.description ?? SHARE_ACCESS_DESCRIPTIONS[option.value] }
-      : {}),
     ...(option.testId ? { testId: option.testId } : {}),
     onSelect: () => props.onPick(option.value),
   }));
@@ -56,7 +44,7 @@ export function ShareAccessMenu(props: {
       label={props.label}
       open={open}
       onOpenChange={setOpen}
-      width={props.width ?? 224}
+      width={224}
       topLayer
       align={props.align ?? "start"}
       items={items}
@@ -73,13 +61,7 @@ export function ShareAccessMenu(props: {
           <ChevronDown size={12} aria-hidden className="text-subtle" />
         </button>
       )}
-    >
-      {props.note ? (
-        <p className="m-0 mt-1 border-t border-line px-2 pb-1 pt-2 text-[12px] leading-4 text-muted">
-          {props.note}
-        </p>
-      ) : null}
-    </Menu>
+    />
   );
 }
 
@@ -118,8 +100,8 @@ export function ShareOptionsMenu(props: {
 const ROW = "flex min-h-10 items-center gap-2";
 export const SHARE_ROW_INSET = "pl-9";
 
-// One person in Share's list: who, a second line only for a fact about how
-// they came to it, then the row's one control.
+// One person in Share's list, on one line: who, a word on how they came to
+// it only when it matters, then the row's one control.
 export function SharePersonRow(props: { name: string; detail?: ReactNode; children?: ReactNode }) {
   return (
     <div className={ROW}>
@@ -129,11 +111,21 @@ export function SharePersonRow(props: { name: string; detail?: ReactNode; childr
         kind="human"
         size="comment"
       />
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="break-all text-[13px] text-ink">{props.name}</span>
-        {props.detail ? (
-          <span className="text-[12px] leading-4 text-muted">{props.detail}</span>
-        ) : null}
+      <span className="min-w-0 flex-1 break-all text-[13px] text-ink">{props.name}</span>
+      {props.detail ? (
+        <span className="shrink-0 text-[12px] leading-4 text-muted">{props.detail}</span>
+      ) : null}
+      {props.children}
+    </div>
+  );
+}
+
+/** One thing an invitation or a link covers: its name, then its one control. `title` holds the detail. */
+export function ShareSettingRow(props: { name: string; title?: string; children?: ReactNode }) {
+  return (
+    <div className="flex min-h-9 items-center gap-2 text-[13px]">
+      <span title={props.title ?? props.name} className="min-w-0 flex-1 truncate text-ink">
+        {props.name}
       </span>
       {props.children}
     </div>
